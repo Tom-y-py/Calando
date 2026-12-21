@@ -1,0 +1,74 @@
+# Sotto: exploration summary
+
+Status: exploration finished 2026-12-21. Input for the planning phase.
+
+## What it is
+
+Sotto is a local music player for Linux that replaces Spotify. It plays music files stored on your own PC, and nothing about your listening leaves the machine. Think "Spotify, but the Linux way": private, configurable, extendable.
+
+The name comes from *sotto voce*: "in a quiet voice, privately". It can change later.
+
+## Why
+
+- Privacy. Spotify tracks listening data. Sotto keeps everything local.
+- Built to the owner's own needs and preferences, not an off-the-shelf player.
+- Released as free software on GitHub, in case others like it.
+
+## Core rules
+
+1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled.
+2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/sotto/`. Looks can be changed with theme files. Key bindings can be changed.
+3. **Keyboard and mouse both work.** Every action works with the mouse and has a key shortcut you can change.
+
+## Decisions and why
+
+| Decision | Choice | Why |
+|---|---|---|
+| App shape | Desktop app first, terminal version later | Desktop and terminal are more comfortable than a browser, and a local app needs no server security. |
+| Structure | A shared core with thin front-ends | The core does the library, queue and playback. The desktop and terminal front-ends only show things and send commands, so the terminal version costs only interface work. It also leaves room for a server later. |
+| Language | Rust | The strict compiler catches whole classes of bugs before the app runs. That suits a project where the owner directs and tests behaviour instead of reading code. It builds into one program that is easy to share, and its terminal tools (ratatui) are excellent. |
+| Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main test is how well users can theme it. |
+| Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
+| Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
+| Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |
+| Similar-song playback | Tag-based first, local audio analysis later | Spotify relies on data from millions of users. Matching on artist, genre and year tags is simple and private. Local audio analysis (for example Essentia) is an experiment for later. Online services are excluded because they break the privacy rule. |
+| Desktop integration | MPRIS | MPRIS gives media keys, the Xfce panel controls and `playerctl` support. No tray icon and no track-change notifications for now. |
+| License | GPL-3.0 | Anyone may use and change Sotto, but shared changes must stay open. Nobody can ship a closed fork that quietly adds tracking. GTK, GStreamer and Symphonia are compatible. |
+| Supply chain | cargo-audit, cargo-deny | They check crates for known vulnerabilities and incompatible licenses. Crates are also checked so that none sends data anywhere. |
+
+## Scope
+
+**First version**
+- Library from watched folders, with an album view
+- Search
+- Queue, shuffle, playlists
+- Good playback quality: lossless and compressed files, gapless
+- Settings files plus a simple colour and font theme file
+- MPRIS (media keys, panel controls)
+- Key shortcuts you can change
+
+**Later**
+- Terminal version (ratatui)
+- Liked songs, lyrics (local files first), crossfade
+- Listening stats, stored only locally
+- "Play one song, then keep going with similar ones", based on tags
+- Podcasts and audiobooks
+- Full layout theming
+
+**Someday**
+- Local audio analysis for better similar-song playback
+- Plugins for community extensions
+- Streaming to a phone and outside the home, through the owner's headless server
+- Import of Spotify playlists and liked songs, for people switching over
+
+**Out of scope**
+- A built-in tag editor (for now)
+- Any online service that sees listening data
+
+## Open questions for planning
+
+1. Desktop toolkit: run a spike that builds the same tiny window (an album list and a play button) in two or three toolkits, and compare looks, feel and how easily users can theme it.
+2. Audio engine: GStreamer or Symphonia. Check gapless playback and how hard crossfade would be later.
+3. Config and theme file format (TOML is the usual Rust choice).
+4. Check whether the name "Sotto" is free on GitHub and crates.io.
+5. Rename the project folder, and move the Claude Code memory notes to match.
