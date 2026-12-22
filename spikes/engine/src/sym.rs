@@ -156,7 +156,9 @@ fn push(producer: &mut Producer<f32>, mut samples: &[f32], shared: &Shared) -> b
         }
         let n = producer.slots().min(samples.len());
         if n == 0 {
-            std::thread::sleep(Duration::from_millis(5));
+            // The buffer holds over a second of audio, so checking for room
+            // 20 times a second is plenty and keeps wake-ups (CPU) low.
+            std::thread::sleep(Duration::from_millis(50));
             continue;
         }
         if let Ok(mut chunk) = producer.write_chunk(n) {

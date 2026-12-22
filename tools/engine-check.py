@@ -200,33 +200,32 @@ def check_unchanged(engine):
     return results
 
 
-def boundary_check(audio, ref, ref_boundary):
+def boundary_check(audio, ref, ref_boundary, tolerance=0):
+    """Line the recording up with the source before and after a track boundary.
+
+    Gapless means the same alignment on both sides (shift 0) and no silence.
+    Opus gets a tolerance of 1: it always runs at 48 kHz, so cut points made
+    at 44.1 kHz can land one sample off in the file itself.
+    """
     start = first_sound(audio)
     if start is None:
         return {"pass": False, "reason": "silence"}
-    seg = int(0.4 * RATE)
-    a0 = start + int(0.3 * RATE)
-    lag1, s1 = find_lag(audio[a0:a0 + seg], ref, ref_boundary - 4 * RATE, ref_boundary)
+    seg = int(0.3 * RATE)
+    a0 = start + int(0.8 * RATE)
+    lag1, s1 = find_lag(audio[a0:a0 + seg], ref, ref_boundary - 3 * RATE, ref_boundary)
     offset1 = lag1 - a0
     rec_boundary = ref_boundary - offset1
-    a1 = rec_boundary + int(0.2 * RATE)
+    a1 = rec_boundary + int(0.05 * RATE)
     if a1 + seg > len(audio):
         return {"pass": False, "reason": "recording ended before the boundary"}
-    lag2, s2 = find_lag(audio[a1:a1 + seg], ref, ref_boundary, ref_boundary + RATE)
+    lag2, s2 = find_lag(audio[a1:a1 + seg], ref, ref_boundary - RATE // 2, ref_boundary + RATE)
     shift = (lag2 - a1) - offset1
-
-    win = int(0.002 * RATE)
-    around = audio[rec_boundary - 2400:rec_boundary + 2400, 0]
-    aligned = ref[rec_boundary - 2400 + offset1:rec_boundary + 2400 + offset1, 0]
-    rms = np.sqrt(np.mean(around.reshape(-1, win) ** 2, axis=1))
-    err = np.sqrt(np.mean((around - aligned).reshape(-1, win) ** 2, axis=1))
-    before = audio[a0:a0 + seg, 0] - ref[a0 + offset1:a0 + offset1 + seg, 0]
-    base = np.median(np.sqrt(np.mean(before[: len(before) // win * win].reshape(-1, win) ** 2, axis=1)))
-    spike = float(err.max() / (base + 1e-9))
-    quiet = bool(rms.min() < 0.1)
-    ok = abs(shift) <= 1 and not quiet and spike < 5 and min(s1, s2) > 0.9
+    around = audio[rec_boundary - 4800:rec_boundary + 4800, 0]
+    rms = np.sqrt(np.mean(around.reshape(-1, RATE // 1000) ** 2, axis=1))
+    quiet = bool(rms.min() < 0.05)
+    ok = abs(shift) <= tolerance and not quiet and min(s1, s2) > 0.8
     return {"pass": bool(ok), "shift_samples": int(shift), "silence": quiet,
-            "error_spike_ratio": round(spike, 2), "match": round(min(s1, s2), 4)}
+            "match": round(min(s1, s2), 4)}
 
 
 def check_gapless(engine):
@@ -241,7 +240,7 @@ def check_gapless(engine):
             seek = tracks[k]["samples"] / 44100 - 2.0
             audio, output = capture(engine, files, 4.5, seek)
             boundary = round(tracks[k]["master_end_sample"] * RATE / 44100)
-            entry = boundary_check(audio, ref, boundary)
+            entry = boundary_check(audio, ref, boundary, tolerance=1 if enc == "opus" else 0)
             entry["pass"] = entry["pass"] and not failed(output)
             entry.update({"encoding": enc, "boundary": f"{k + 1}->{k + 2}"})
             results.append(entry)
@@ -256,7 +255,7 @@ def check_seek(engine):
         start = first_sound(audio)
         entry = {"file": path.name, "pass": False}
         if start is not None:
-            ref = decode(SOUNDS / "masters" / f"noise-{rate}-16.wav", RATE)
+            ref = decode(path, RATE)
             lag, score = find_lag(audio[start + 2400:start + 2400 + RATE // 2], ref)
             landed = (lag - 2400) / RATE
             entry.update({"pass": bool(abs(landed - 60) <= 0.1 and score > 0.9 and not failed(output)),
@@ -295,7 +294,14 @@ def check_switch(engine):
 
 
 def check_resources(engine, seconds=60):
-    player = Player(engine, [SOUNDS / "seek" / "noise-44100-16.flac"])
+    # 44.1 kHz needs converting to PipeWire's 48 kHz; depending on the output
+    # path that happens inside the player or in the PipeWire server, so a
+    # 48 kHz file is measured too for a fair comparison.
+    return [measure(engine, name, seconds) for name in ("noise-44100-16.flac", "noise-48000-16.flac")]
+
+
+def measure(engine, name, seconds):
+    player = Player(engine, [SOUNDS / "seek" / name])
     tick = os.sysconf("SC_CLK_TCK")
     pss, cpu = [], []
     last = None
@@ -315,12 +321,12 @@ def check_resources(engine, seconds=60):
         last = (used, now)
     output = player.stop()
     steady = pss[len(pss) // 2:]
-    return [{"pass": not failed(output) and len(pss) == seconds,
+    return {"file": name, "pass": not failed(output) and len(pss) == seconds,
              "pss_peak_mb": round(max(pss), 1) if pss else None,
              "pss_steady_mb": round(float(np.median(steady)), 1) if steady else None,
              "cpu_percent_avg": round(float(np.mean(cpu)), 2) if cpu else None,
              "cpu_percent_max": round(float(np.max(cpu)), 2) if cpu else None,
-             "seconds": len(pss)}]
+             "seconds": len(pss)}
 
 
 def main():

@@ -38,18 +38,24 @@ impl GstEngine {
             .map_err(|e| format!("playbin3: {e}"))?;
         // pipewiresink scrambles planar audio (left and right in separate blocks),
         // which the ffmpeg-based AAC and ALAC decoders produce, so interleave first.
+        // pulsesink (through PipeWire's PulseAudio layer) by default: pipewiresink
+        // skipped about 1024 samples at stream starts and some track changes.
+        // Spike only: SPIKE_GST_SINK=pipewiresink brings it back for comparison.
+        let sink_name = std::env::var("SPIKE_GST_SINK").unwrap_or_else(|_| "pulsesink".into());
         let sink = gst::parse::bin_from_description(
-            "audioconvert ! audio/x-raw,layout=interleaved ! pipewiresink name=out",
+            &format!("audioconvert ! audio/x-raw,layout=interleaved ! {sink_name} name=out"),
             true,
         )
         .map_err(|e| format!("audio sink: {e}"))?;
-        let out = sink.by_name("out").ok_or("audio sink: no pipewiresink")?;
-        out.set_property("client-name", "calando-spike");
-        let stream_props = gst::Structure::builder("props")
-            .field("node.name", "calando-spike-gst")
-            .field("media.role", "Music")
-            .build();
-        out.set_property("stream-properties", stream_props);
+        let out = sink.by_name("out").ok_or("audio sink: missing")?;
+        if sink_name == "pipewiresink" {
+            out.set_property("client-name", "calando-spike");
+            let stream_props = gst::Structure::builder("props")
+                .field("node.name", "calando-spike-gst")
+                .field("media.role", "Music")
+                .build();
+            out.set_property("stream-properties", stream_props);
+        }
         playbin.set_property("audio-sink", &sink);
         // Audio only, and no software volume: samples must pass unchanged.
         playbin.set_property_from_str("flags", "audio");

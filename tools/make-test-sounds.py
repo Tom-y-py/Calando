@@ -59,11 +59,20 @@ def make_noise_master(path, rate, bits, seconds):
 
 
 def make_sweep_master(path):
-    # One smooth sweep, 50 Hz to 2 kHz, without noise: any gap or click breaks it.
-    s = GAPLESS_SECONDS
-    sweep = f"0.5*sin(2*PI*(50*t+{1950 / (2 * s)}*t*t))"
-    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{sweep}|{sweep}':s={GAPLESS_RATE}:d={s}",
-           "-c:a", "pcm_s16le", "-fflags", "+bitexact", path)
+    # A sweep from 50 Hz to 2 kHz (audible gaps) plus noise: a sweep alone looks
+    # like a pure tone over short stretches, which lines up equally well one
+    # wavelength off; the noise makes the alignment, and so any shift, exact.
+    s, r = GAPLESS_SECONDS, GAPLESS_RATE
+    sweep = f"0.3*sin(2*PI*(50*t+{1950 / (2 * s)}*t*t))"
+    graph = (
+        f"anoisesrc=color=white:seed=4321:amplitude=0.2:sample_rate={r}:duration={s}[nl];"
+        f"anoisesrc=color=white:seed=8765:amplitude=0.2:sample_rate={r}:duration={s}[nr];"
+        f"aevalsrc='{sweep}':s={r}:d={s},asplit[sl][sr];"
+        f"[nl][sl]amix=inputs=2:normalize=0[l];[nr][sr]amix=inputs=2:normalize=0[r];"
+        f"[l][r]join=inputs=2:channel_layout=stereo[out]"
+    )
+    ffmpeg("-filter_complex", graph, "-map", "[out]", "-c:a", "pcm_s16le",
+           "-fflags", "+bitexact", path)
 
 
 def encode(src, dst, encoding, extra=()):
