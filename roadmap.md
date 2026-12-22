@@ -6,14 +6,14 @@ Details and reasons for each decision: `docs/exploration.md`.
 - [x] Goals, core rules, scope, main decisions
 - [x] Name (Sotto) and license (GPL-3.0)
 
-## Phase 1b: Competitor review (next)
-- [ ] Review current Spotify alternatives: what makes them popular, what their users complain about
+## Phase 1b: Competitor review (done)
+- [x] Review current Spotify alternatives: what makes them popular, what their users complain about
   - Desktop players: Strawberry, Quod Libet, Rhythmbox, Lollypop, Elisa, Amberol, DeaDBeeF
   - Terminal players: cmus, mpd + ncmpcpp or rmpc
   - Self-hosted streaming: Navidrome, Jellyfin, Plexamp, Feishin
-- [ ] Update `docs/exploration.md` with what we learn
+- [x] Update `docs/exploration.md` with what we learn (review in `docs/competitors.md`)
 
-## Phase 2: Planning
+## Phase 2: Planning (next)
 - [ ] Spike: the same tiny window in 2–3 desktop toolkits, focused on user theming and memory use
 - [ ] Choose the audio engine (GStreamer or Symphonia)
 - [ ] Choose the config and theme file format
