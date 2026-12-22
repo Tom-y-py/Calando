@@ -26,7 +26,7 @@ Decided 2026-12-22.
 6. Queue panel (done)
 7. Now playing view (done)
 8. Playlists and playlist folders (done)
-9. Library problems view
+9. Library problems view (done)
 10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files
 11. Colour, font and spacing list
 
@@ -359,3 +359,46 @@ The other tab in the right side panel.
 - A folder opens a page with its playlists as cards. Play on a folder plays its playlists one after another.
 
 Decided in step 7 (config and theme format): whether playlists are also stored as `.m3u` files (plain text lists of file paths that other players read) or only in Calando's database with an export.
+
+## 9. Library problems view
+
+Opened from "Problems" in the sidebar, or "show" in the status strip. Read-only: it reports problems and never changes files. Fixing is done in a tag editor such as MusicBrainz Picard.
+
+```
++-----------------------------------------------------+
+| Library problems                                    |
+| Fix these in a tag editor such as Picard. This list |
+| updates by itself when files change.                |
+|                                                     |
+| [All 12] Failed 3  Tags 5  Art 2  Duplicates 1      |
+|          Missing 1                                  |
+|                                                     |
+| Failed to read (3)                                  |
+|  ! broken.mp3        Not a valid audio file         |
+|    ~/Music/Misc/broken.mp3                          |
+|  ! empty.flac        File is empty                  |
+|    ~/Music/Rips/empty.flac                          |
+|                                                     |
+| Missing tags (5)                                    |
+|    track01.mp3       No artist, no album            |
+|    ~/Music/Unsorted/track01.mp3                     |
+|  ...                                                |
+|                                                     |
+| Missing art (2)                                     |
+|    Untitled - Unknown artist   No embedded art,     |
+|                                no cover.jpg         |
+| Duplicates (1)                                      |
+|    So What - Miles Davis       2 copies             |
+| Missing files (1)                                   |
+|    Old song                    In playlist Road trip|
++-----------------------------------------------------+
+```
+
+- **Groups:** Failed (files that could not be read), Tags (missing title, artist or album), Art (no embedded art and no `cover.jpg` or `folder.jpg`), Duplicates (the same track more than once), Missing (playlist entries whose file is gone).
+- **Each row** shows what is wrong and the full file path.
+- **Row menu:** Open containing folder (in the file manager), Copy path, Ignore. No "Open in Picard" for now: the first two already reach the file, and a launcher would need to handle Picard being missing, a Flatpak or a Debian package. Easy to add later.
+- **Ignore** hides one problem for good. Why: a messy library has duplicates on purpose, most often the same song on its own album and on a compilation; without Ignore they would stay forever and the sidebar count would never reach zero. "Show ignored" brings them back.
+- **Fixing:** when a file changes, Calando notices through inotify and the row disappears. No rescan needed.
+- **Empty:** "No problems found", with the date of the last scan.
+
+Noted for Phase 3, not design: what counts as a duplicate (same artist, title and length, or the same audio) is a scanner rule.
