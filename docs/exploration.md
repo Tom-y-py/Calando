@@ -32,7 +32,7 @@ The name *calando* is the Italian music term for "getting quieter". It replaced 
 | Language | Rust | The strict compiler catches whole classes of bugs before the app runs. That suits a project where the owner directs and tests behaviour instead of reading code. It builds into one program that is easy to share, and its terminal tools (ratatui) are excellent. |
 | Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main tests are how well users can theme it and how much memory it uses. |
 | Player core | Calando's own core, not mpd | mpd is a whole separate player with its own library and queue. Calando's main features (messy-file handling, album art order, problems view, play history, ratings, mixes) would fight its database or duplicate it, and it would bring back the background service we postponed. |
-| Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
+| Audio engine | Symphonia, with cpal for output (decided 2026-12-22 by spike) | It passed every hard rule; GStreamer failed MP3 gapless (its decoders ignore the LAME gapless info), and MP3 is most of the owner's collection. Half the memory (6 vs 13 MB), one self-contained program, fits Windows later. Cost: Calando writes its own resampling between tracks of different rates, volume, ReplayGain, EQ, and AAC gapless if needed. The owner confirmed by ear: no dropouts, and headphone unplug/plug did not stop playback. Details: `docs/engine-spike.md`. |
 | Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
 | Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |
 | Main design problem | Messy files | It is the top complaint about every competitor (see `docs/competitors.md`), and the owner's own files are untidy. Album artist, compilations and multiple artists are handled from the start. |
@@ -180,7 +180,4 @@ AAC gapless info lives in the MP4 edit list (it skips the 1024 priming samples a
 
 ## Open questions for planning
 
-1. Desktop toolkit: run a spike that builds the same tiny window (an album list and a play button) in two or three toolkits, and compare looks, feel and how easily users can theme it.
-2. Audio engine: GStreamer or Symphonia. Check gapless playback and how hard crossfade would be later.
-3. Config and theme file format (TOML is the usual Rust choice).
-4. Rename the project folder, and move the Claude Code memory notes to match.
+The Phase 2 checklist in `roadmap.md` is now the list of open items. Still open from the original list: the desktop toolkit (spike after design pass 1), the config and theme file format, and renaming the project folder (the owner does it after planning).

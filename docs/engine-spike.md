@@ -12,7 +12,7 @@ Setup: Debian 13, PipeWire 1.4.2 at a fixed 48 kHz, GStreamer 1.26.2, Symphonia 
 | 1 | Plays all 7 formats (hard) | Pass, 8/8 files | Pass, 8/8 files |
 | 2 | Unchanged output, 48 kHz FLAC/WAV, 16 and 24 bit (hard) | Pass, 4/4 sample-exact | Pass, 4/4 sample-exact |
 | 3 | Gapless FLAC and MP3 (hard) | **Fail**: FLAC 3/3, MP3 0/6 (about 40 ms of silence at every boundary) | Pass: FLAC 3/3, MP3 6/6 |
-| 4 | PipeWire, output switch (hard) | Pass (automated; by hand still to do) | Pass (automated; by hand still to do) |
+| 4 | PipeWire, output switch (hard) | Pass (automated) | Pass (automated and by hand with real headphones) |
 | 5 | Seeking (hard) | Pass, 16/16 | Pass, 16/16 |
 | 6 | Gapless Vorbis, Opus, AAC, ALAC | Vorbis 3/3, Opus 3/3, ALAC 3/3, AAC 2/3 (one boundary 1 sample off) | Vorbis 3/3, Opus 3/3, ALAC 3/3, AAC 0/3 (23–38 ms gaps) |
 | 7 | Memory (PSS), playing FLAC | 13.0 MB | 6.0 MB |
@@ -38,12 +38,15 @@ Spike code size: GStreamer engine 185 lines, Symphonia engine 372 lines.
 - Tracks with a different sample rate or channel count than the first stop playback.
 - A seek right after the decoder has moved on to the next track seeks in that next track.
 
-## Still to do by hand
+## Checked by hand
 
-- Unplug and plug in real headphones while playing, on both engines (criterion 4).
-- Listen to the MP3 and AAC gapless albums on both engines (`test-data/sounds/gapless/`).
+Done by the owner on 2026-12-22 with real headphones: on Symphonia, no dropouts were heard at track changes, and unplugging and plugging in the headphones did not stop playback. The owner judged Symphonia better than GStreamer.
 
-## Recommendation
+## Decision
+
+Symphonia, chosen by the owner on 2026-12-22.
+
+## Recommendation (as given)
 
 **Symphonia.** It passes every hard rule; GStreamer fails hard rule 3 on MP3, the owner's main format, because of a decoder limitation, not our code. Symphonia also uses half the memory, packages as one program, and fits the Windows-later plan.
 
