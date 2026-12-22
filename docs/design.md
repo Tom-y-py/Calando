@@ -22,7 +22,7 @@ Decided 2026-12-22.
 2. Library: album grid and album detail (the spike screen) (done)
 3. Home: recently played, recently added, most played (done)
 4. Artist page: discography and top tracks (done)
-5. Search results
+5. Search results (done)
 6. Queue panel
 7. Now playing view
 8. Playlists and playlist folders
@@ -220,3 +220,40 @@ Opens in the main area. Back returns to the grid at the same scroll position.
 - **Keyboard:** each section is one Tab stop; arrow keys move within it.
 
 Noted for Phase 3, not design: whether a track tagged "a-ha feat. Someone", or with two artists in one tag, shows on both artists' pages is a scanner rule. It goes into the scanner tests and the messy test library.
+
+## 5. Search results
+
+Typing in the top bar replaces the main area with results as you type.
+
+```
++-----------------------------------------------------+
+| Results for "davis"                                 |
+| [All] Tracks  Albums  Artists  Playlists            |
+|                                                     |
+| Top result          Tracks                          |
+| +----------------+   [art] So What - M. Davis  9:22 |
+| |  ( photo )     |   [art] Blue in Green ...   5:37 |
+| |  Miles Davis   |   [art] Davis Cup - ...     3:10 |
+| |  Artist        |   [art] ...                      |
+| +----------------+                     Show all >   |
+|                                                     |
+| Artists                                             |
+|  ( ) Miles Davis   ( ) Davis Sisters  ...           |
+|                                                     |
+| Albums                                              |
+| +------+ +------+ ...                               |
+|                                                     |
+| Playlists                                           |
+| +------+ ...                                        |
++-----------------------------------------------------+
+```
+
+- **Tabs:** All shows a few of each kind; a tab shows the full list of one kind.
+- **What it searches:** title, artist, album artist, album, genre, decade, and the file name for files with no tags, so untagged files can still be found.
+- **Decades, not single years:** "80s", "1980s" or "eighties" match years 1980–1989. A single year such as "1985" is not matched against the year tag.
+- **Matching:** case and accents don't matter ("bjork" finds "Björk"); non-Latin names match as typed. Words can come in any order and all must match, so "jazz 60s" finds jazz from the sixties and "davis blue" finds "Blue in Green" by Miles Davis.
+- **Top result:** the best match, shown big, as in Spotify.
+- **Recent searches:** the last 10, stored only on this PC, shown when the empty field is clicked, with a "Clear" link.
+- **No results:** "Nothing found for 'xyz'", with the hint "Files without tags are searched by file name".
+- **Keyboard:** `/` jumps to the field, Down moves into the results, Enter plays or opens, Esc clears the search and returns to the previous page.
+- Advanced syntax (`artist=Bach year<1990`) stays on the later list; plain typing must keep working when it comes.
