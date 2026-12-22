@@ -23,8 +23,8 @@ Decided 2026-12-22.
 3. Home: recently played, recently added, most played (done)
 4. Artist page: discography and top tracks (done)
 5. Search results (done)
-6. Queue panel
-7. Now playing view
+6. Queue panel (done)
+7. Now playing view (done)
 8. Playlists and playlist folders
 9. Library problems view
 10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files
@@ -257,3 +257,69 @@ Typing in the top bar replaces the main area with results as you type.
 - **No results:** "Nothing found for 'xyz'", with the hint "Files without tags are searched by file name".
 - **Keyboard:** `/` jumps to the field, Down moves into the results, Enter plays or opens, Esc clears the search and returns to the previous page.
 - Advanced syntax (`artist=Bach year<1990`) stays on the later list; plain typing must keep working when it comes.
+
+## 6. Queue panel
+
+A tab in the right side panel.
+
+```
++------------------------+
+| [Queue] Now playing [x]|
+|              History ^ |
+| Now playing            |
+|  [art] Take On Me      |
+|        a-ha            |
+|                        |
+| Next in queue   Clear  |
+|  [art] So What         |
+|        Miles Davis     |
+|  [art] Blue in Green   |
+|        Miles Davis     |
+|                        |
+| Next from:             |
+| Best of the 80s        |
+|  [art] Don't You (F... |
+|        Simple Minds    |
+|  [art] 99 Luftballons  |
+|        Nena            |
+|  ...                   |
++------------------------+
+```
+
+- **Two parts, as in Spotify:** "Next in queue" holds tracks added by hand (`q` or the menu); they play first. "Next from" holds the rest of what was started: the album, artist, playlist or search results.
+- **History:** hidden by default, so scrolling up by mistake never lands in it. A small "History" button at the top of the panel shows the last 50 played tracks above Now playing; only then can you scroll up into them. Clicking it again, or closing the panel, hides them.
+- **Editing:** drag to reorder, or Alt+Up and Alt+Down. Delete removes a track. "Clear" empties only the hand-added part.
+- **Shuffle and repeat** stay in the bottom bar. With shuffle on, "Next from" shows the shuffled order, so you see what is really coming.
+- Double-click or Enter jumps to that track.
+- **Restored on restart:** the queue, the current track and the position in it are saved on this PC and come back the next time Calando opens.
+
+## 7. Now playing view
+
+The other tab in the right side panel.
+
+```
++------------------------+
+| Queue [Now playing] [x]|
+|                        |
+| +--------------------+ |
+| |                    | |
+| |     big art        | |
+| |                    | |
+| +--------------------+ |
+|                        |
+| Take On Me             |
+| a-ha                   |
+| Best of the 80s - 1998 |
+|                        |
+| Next up                |
+|  [art] So What         |
+|        Miles Davis     |
+|                        |
+| Lyrics (later)         |
++------------------------+
+```
+
+- Big art, title, artist and album; artist and album open their pages.
+- "Next up" shows one track, with a link to the full queue.
+- Room for lyrics and artist info later. Format details stay in Track info.
+- With missing art, the same note-icon tile as everywhere, larger.
