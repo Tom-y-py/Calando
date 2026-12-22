@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Generate Calando's test sounds into test-data/sounds/ and check them.
+
+Needs only ffmpeg. Run from anywhere: python3 tools/make-test-sounds.py
+"""
+
+import json
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "test-data" / "sounds"
+MASTERS = OUT / "masters"
+
+SEEK_SECONDS = 90
+HIRES_SECONDS = 10
+GAPLESS_RATE = 44100
+GAPLESS_SECONDS = 120
+# Track boundaries in samples. Deliberately not multiples of the MP3 (1152) or
+# AAC (1024) frame size, so the encoders have to record padding to be gapless.
+GAPLESS_CUTS = [0, 1_323_001, 2_645_999, 3_969_367, GAPLESS_RATE * GAPLESS_SECONDS]
+
+ENCODINGS = {
+    "flac": (["-c:a", "flac"], "flac"),
+    "wav": (["-c:a", "copy"], "wav"),
+    "mp3-cbr320": (["-c:a", "libmp3lame", "-b:a", "320k"], "mp3"),
+    "mp3-vbr-v2": (["-c:a", "libmp3lame", "-q:a", "2"], "mp3"),
+    # A sample-precise timescale lets the MP4 edit list trim the padding exactly.
+    "aac": (["-c:a", "aac", "-b:a", "256k", "-movie_timescale", "44100"], "m4a"),
+    "alac": (["-c:a", "alac", "-movie_timescale", "44100"], "m4a"),
+    "vorbis": (["-c:a", "libvorbis", "-q:a", "6"], "ogg"),
+    "opus": (["-c:a", "libopus", "-b:a", "160k"], "opus"),
+}
+LOSSLESS = {"flac", "wav", "alac"}
+
+
+def ffmpeg(*args):
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], check=True
+    )
+
+
+def make_noise_master(path, rate, bits, seconds):
+    # Two noise channels with different seeds (so a left/right swap shows up)
+    # plus a slow sweep. Peak stays at or below 0.5, i.e. -6 dB.
+    sweep = f"0.25*sin(2*PI*(100*t+{1900 / (2 * seconds)}*t*t))"
+    graph = (
+        f"anoisesrc=color=white:seed=1234:amplitude=0.25:sample_rate={rate}:duration={seconds}[nl];"
+        f"anoisesrc=color=white:seed=5678:amplitude=0.25:sample_rate={rate}:duration={seconds}[nr];"
+        f"aevalsrc='{sweep}':s={rate}:d={seconds},asplit[sl][sr];"
+        f"[nl][sl]amix=inputs=2:normalize=0[l];[nr][sr]amix=inputs=2:normalize=0[r];"
+        f"[l][r]join=inputs=2:channel_layout=stereo[out]"
+    )
+    ffmpeg("-filter_complex", graph, "-map", "[out]", "-c:a", f"pcm_s{bits}le",
+           "-fflags", "+bitexact", path)
+
+
+def make_sweep_master(path):
+    # One smooth sweep, 50 Hz to 2 kHz, without noise: any gap or click breaks it.
+    s = GAPLESS_SECONDS
+    sweep = f"0.5*sin(2*PI*(50*t+{1950 / (2 * s)}*t*t))"
+    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{sweep}|{sweep}':s={GAPLESS_RATE}:d={s}",
+           "-c:a", "pcm_s16le", "-fflags", "+bitexact", path)
+
+
+def encode(src, dst, encoding, extra=()):
+    codec_args, _ = ENCODINGS[encoding]
+    ffmpeg("-i", src, *extra, "-map_metadata", "-1", *codec_args,
+           "-fflags", "+bitexact", dst)
+
+
+def decode_raw(path, bits):
+    fmt = "s16le" if bits == 16 else "s32le"
+    return subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+         "-f", fmt, "-c:a", f"pcm_{fmt}", "-"],
+        check=True, capture_output=True,
+    ).stdout
+
+
+def mp4_edit_list(path):
+    """Return (duration, skip) of each edit-list entry in an MP4 file."""
+    data = path.read_bytes()
+    entries = []
+
+    def walk(off, end):
+        while off < end:
+            size, kind = struct.unpack(">I4s", data[off:off + 8])
+            header = 8
+            if size == 1:
+                size = struct.unpack(">Q", data[off + 8:off + 16])[0]
+                header = 16
+            body = off + header
+            if kind in (b"moov", b"trak", b"edts"):
+                walk(body, off + size)
+            elif kind == b"elst":
+                version = data[body]
+                count = struct.unpack(">I", data[body + 4:body + 8])[0]
+                pos = body + 8
+                for _ in range(count):
+                    if version == 1:
+                        entries.append(struct.unpack(">Qq", data[pos:pos + 16]))
+                        pos += 20
+                    else:
+                        entries.append(struct.unpack(">Ii", data[pos:pos + 8]))
+                        pos += 12
+            off += size
+
+    walk(0, len(data))
+    return entries
+
+
+def main():
+    if not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg is not installed")
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    MASTERS.mkdir(parents=True)
+    manifest = []
+
+    masters = {
+        (44100, 16): (MASTERS / "noise-44100-16.wav", SEEK_SECONDS),
+        (48000, 16): (MASTERS / "noise-48000-16.wav", SEEK_SECONDS),
+        (48000, 24): (MASTERS / "noise-48000-24.wav", HIRES_SECONDS),
+        (96000, 24): (MASTERS / "noise-96000-24.wav", HIRES_SECONDS),
+    }
+    for (rate, bits), (path, seconds) in masters.items():
+        make_noise_master(path, rate, bits, seconds)
+
+    seek_dir = OUT / "seek"
+    seek_dir.mkdir()
+    for encoding, (_, ext) in ENCODINGS.items():
+        rate = 48000 if encoding == "opus" else 44100
+        variants = [(rate, 16)]
+        if encoding in ("flac", "wav"):
+            variants = [(44100, 16), (48000, 16), (48000, 24), (96000, 24)]
+        for rate, bits in variants:
+            master, seconds = masters[(rate, bits)]
+            label = "" if encoding == ext else f"-{encoding}"
+            dst = seek_dir / f"noise-{rate}-{bits}{label}.{ext}"
+            encode(master, dst, encoding)
+            manifest.append({
+                "file": str(dst.relative_to(OUT)), "kind": "noise",
+                "encoding": encoding, "lossless": encoding in LOSSLESS,
+                "sample_rate": rate, "bits": bits, "channels": 2,
+                "samples": rate * seconds, "master": str(master.relative_to(OUT)),
+            })
+
+    sweep_master = MASTERS / "sweep-44100-16.wav"
+    make_sweep_master(sweep_master)
+    gap_dir = OUT / "gapless"
+    for encoding, (_, ext) in ENCODINGS.items():
+        album = gap_dir / encoding
+        album.mkdir(parents=True)
+        for i in range(4):
+            start, end = GAPLESS_CUTS[i], GAPLESS_CUTS[i + 1]
+            dst = album / f"{i + 1:02d} Sweep part {i + 1}.{ext}"
+            # asetpts makes every track start at time 0 instead of where it was cut.
+            trim = ["-af", f"atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS"]
+            tags = ["-metadata", f"title=Sweep part {i + 1}",
+                    "-metadata", "artist=Calando Test",
+                    "-metadata", f"album=Gapless Sweep ({encoding})",
+                    "-metadata", f"track={i + 1}/4"]
+            codec_args, _ = ENCODINGS[encoding]
+            if encoding == "wav":
+                codec_args = ["-c:a", "pcm_s16le"]
+            ffmpeg("-i", sweep_master, *trim, *codec_args, *tags,
+                   "-fflags", "+bitexact", dst)
+            manifest.append({
+                "file": str(dst.relative_to(OUT)), "kind": "gapless",
+                "encoding": encoding, "lossless": encoding in LOSSLESS,
+                "sample_rate": GAPLESS_RATE, "bits": 16, "channels": 2,
+                "samples": end - start, "master": str(sweep_master.relative_to(OUT)),
+                "track": i + 1, "master_start_sample": start, "master_end_sample": end,
+            })
+
+    (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    check(manifest)
+
+
+def check(manifest):
+    print("Checks")
+    failures = 0
+
+    for entry in manifest:
+        if entry["kind"] == "noise" and entry["lossless"]:
+            same = decode_raw(OUT / entry["file"], entry["bits"]) == decode_raw(
+                OUT / entry["master"], entry["bits"])
+            failures += not same
+            print(f"  {'PASS' if same else 'FAIL'}  lossless round trip  {entry['file']}")
+
+    master_raw = decode_raw(MASTERS / "sweep-44100-16.wav", 16)
+    for encoding in ENCODINGS:
+        tracks = [e for e in manifest if e["kind"] == "gapless" and e["encoding"] == encoding]
+        raws = [decode_raw(OUT / e["file"], 16) for e in tracks]
+        if encoding in LOSSLESS:
+            same = b"".join(raws) == master_raw
+            failures += not same
+            print(f"  {'PASS' if same else 'FAIL'}  gapless tracks rejoin exactly  {encoding}")
+        elif encoding == "aac":
+            # ffmpeg's decoder ignores the end of an MP4 edit list, so read the
+            # list itself: it must skip the 1024 priming samples and end exactly.
+            edits = [mp4_edit_list(OUT / e["file"]) for e in tracks]
+            ok = all(ed == [(e["samples"], 1024)] for ed, e in zip(edits, tracks))
+            failures += not ok
+            print(f"  {'PASS' if ok else 'FAIL'}  gapless info exact in edit lists  {encoding}  {edits}")
+        else:
+            # Opus always decodes at 48 kHz, so its expected length is scaled,
+            # and converting from 44.1 kHz can round by one sample.
+            scale = 48000 / GAPLESS_RATE if encoding == "opus" else 1
+            allowed = 1 if encoding == "opus" else 0
+            diffs = [len(r) // 4 - round(e["samples"] * scale) for r, e in zip(raws, tracks)]
+            ok = all(abs(d) <= allowed for d in diffs)
+            failures += not ok
+            print(f"  {'PASS' if ok else 'FAIL'}  decoded track lengths match  {encoding}  "
+                  f"(differences {diffs})")
+
+    print(f"{failures} failure(s)")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

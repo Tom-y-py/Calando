@@ -172,6 +172,12 @@ Scored (compared between the two):
 
 The toolkit spike gets the same criterion 11.
 
+**Test sounds**
+
+Built with `python3 tools/make-test-sounds.py` into `test-data/sounds/` (about 200 MB, not in git; takes about 25 seconds). The script checks its own output and prints PASS/FAIL: lossless files match their source exactly, the FLAC, WAV and ALAC gapless tracks rejoin into the exact original, and MP3, Vorbis and Opus tracks decode to the exact length (Opus within one sample, from converting 44.1 kHz to its fixed 48 kHz). `manifest.json` lists every file with its expected length and track boundaries.
+
+AAC gapless info lives in the MP4 edit list (it skips the 1024 priming samples and ends at the exact sample). ffmpeg's own decoder ignores the end of that list, so the script reads the list directly. Real iTunes files may carry the same information in an `iTunSMPB` tag instead; if an engine fails AAC gapless, check which of the two it reads before blaming it. HE-AAC test files could not be made (ffmpeg's built-in encoder doesn't support it).
+
 ## Open questions for planning
 
 1. Desktop toolkit: run a spike that builds the same tiny window (an album list and a play button) in two or three toolkits, and compare looks, feel and how easily users can theme it.
