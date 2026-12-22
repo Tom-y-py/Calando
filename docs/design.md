@@ -21,7 +21,7 @@ Decided 2026-12-22.
 1. Window frame (done)
 2. Library: album grid and album detail (the spike screen) (done)
 3. Home: recently played, recently added, most played (done)
-4. Artist page: discography and top tracks
+4. Artist page: discography and top tracks (done)
 5. Search results
 6. Queue panel
 7. Now playing view
@@ -174,3 +174,49 @@ Opens in the main area. Back returns to the grid at the same scroll position.
 - **Most played:** two rows, albums as cards and tracks as a short list (5 tracks). Each has its own time span: this month (default), this year, all time. Counted from the local play history.
 - **Empty states:** with an empty library, one message, "Add a music folder to get started", with a button that opens the folder setting. With music but no plays yet, the played rows are hidden and only Recently added shows.
 - **Keyboard:** each row is one Tab stop; arrow keys move within it, Enter opens.
+
+## 4. Artist page
+
+```
++-----------------------------------------------------+
+|  +-------+                                          |
+|  |  ( )  |  ARTIST                                  |
+|  | photo |  Miles Davis                             |
+|  +-------+  12 albums, 148 tracks                   |
+|                                                     |
+| [ Play ]  [ Shuffle ]   Albums in order [ o  ]      |
+|                                           [...]     |
+|                                                     |
+| Top tracks                         [This month] v   |
+|  1  [art] So What               Kind of Blue  9:22  |
+|  2  [art] Blue in Green         Kind of Blue  5:37  |
+|  3  [art] Freddie Freeloader    Kind of Blue  9:46  |
+|  4  ...                                             |
+|  5  ...                                 Show 10 >   |
+|                                                     |
+| Albums                          Sort: Newest v      |
+| +------+ +------+ +------+ +------+                 |
+| | art  | | art  | | art  | | art  |                 |
+| +------+ +------+ +------+ +------+                 |
+| Doo-Bop  Tutu     Bitches  ...                      |
+|          Brew                                       |
+| 1992     1986     1970                              |
+|                                                     |
+| Singles and EPs                                     |
+| +------+ ...                                        |
+|                                                     |
+| Appears on                                          |
+| +------+ ...                                        |
++-----------------------------------------------------+
+```
+
+- **Photo:** a local `artist.jpg` if there is one, otherwise a round tile with initials. Online photos come later, when switched on.
+- **Play:** the top tracks first (as shown, for the chosen time span), then everything else by the artist shuffled, without repeating the top tracks. With no plays yet, it goes straight to the shuffle.
+- **Albums in order:** a switch next to Play. When on, Play goes album by album instead, newest first, matching the album list, without shuffling. The switch is remembered and applies on every artist page.
+- **Shuffle:** everything by the artist shuffled from the start.
+- **Top tracks:** 5 by local play count, "Show 10" to expand. Same time span choice as Home. Hidden when there are no plays yet.
+- **Albums, Singles and EPs:** split by the release type tag, if the files have it (Picard writes it). Files without the tag go under Albums. A section with nothing in it is hidden. Sorted newest first by default.
+- **Appears on:** compilations and other artists' albums that include one of their tracks.
+- **Keyboard:** each section is one Tab stop; arrow keys move within it.
+
+Noted for Phase 3, not design: whether a track tagged "a-ha feat. Someone", or with two artists in one tag, shows on both artists' pages is a scanner rule. It goes into the scanner tests and the messy test library.
