@@ -19,7 +19,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled.
 2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/sotto/`. Looks can be changed with theme files. Key bindings can be changed.
 3. **Keyboard and mouse both work.** Every action works with the mouse and has a key shortcut you can change.
-4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Sotto heavy needs a strong reason.
+4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Sotto heavy needs a strong reason. Memory target while playing, with a 20,000-track library: at most 100 MB, ideally about 50 MB. Checked in the toolkit spike and kept as a test afterwards.
 
 ## Decisions and why
 
