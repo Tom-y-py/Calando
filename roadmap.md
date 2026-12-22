@@ -20,7 +20,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 3. [ ] Audio engine on paper: Opus in Symphonia, bit-perfect or not, pass/fail criteria, test sounds
 4. [ ] Audio engine spike and choice (GStreamer or Symphonia)
 5. [ ] Design pass 1 (Claude Design): rough layout of the main screens, colour/font/spacing list
-6. [ ] Toolkit spike: one screen from the design in 2–3 toolkits, judged on theming, memory and testability
+6. [ ] Toolkit spike: one screen from the design in 2–3 toolkits, judged on theming, memory, testability and Windows support later
 7. [ ] Choose the config and theme file format
 8. [ ] Decide how people will install it (for example Flatpak or a .deb package)
 9. [ ] Design pass 2: detailed design within the chosen toolkit and theme format
@@ -35,6 +35,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 
 ## Phase 4: Later
 - [ ] Terminal version
+- [ ] Windows version (macOS after that, if ever)
 - [ ] Liked songs, lyrics, crossfade, local listening stats
 - [ ] Tag-based "keep playing similar songs"
 - [ ] Podcasts and audiobooks
