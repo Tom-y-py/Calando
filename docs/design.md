@@ -19,7 +19,7 @@ Decided 2026-12-22.
 ## Screens in pass 1
 
 1. Window frame (done)
-2. Library: album grid and album detail (the spike screen)
+2. Library: album grid and album detail (the spike screen) (done)
 3. Home: recently played, recently added, most played
 4. Artist page: discography and top tracks
 5. Search results
@@ -72,3 +72,65 @@ Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text f
 **Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?`.
 
 **Narrow window.** The sidebar shrinks to icons and the side panel slides over the main area instead of taking space. The minimum size comes with the look list.
+
+In the bottom bar, the art and the album name open the album page; the artist name opens the artist page (as in Spotify).
+
+## 2. Library
+
+The spike screen. Opens on the tab that was open last.
+
+**Album grid**
+
+```
++-----------------------------------------------------+
+| Library                                             |
+| [Albums] Artists  Tracks         Sort: Artist  v    |
+|                                                     |
+| +--------+  +--------+  +--------+  +--------+      |
+| |  art   |  |  art   |  |   ?    |  |  art   |      |
+| |        |  |        |  | no art |  |        |      |
+| +--------+  +--------+  +--------+  +--------+      |
+| Abbey Road  Kind of B.. Untitled    Best of the     |
+| The Beatles Miles Davis Unknown     80s             |
+| 1969        1959        artist      Various artists |
+|                                     1998            |
+| +--------+  +--------+  +--------+  +--------+      |
+| |  art   |  ...                                     |
++-----------------------------------------------------+
+```
+
+- **Tabs:** Albums, Artists, Tracks. Artists is the same grid with round photos, or initials when there is no photo. Tracks is a plain list with sortable columns.
+- **Sort:** Artist, Album, Year, Recently added. No filter box: the search field in the top bar does that.
+- **Card:** art, album title, album artist, year. Long names are cut at two lines with "...". With no art, a plain tile with a note icon, never an empty hole. With no album artist, the track artist, then "Unknown artist". Compilations show "Various artists".
+- **Grid size** follows the window width; card size is in the look list.
+
+**Album detail**
+
+Opens in the main area. Back returns to the grid at the same scroll position.
+
+```
++-----------------------------------------------------+
+| +-----------+                                       |
+| |           |  ALBUM                                |
+| |    art    |  Best of the 80s                      |
+| |           |  Various artists - 1998               |
+| +-----------+  2 discs, 32 tracks, 2 h 4 min        |
+|                                                     |
+| [ Play ]  [ Shuffle ]  [ Add to queue ]   [...]     |
+|                                                     |
+|  #   Title                        Artist      Time  |
+|  Disc 1 ------------------------------------------- |
+|  1   Take On Me                   a-ha        3:48  |
+|  2 > Don't You (Forget About Me)  Simple M..  4:23  |  <- playing
+|  3   99 Luftballons               Nena        3:53  |
+|  Disc 2 ------------------------------------------- |
+|  1   ...                                            |
++-----------------------------------------------------+
+```
+
+- **Artist column** only when the tracks have different artists (compilations, featured artists).
+- **Disc headers** only on albums with more than one disc.
+- **Playing track:** marked with `>` and the accent colour, never colour alone.
+- **Menus:** `[...]` and right-click open the same menu: go to artist, add to playlist, Album info. On a track: go to artist, add to queue, add to playlist, Track info.
+- **Album info and Track info:** a small dialog with the technical details, kept out of the main page: format, bit depth and sample rate (for example FLAC 16-bit / 44.1 kHz, or "Mixed formats"), bitrate, ReplayGain values, and for a track its file path. The file path helps find a messy file to fix in Picard.
+- **Keyboard:** Enter plays the selected track, `q` adds it to the queue, the menu key or Shift+F10 opens its menu.
