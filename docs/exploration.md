@@ -31,6 +31,10 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 | Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
 | Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
 | Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |
+| Main design problem | Messy files | It is the top complaint about every competitor (see `docs/competitors.md`), and the owner's own files are untidy. Album artist, compilations and multiple artists are handled from the start. |
+| Album art | Embedded art first, then `cover.jpg` / `folder.jpg` in the album folder | Stale art caches are the cause of wrong or missing art in other players. Any cache must update when the file changes. |
+| Library scanning | Audio files only, rescan only changed files, never freeze the window | Slow or stuck scans on big libraries are a common complaint. Progress is shown and files that fail are named. |
+| Ratings, likes, play counts | Stored in Sotto's own database, not in the files | Keeps the tags-read-only rule. A simple export makes sure this data is never lost. |
 | Similar-song playback | Tag-based first, local audio analysis later | Spotify relies on data from millions of users. Matching on artist, genre and year tags is simple and private. Local audio analysis (for example Essentia) is an experiment for later. Online services are excluded because they break the privacy rule. |
 | Desktop integration | MPRIS | MPRIS gives media keys, the Xfce panel controls and `playerctl` support. No tray icon and no track-change notifications for now. |
 | License | GPL-3.0 | Anyone may use and change Sotto, but shared changes must stay open. Nobody can ship a closed fork that quietly adds tracking. GTK, GStreamer and Symphonia are compatible. |
@@ -43,6 +47,8 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Search
 - Queue, shuffle, playlists
 - Good playback quality: lossless and compressed files, gapless
+- Volume levelling from ReplayGain tags
+- A read-only "library problems" view: missing album, artist or art, duplicates
 - Settings files plus a simple colour and font theme file
 - MPRIS (media keys, panel controls)
 - Key shortcuts you can change
