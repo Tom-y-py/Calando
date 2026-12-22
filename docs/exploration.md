@@ -1,25 +1,25 @@
-# Sotto: exploration summary
+# Calando: exploration summary
 
 Status: exploration finished 2026-12-21. Input for the planning phase.
 
 ## What it is
 
-Sotto is a local music player for Linux that replaces Spotify. It plays music files stored on your own PC, and nothing about your listening leaves the machine. Think "Spotify, but the Linux way": private, configurable, extendable.
+Calando is a local music player for Linux that replaces Spotify. It plays music files stored on your own PC, and nothing about your listening leaves the machine. Think "Spotify, but the Linux way": private, configurable, extendable.
 
-The name comes from *sotto voce*: "in a quiet voice, privately". It can change later.
+The name *calando* is the Italian music term for "getting quieter". It replaced the first name, Sotto, on 2026-12-22 (see "Name").
 
 ## Why
 
-- Privacy. Spotify tracks listening data. Sotto keeps everything local.
+- Privacy. Spotify tracks listening data. Calando keeps everything local.
 - Built to the owner's own needs and preferences, not an off-the-shelf player.
 - Released as free software on GitHub, in case others like it.
 
 ## Core rules
 
 1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled. An online feature may reveal what you own (for example artist names), never what you play or when: requests go out in batches or when you ask, results are saved locally, and no accounts are needed.
-2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/sotto/`. Looks can be changed with theme files. Key bindings can be changed.
+2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/calando/`. Looks can be changed with theme files. Key bindings can be changed.
 3. **Keyboard and mouse both work.** Every action works with the mouse and has a key shortcut you can change.
-4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Sotto heavy needs a strong reason. Memory target while playing, with a 20,000-track library: at most 100 MB, ideally about 50 MB. Checked in the toolkit spike and kept as a test afterwards.
+4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Calando heavy needs a strong reason. Memory target while playing, with a 20,000-track library: at most 100 MB, ideally about 50 MB. Checked in the toolkit spike and kept as a test afterwards.
 
 ## Decisions and why
 
@@ -30,17 +30,17 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 | Process model | One app now, ready to become a background service later | A service adds a protocol, startup handling, a local socket to secure and harder packaging, for gains MPRIS mostly covers. Rule: front-ends talk to the core only through commands (play, next) and events (track changed, scan progress), never its internals. A socket can then be put in front of the same commands later without a rewrite. |
 | Language | Rust | The strict compiler catches whole classes of bugs before the app runs. That suits a project where the owner directs and tests behaviour instead of reading code. It builds into one program that is easy to share, and its terminal tools (ratatui) are excellent. |
 | Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main tests are how well users can theme it and how much memory it uses. |
-| Player core | Sotto's own core, not mpd | mpd is a whole separate player with its own library and queue. Sotto's main features (messy-file handling, album art order, problems view, play history, ratings, mixes) would fight its database or duplicate it, and it would bring back the background service we postponed. |
+| Player core | Calando's own core, not mpd | mpd is a whole separate player with its own library and queue. Calando's main features (messy-file handling, album art order, problems view, play history, ratings, mixes) would fight its database or duplicate it, and it would bring back the background service we postponed. |
 | Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
 | Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
 | Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |
 | Main design problem | Messy files | It is the top complaint about every competitor (see `docs/competitors.md`), and the owner's own files are untidy. Album artist, compilations and multiple artists are handled from the start. |
 | Album art | Embedded art first, then `cover.jpg` / `folder.jpg` in the album folder | Stale art caches are the cause of wrong or missing art in other players. Any cache must update when the file changes. |
 | Library scanning | Audio files only, rescan only changed files, never freeze the window | Slow or stuck scans on big libraries are a common complaint. Progress is shown and files that fail are named. |
-| Ratings, likes, play counts | Stored in Sotto's own database, not in the files | Keeps the tags-read-only rule. A simple export makes sure this data is never lost. |
+| Ratings, likes, play counts | Stored in Calando's own database, not in the files | Keeps the tags-read-only rule. A simple export makes sure this data is never lost. |
 | Similar-song playback | Tag-based first, local audio analysis later | Spotify relies on data from millions of users. Matching on artist, genre and year tags is simple and private. Local audio analysis (for example Essentia) is an experiment for later. Online services are excluded because they break the privacy rule. |
 | Desktop integration | MPRIS | MPRIS gives media keys, the Xfce panel controls and `playerctl` support. No tray icon and no track-change notifications for now. |
-| License | GPL-3.0 | Anyone may use and change Sotto, but shared changes must stay open. Nobody can ship a closed fork that quietly adds tracking. GTK, GStreamer and Symphonia are compatible. |
+| License | GPL-3.0 | Anyone may use and change Calando, but shared changes must stay open. Nobody can ship a closed fork that quietly adds tracking. GTK, GStreamer and Symphonia are compatible. |
 | Supply chain | cargo-audit, cargo-deny | They check crates for known vulnerabilities and incompatible licenses. Crates are also checked so that none sends data anywhere. |
 
 ## Scope
@@ -89,11 +89,15 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Canvas videos, AI DJ
 - Social features through the owner's server: the owner would broker all friends' traffic
 
+## Name
+
+Decided 2026-12-22: **Calando** ("getting quieter"). The first name, Sotto, was taken: `sotto` on crates.io (Rust's package registry) is a Linux speech-to-text tool, and two Linux apps on GitHub use it. They probably install a `sotto` command and config folder too, which would clash on the same machine. Calando was checked on crates.io (free), GitHub (about 25 small repos, no music software) and Debian (no package). Not checked: trademarks, Flathub, domains. Runners-up: Sordino, Larghetto, Niente.
+
 ## Phase 2 order
 
 Decided 2026-12-22. The checklist is in `roadmap.md`.
 
-1. **Name check, LICENSE, README, folder rename** come first. The name ends up in crate names, the repo and `~/.config/sotto/`, so a clash would change every later step. The folder is easiest to rename before there is code.
+1. **Name check, LICENSE, README, folder rename** come first. The name ends up in crate names, the repo and `~/.config/calando/`, so a clash would change every later step. The folder is easiest to rename before there is code.
 2. **How we test and measure**, on paper. The spikes are tests, so the method comes first. Memory is measured as PSS (from `/proc/<pid>/smaps_rollup`), which counts shared libraries fairly. Desktop behaviour tests drive the app through the accessibility tree (AT-SPI), so "a test tool can drive it" is a toolkit criterion.
 3. **Audio engine on paper, then the spike.** Open questions (Opus support in Symphonia, bit-perfect output) are answered before any code. The engine comes before the toolkit because it is the most basic choice and the hardest to undo, its pass/fail is objective, its memory use shows what is left for the window, and it affects packaging.
 4. **Design in two passes, with Claude Design.**
@@ -110,5 +114,4 @@ Decided 2026-12-22. The checklist is in `roadmap.md`.
 1. Desktop toolkit: run a spike that builds the same tiny window (an album list and a play button) in two or three toolkits, and compare looks, feel and how easily users can theme it.
 2. Audio engine: GStreamer or Symphonia. Check gapless playback and how hard crossfade would be later.
 3. Config and theme file format (TOML is the usual Rust choice).
-4. Check whether the name "Sotto" is free on GitHub and crates.io.
-5. Rename the project folder, and move the Claude Code memory notes to match.
+4. Rename the project folder, and move the Claude Code memory notes to match.

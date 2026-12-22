@@ -1,10 +1,10 @@
-# Sotto roadmap
+# Calando roadmap
 
 Details and reasons for each decision: `docs/exploration.md`.
 
 ## Phase 1: Exploration (done)
 - [x] Goals, core rules, scope, main decisions
-- [x] Name (Sotto) and license (GPL-3.0)
+- [x] Name and license (GPL-3.0); name changed from Sotto to Calando in Phase 2
 
 ## Phase 1b: Competitor review (done)
 - [x] Review current Spotify alternatives: what makes them popular, what their users complain about
@@ -15,7 +15,7 @@ Details and reasons for each decision: `docs/exploration.md`.
 
 ## Phase 2: Planning (next)
 Order and reasons: `docs/exploration.md`, "Phase 2 order".
-1. [ ] Check that "Sotto" is free on GitHub and crates.io; add the LICENSE file and a short README; rename the folder
+1. [ ] Check that "Calando" is free on GitHub and crates.io; add the LICENSE file and a short README; rename the folder
 2. [ ] Decide how features get tested and measured (behaviour tests you can run yourself, memory method, test fixtures)
 3. [ ] Audio engine on paper: Opus in Symphonia, bit-perfect or not, pass/fail criteria, test sounds
 4. [ ] Audio engine spike and choice (GStreamer or Symphonia)
@@ -44,4 +44,4 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 - Local audio analysis, plugins, phone and server streaming, Spotify playlist import
 
 ## Housekeeping
-- Rename the folder to `sotto` when convenient, then move the memory notes (command in the chat from 2026-12-21)
+- Rename the folder to `calando` when convenient, then move the memory notes (command in the chat from 2026-12-21)

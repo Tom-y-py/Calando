@@ -1,4 +1,4 @@
-# Sotto: competitor review
+# Calando: competitor review
 
 Status: first pass, 2026-12-22. Desk research only (reviews, forums, issue trackers, project docs). Nothing here was tested hands-on yet. Most sources are blogs and user comments, so treat single complaints as hints, not facts.
 
@@ -40,7 +40,7 @@ Status: first pass, 2026-12-22. Desk research only (reviews, forums, issue track
 6. **Multi-track files.** DeaDBeeF plays a whole album rip (one FLAC plus a CUE sheet) as one track.
 7. **What Spotify leavers miss:** discovery (new releases from artists they like, "more like this"), instant album art, consistent artist names.
 
-## What this suggests for Sotto
+## What this suggests for Calando
 
 Proposals only. Nothing is decided until we discuss.
 
@@ -52,7 +52,7 @@ Proposals only. Nothing is decided until we discuss.
    - A "library problems" view: files with no album, no artist, no art, duplicate tracks. Still read-only; it tells you what to fix in Picard.
 2. **Scanning rules.** Only read audio files. Rescan only changed files. Never freeze the window. Show progress and name any file that fails. Set a target, for example "20,000 files in a few minutes, rescan in seconds".
 3. **Volume levelling (ReplayGain).** Missing from our scope. Without it, volume jumps between albums. Reading ReplayGain tags is cheap; computing it can come later.
-4. **Ratings, likes and play counts in Sotto's database, not in files.** Fits our "tags read-only" decision. Needs a simple export so this data is never lost.
+4. **Ratings, likes and play counts in Calando's database, not in files.** Fits our "tags read-only" decision. Needs a simple export so this data is never lost.
 5. **A good default look first, theming second.** Confirms the current plan: colour and font themes now, full layout later.
 
 ### B. Add to "Later"
@@ -64,13 +64,13 @@ Proposals only. Nothing is decided until we discuss.
 
 ### C. Simpler paths to consider
 
-10. **Sotto's core as a background service, like mpd.** Music keeps playing when the window closes, and the desktop and terminal front-ends control the same queue. It is also the first step to a server. The trade-off is a bit more design work up front.
-11. **Use mpd as the engine instead of writing our own.** It would remove the audio engine work and give phone apps for free. Against it: Sotto would depend on mpd's library model, which is limited for ratings, similar-song playback and messy-tag handling. Worth deciding on purpose, not by default.
-12. **For the phone and server step, don't build a streaming server.** Run Navidrome on the headless notebook and use an existing phone app, or let Sotto speak the Subsonic protocol (the standard API that Navidrome and many apps use). Much less work than building our own.
+10. **Calando's core as a background service, like mpd.** Music keeps playing when the window closes, and the desktop and terminal front-ends control the same queue. It is also the first step to a server. The trade-off is a bit more design work up front.
+11. **Use mpd as the engine instead of writing our own.** It would remove the audio engine work and give phone apps for free. Against it: Calando would depend on mpd's library model, which is limited for ratings, similar-song playback and messy-tag handling. Worth deciding on purpose, not by default.
+12. **For the phone and server step, don't build a streaming server.** Run Navidrome on the headless notebook and use an existing phone app, or let Calando speak the Subsonic protocol (the standard API that Navidrome and many apps use). Much less work than building our own.
 
 ## How to finish this review
 
-- Hands-on test: install 2–3 players (suggested: Strawberry, Quod Libet, fooyin or Tauon), point them at a copy of your real messy library, and note what breaks. That is the test that matters for Sotto.
+- Hands-on test: install 2–3 players (suggested: Strawberry, Quod Libet, fooyin or Tauon), point them at a copy of your real messy library, and note what breaks. That is the test that matters for Calando.
 - Then update `docs/exploration.md` with what we decide.
 
 ## Sources
