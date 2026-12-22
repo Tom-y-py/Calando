@@ -36,15 +36,20 @@ impl GstEngine {
         let playbin = gst::ElementFactory::make("playbin3")
             .build()
             .map_err(|e| format!("playbin3: {e}"))?;
-        let sink = gst::ElementFactory::make("pipewiresink")
-            .property("client-name", "calando-spike")
-            .build()
-            .map_err(|e| format!("pipewiresink: {e}"))?;
+        // pipewiresink scrambles planar audio (left and right in separate blocks),
+        // which the ffmpeg-based AAC and ALAC decoders produce, so interleave first.
+        let sink = gst::parse::bin_from_description(
+            "audioconvert ! audio/x-raw,layout=interleaved ! pipewiresink name=out",
+            true,
+        )
+        .map_err(|e| format!("audio sink: {e}"))?;
+        let out = sink.by_name("out").ok_or("audio sink: no pipewiresink")?;
+        out.set_property("client-name", "calando-spike");
         let stream_props = gst::Structure::builder("props")
             .field("node.name", "calando-spike-gst")
             .field("media.role", "Music")
             .build();
-        sink.set_property("stream-properties", stream_props);
+        out.set_property("stream-properties", stream_props);
         playbin.set_property("audio-sink", &sink);
         // Audio only, and no software volume: samples must pass unchanged.
         playbin.set_property_from_str("flags", "audio");
