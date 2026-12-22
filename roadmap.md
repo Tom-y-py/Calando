@@ -16,7 +16,7 @@ Details and reasons for each decision: `docs/exploration.md`.
 ## Phase 2: Planning (next)
 Order and reasons: `docs/exploration.md`, "Phase 2 order".
 1. [ ] Check that "Calando" is free on GitHub and crates.io; add the LICENSE file and a short README; rename the folder
-2. [ ] Decide how features get tested and measured (behaviour tests you can run yourself, memory method, test fixtures)
+2. [x] Decide how features get tested and measured (behaviour tests you can run yourself, memory method, test fixtures)
 3. [ ] Audio engine on paper: Opus in Symphonia, bit-perfect or not, pass/fail criteria, test sounds
 4. [ ] Audio engine spike and choice (GStreamer or Symphonia)
 5. [ ] Design pass 1 (Claude Design): rough layout of the main screens, colour/font/spacing list
