@@ -30,6 +30,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 | Process model | One app now, ready to become a background service later | A service adds a protocol, startup handling, a local socket to secure and harder packaging, for gains MPRIS mostly covers. Rule: front-ends talk to the core only through commands (play, next) and events (track changed, scan progress), never its internals. A socket can then be put in front of the same commands later without a rewrite. |
 | Language | Rust | The strict compiler catches whole classes of bugs before the app runs. That suits a project where the owner directs and tests behaviour instead of reading code. It builds into one program that is easy to share, and its terminal tools (ratatui) are excellent. |
 | Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main tests are how well users can theme it and how much memory it uses. |
+| Player core | Sotto's own core, not mpd | mpd is a whole separate player with its own library and queue. Sotto's main features (messy-file handling, album art order, problems view, play history, ratings, mixes) would fight its database or duplicate it, and it would bring back the background service we postponed. |
 | Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
 | Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
 | Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |
@@ -68,6 +69,9 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - New releases from artists you own: a weekly MusicBrainz check, when switched on
 - Online lyrics: LRCLIB, fetched for the whole library in one batch, never per song as it plays
 - Playlist sharing as a file you send yourself; songs matched by artist and title or MusicBrainz ID
+- Advanced search syntax (for example `artist=Bach year<1990`); plain typing still works
+- Smart playlists: saved searches that fill themselves
+- CUE sheet support, if the owner's files turn out to have whole-album rips
 - "Play one song, then keep going with similar ones", based on tags
 - Podcasts and audiobooks
 - Full layout theming
@@ -75,7 +79,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 **Someday**
 - Local audio analysis for better similar-song playback
 - Plugins for community extensions
-- Streaming to a phone and outside the home, through the owner's headless server
+- Streaming to a phone and outside the home, through the owner's headless server. Preferred route: run Navidrome there and use existing phone apps, instead of building a streaming server
 - Import of Spotify playlists and liked songs, for people switching over
 - Social features (friend activity, shared playlists) peer-to-peer with end-to-end encryption, no central server
 
