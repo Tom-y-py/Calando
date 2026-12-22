@@ -20,7 +20,7 @@ Decided 2026-12-22.
 
 1. Window frame (done)
 2. Library: album grid and album detail (the spike screen) (done)
-3. Home: recently played, recently added, most played
+3. Home: recently played, recently added, most played (done)
 4. Artist page: discography and top tracks
 5. Search results
 6. Queue panel
@@ -134,3 +134,43 @@ Opens in the main area. Back returns to the grid at the same scroll position.
 - **Menus:** `[...]` and right-click open the same menu: go to artist, add to playlist, Album info. On a track: go to artist, add to queue, add to playlist, Track info.
 - **Album info and Track info:** a small dialog with the technical details, kept out of the main page: format, bit depth and sample rate (for example FLAC 16-bit / 44.1 kHz, or "Mixed formats"), bitrate, ReplayGain values, and for a track its file path. The file path helps find a messy file to fix in Picard.
 - **Keyboard:** Enter plays the selected track, `q` adds it to the queue, the menu key or Shift+F10 opens its menu.
+
+## 3. Home
+
+```
++-----------------------------------------------------+
+| Home                                                |
+|                                                     |
+| +--------------------+ +--------------------+       |
+| |[art] Abbey Road    | |[art] Road trip     |       |
+| +--------------------+ +--------------------+       |
+| |[art] Kind of Blue  | |[art] Best of 80s   |       |
+| +--------------------+ +--------------------+       |
+| |[art] Discovery     | |[ ? ] Untitled      |       |
+| +--------------------+ +--------------------+       |
+|                                                     |
+| Recently played                         Show all >  |
+| +------+ +------+ +------+ +------+ +------+        |
+| | art  | | art  | | art  | | art  | | art  |        |
+| +------+ +------+ +------+ +------+ +------+        |
+| Title    Title    Title    Title    Title           |
+|                                                     |
+| Recently added                          Show all >  |
+| +------+ +------+ ...                               |
+|                                                     |
+| Most played albums              [This month] v      |
+|                                         Show all >  |
+| +------+ +------+ ...                               |
+|                                                     |
+| Most played tracks              [This month] v      |
+|  1  [art] Track title - Artist              3:48    |
+|  2  [art] Track title - Artist              4:23    |
+|  ...                                    Show all >  |
++-----------------------------------------------------+
+```
+
+- **Quick tiles:** the 6 albums or playlists played last, as small wide tiles, the way Spotify's home starts. One click opens; a play button on hover plays.
+- **Rows:** as many cards as fit the width, plus "Show all" for the full list. No sideways scrolling: it is awkward with a mouse wheel.
+- **Most played:** two rows, albums as cards and tracks as a short list (5 tracks). Each has its own time span: this month (default), this year, all time. Counted from the local play history.
+- **Empty states:** with an empty library, one message, "Add a music folder to get started", with a button that opens the folder setting. With music but no plays yet, the played rows are hidden and only Recently added shows.
+- **Keyboard:** each row is one Tab stop; arrow keys move within it, Enter opens.
