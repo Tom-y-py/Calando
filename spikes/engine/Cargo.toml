@@ -6,4 +6,8 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
+cpal = "0.18"
 gstreamer = "0.25"
+rtrb = "0.4"
+symphonia = { version = "0.6", features = ["all-codecs", "all-formats"] }
+symphonia-adapter-libopus = { version = "0.3", default-features = false }
