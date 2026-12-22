@@ -16,7 +16,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 
 ## Core rules
 
-1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled.
+1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled. An online feature may reveal what you own (for example artist names), never what you play or when: requests go out in batches or when you ask, results are saved locally, and no accounts are needed.
 2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/sotto/`. Looks can be changed with theme files. Key bindings can be changed.
 3. **Keyboard and mouse both work.** Every action works with the mouse and has a key shortcut you can change.
 4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Sotto heavy needs a strong reason. Memory target while playing, with a 20,000-track library: at most 100 MB, ideally about 50 MB. Checked in the toolkit spike and kept as a test afterwards.
@@ -64,6 +64,10 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Liked songs, lyrics (local files first), crossfade
 - Listening stats, stored only locally
 - Local mixes in the style of Daily Mix and Discover Weekly, built from tags and play history, using only music you own
+- Artist photos and bios: a local `artist.jpg` first, then Wikipedia/Wikidata when switched on
+- New releases from artists you own: a weekly MusicBrainz check, when switched on
+- Online lyrics: LRCLIB, fetched for the whole library in one batch, never per song as it plays
+- Playlist sharing as a file you send yourself; songs matched by artist and title or MusicBrainz ID
 - "Play one song, then keep going with similar ones", based on tags
 - Podcasts and audiobooks
 - Full layout theming
@@ -73,17 +77,13 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Plugins for community extensions
 - Streaming to a phone and outside the home, through the owner's headless server
 - Import of Spotify playlists and liked songs, for people switching over
-
-**To decide (depends on how private and how hard)**
-- Artist photos and bios
-- New releases from artists you own (Release Radar style)
-- Online lyrics
-- Social features (friend activity, shared playlists, Blend), only if private
+- Social features (friend activity, shared playlists) peer-to-peer with end-to-end encryption, no central server
 
 **Out of scope**
 - A built-in tag editor (for now)
 - Any online service that sees listening data
 - Canvas videos, AI DJ
+- Social features through the owner's server: the owner would broker all friends' traffic
 
 ## Open questions for planning
 
