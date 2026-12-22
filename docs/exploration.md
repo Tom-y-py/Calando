@@ -19,6 +19,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 1. **Nothing leaves your PC unless you switch it on.** No telemetry and no crash reports. Online features, such as fetching lyrics or album art, are off by default and clearly labelled.
 2. **Configurable the Linux way.** Settings live in plain text files under `~/.config/sotto/`. Looks can be changed with theme files. Key bindings can be changed.
 3. **Keyboard and mouse both work.** Every action works with the mouse and has a key shortcut you can change.
+4. **Lean.** Low memory and CPU use, also with a large library. A feature that makes Sotto heavy needs a strong reason.
 
 ## Decisions and why
 
@@ -26,8 +27,9 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 |---|---|---|
 | App shape | Desktop app first, terminal version later | Desktop and terminal are more comfortable than a browser, and a local app needs no server security. |
 | Structure | A shared core with thin front-ends | The core does the library, queue and playback. The desktop and terminal front-ends only show things and send commands, so the terminal version costs only interface work. It also leaves room for a server later. |
+| Process model | One app now, ready to become a background service later | A service adds a protocol, startup handling, a local socket to secure and harder packaging, for gains MPRIS mostly covers. Rule: front-ends talk to the core only through commands (play, next) and events (track changed, scan progress), never its internals. A socket can then be put in front of the same commands later without a rewrite. |
 | Language | Rust | The strict compiler catches whole classes of bugs before the app runs. That suits a project where the owner directs and tests behaviour instead of reading code. It builds into one program that is easy to share, and its terminal tools (ratatui) are excellent. |
-| Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main test is how well users can theme it. |
+| Desktop toolkit | Open, decided by a spike | Candidates: GTK via gtk4-rs (plain GTK, **without** libadwaita, which limits theming), iced, Slint. The main tests are how well users can theme it and how much memory it uses. |
 | Audio engine | Open, decided in planning | Candidates: GStreamer (gstreamer-rs) or Symphonia with a Rust audio output. It must play lossless files unchanged and play gapless. |
 | Library | Watched folders, set in the config | The app picks up new files automatically through inotify, the Linux kernel feature that reports file changes. A manual rescan button is the backup. |
 | Tags | Read only, at first | A tag editor is a big project of its own. Messy files are cleaned with an existing tool such as MusicBrainz Picard. |

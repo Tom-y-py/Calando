@@ -14,7 +14,7 @@ Details and reasons for each decision: `docs/exploration.md`.
 - [ ] Update `docs/exploration.md` with what we learn
 
 ## Phase 2: Planning
-- [ ] Spike: the same tiny window in 2–3 desktop toolkits, focused on user theming
+- [ ] Spike: the same tiny window in 2–3 desktop toolkits, focused on user theming and memory use
 - [ ] Choose the audio engine (GStreamer or Symphonia)
 - [ ] Choose the config and theme file format
 - [ ] Decide how features get tested (behaviour tests you can run yourself)
