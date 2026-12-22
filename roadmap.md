@@ -14,14 +14,17 @@ Details and reasons for each decision: `docs/exploration.md`.
 - [x] Update `docs/exploration.md` with what we learn (review in `docs/competitors.md`)
 
 ## Phase 2: Planning (next)
-- [ ] Spike: the same tiny window in 2–3 desktop toolkits, focused on user theming and memory use
-- [ ] Choose the audio engine (GStreamer or Symphonia)
-- [ ] Choose the config and theme file format
-- [ ] Decide how features get tested (behaviour tests you can run yourself)
-- [ ] Decide how people will install it (for example Flatpak or a .deb package)
-- [ ] Check that "Sotto" is free on GitHub and crates.io
-- [ ] Add the LICENSE file and a short README
-- [ ] Step-by-step build plan for the first version
+Order and reasons: `docs/exploration.md`, "Phase 2 order".
+1. [ ] Check that "Sotto" is free on GitHub and crates.io; add the LICENSE file and a short README; rename the folder
+2. [ ] Decide how features get tested and measured (behaviour tests you can run yourself, memory method, test fixtures)
+3. [ ] Audio engine on paper: Opus in Symphonia, bit-perfect or not, pass/fail criteria, test sounds
+4. [ ] Audio engine spike and choice (GStreamer or Symphonia)
+5. [ ] Design pass 1 (Claude Design): rough layout of the main screens, colour/font/spacing list
+6. [ ] Toolkit spike: one screen from the design in 2–3 toolkits, judged on theming, memory and testability
+7. [ ] Choose the config and theme file format
+8. [ ] Decide how people will install it (for example Flatpak or a .deb package)
+9. [ ] Design pass 2: detailed design within the chosen toolkit and theme format
+10. [ ] Step-by-step build plan for the first version
 
 ## Phase 3: First version (desktop)
 - [ ] Core: library from watched folders, tags, database
