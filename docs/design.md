@@ -1,0 +1,74 @@
+# Calando: design
+
+Design pass 1 (Phase 2, step 5), started 2026-12-22. Rough layout of the main screens plus a colour, font and spacing list. The toolkit spike (step 6) rebuilds the Library screen from it. Pass 2 adds detail once the toolkit and theme format are chosen.
+
+## How this was made
+
+In the CLI, not Claude Design. Layouts are text wireframes and the look is a plain table, so no toolkit gets an edge in the spike (HTML/CSS would favour GTK, which styles widgets with CSS). An optional SVG preview checks the colours and fonts together; it is not the target the spike has to match.
+
+## Base decisions
+
+Decided 2026-12-22.
+
+| Decision | Choice | Why |
+|---|---|---|
+| Themes | Dark by default, light theme included | The owner wants both. The colour list is written for both side by side. |
+| Layout | Spotify-like: sidebar, main area, side panel, bottom bar | Familiar to people switching from Spotify. Full layout theming stays "later", so this is the fixed default for a while. |
+| Font | System font, for now | Looks native and adds nothing to install. Can change later. |
+
+## Screens in pass 1
+
+1. Window frame (done)
+2. Library: album grid and album detail (the spike screen)
+3. Home: recently played, recently added, most played
+4. Artist page: discography and top tracks
+5. Search results
+6. Queue panel
+7. Now playing view
+8. Playlists and playlist folders
+9. Library problems view
+10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files
+11. Colour, font and spacing list
+
+Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text files, and the other two are small dialogs that don't shape the layout.
+
+## 1. Window frame
+
+```
++--------------------------------------------------------------------------------------------+
+| [<] [>]    [ Search your library...                           / ]                    [=]   |
++-------------------+-----------------------------------------------------+------------------+
+| Home              |                                                     | [Queue] Playing  |
+| Library           |                                                     |              [x] |
+| Problems     12   |                                                     | Now playing      |
+|                   |                                                     |  > Track title   |
+| PLAYLISTS     [+] |                   MAIN AREA                         |    Artist        |
+|   Road trip       |                                                     |                  |
+| v Work            |   Home, Library, Album, Artist, Search results,     | Next up          |
+|     Focus         |   Playlist, Problems                                |    Track B       |
+|     Coding        |                                                     |    Track C       |
+|   Running         |                                                     |    Track D       |
+|                   |                                                     |    ...           |
++-------------------+-----------------------------------------------------+------------------+
+| Scanning 4,210 / 20,000  [##########..........]   3 files failed (show)                    |
++--------------------------------------------------------------------------------------------+
+| [art]  Track title that may be long...   |<   ||   >|   shuffle  repeat   playing queue EQ  |
+|        Artist - Album                    1:23 [=========o-----------] 4:56   vol [====o-]  |
++--------------------------------------------------------------------------------------------+
+```
+
+**Top bar.** Back and forward, the search field, and a menu (`[=]`) for settings, the sleep timer and Help. Typing in the search field shows results in the main area; there is no separate Search page. The search field is one key away (`/` or Ctrl+L).
+
+**Sidebar.** Home, Library, Problems (with a count, hidden when there are none) and the playlist tree with folders that open and close.
+
+**Status strip.** A thin line above the bottom bar, only while a scan runs or when the last scan had failed files. It shows scan progress and the failed-file count; "show" opens those files in the Problems view. The problems count lives in the sidebar instead, because a messy library always has some problems and the strip would then never go away.
+
+**Main area.** One page at a time, with back and forward history like a browser.
+
+**Side panel.** On the right, opened and closed from the bottom bar. Two tabs: Queue and Now playing (big art and track details), as in Spotify. A side panel rather than a page, so you can browse and see the queue at the same time.
+
+**Bottom bar.** Always visible. Art and track info on the left (click goes to the album), transport controls and seek bar in the middle, Now playing, Queue, EQ and volume on the right. Long titles end in "..." and the full text shows on hover and to screen readers.
+
+**Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?`.
+
+**Narrow window.** The sidebar shrinks to icons and the side panel slides over the main area instead of taking space. The minimum size comes with the look list.
