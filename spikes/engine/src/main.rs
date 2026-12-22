@@ -1,4 +1,5 @@
 mod engine;
+mod gst;
 
 use engine::{Engine, Event, EventSender};
 use std::io::BufRead;
@@ -51,9 +52,9 @@ fn parse_seconds(value: &str) -> Result<Duration, String> {
 }
 
 fn create_engine(name: &str, events: EventSender) -> Result<Box<dyn Engine>, String> {
-    let _ = events;
     match name {
-        "gst" | "sym" => Err(format!("engine {name} is not built yet")),
+        "gst" => Ok(Box::new(gst::GstEngine::new(events)?)),
+        "sym" => Err(format!("engine {name} is not built yet")),
         _ => Err(format!("unknown engine {name} (use gst or sym)")),
     }
 }

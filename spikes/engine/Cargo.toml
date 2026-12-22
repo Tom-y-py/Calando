@@ -6,3 +6,4 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
+gstreamer = "0.25"
