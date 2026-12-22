@@ -25,7 +25,7 @@ Decided 2026-12-22.
 5. Search results (done)
 6. Queue panel (done)
 7. Now playing view (done)
-8. Playlists and playlist folders
+8. Playlists and playlist folders (done)
 9. Library problems view
 10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files
 11. Colour, font and spacing list
@@ -323,3 +323,39 @@ The other tab in the right side panel.
 - "Next up" shows one track, with a link to the full queue.
 - Room for lyrics and artist info later. Format details stay in Track info.
 - With missing art, the same note-icon tile as everywhere, larger.
+
+## 8. Playlists and folders
+
+**Playlist page**
+
+```
++-----------------------------------------------------+
+| +-----------+                                       |
+| | art | art |  PLAYLIST                             |
+| |-----+-----|  Road trip                            |
+| | art | art |  42 tracks, 2 h 51 min                |
+| +-----------+                                       |
+|                                                     |
+| [ Play ]  [ Shuffle ]                     [...]     |
+|                                                     |
+|  #  Title             Artist      Album       Time  |
+|  1  [art] Take On Me  a-ha        Best of ..  3:48  |
+|  2  [art] So What     Miles D..   Kind of ..  9:22  |
+|  3  [art] Old song    (file missing)          --:-- |  <- greyed out
+|  ...                                                |
++-----------------------------------------------------+
+```
+
+- **Cover:** a 2x2 grid of the first four album covers in the playlist, as in Spotify. With fewer than four albums, the first cover fills the tile.
+- **Columns:** title, artist, album, time. "Date added" is in the column menu, hidden by default.
+- **Missing files:** a moved or deleted file keeps its row, greyed out and marked "file missing", and is skipped when playing. It also shows in the Problems view. If the file comes back, the row works again. Why: deleting rows silently would empty playlists whenever a disk is not mounted.
+- **Editing:** drag or Alt+Up/Down to reorder, Delete removes, F2 renames the playlist. Tracks are added from any track menu ("Add to playlist") or by dragging onto a playlist in the sidebar.
+- **Duplicates:** adding a track that is already in the playlist asks "Already in Road trip. Add anyway?"
+- **Deleting a playlist** asks first, because there is no undo for a whole playlist.
+
+**Folders**
+
+- `[+]` in the sidebar offers "New playlist" and "New folder". Playlists are dragged into folders; folders can hold folders.
+- A folder opens a page with its playlists as cards. Play on a folder plays its playlists one after another.
+
+Decided in step 7 (config and theme format): whether playlists are also stored as `.m3u` files (plain text lists of file paths that other players read) or only in Calando's database with an export.
