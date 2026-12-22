@@ -1,6 +1,6 @@
 # Calando: design
 
-Design pass 1 (Phase 2, step 5), started 2026-12-22. Rough layout of the main screens plus a colour, font and spacing list. The toolkit spike (step 6) rebuilds the Library screen from it. Pass 2 adds detail once the toolkit and theme format are chosen.
+Design pass 1 (Phase 2, step 5), done 2026-12-22. Rough layout of the main screens plus a colour, font and spacing list. The toolkit spike (step 6) rebuilds the Library screen from it. Pass 2 adds detail once the toolkit and theme format are chosen.
 
 ## How this was made
 
@@ -28,7 +28,7 @@ Decided 2026-12-22.
 8. Playlists and playlist folders (done)
 9. Library problems view (done)
 10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files (done)
-11. Colour, font and spacing list
+11. Colour, font and spacing list (done)
 
 Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text files, and the other two are small dialogs that don't shape the layout.
 
@@ -442,3 +442,47 @@ Decided 2026-12-22, to go into the step 6 criteria:
 
 - The spike rebuilds the Library screen (album grid, album detail, bottom bar) with this document's colours, fonts and spacing.
 - Its sample data includes messy names: a Japanese name, an Arabic (right-to-left) name, a very long title, an album with no art and a compilation. Each toolkit must show them correctly.
+
+## 11. Colours, fonts and spacing
+
+Starting values for the theme file. Easy to change later: the theme format (step 7) exists so these can be tweaked without code changes. Numbers in brackets are contrast ratios against the base background; the accessibility guideline WCAG AA asks for at least 4.5 for normal text and 3 for large text and outlines.
+
+**Colours**
+
+| Role | Dark (default) | Light | Used for |
+|---|---|---|---|
+| Base background | `#121214` | `#FAFAFB` | main area |
+| Raised background | `#1B1B1F` | `#F0F0F3` | sidebar, side panel, bars |
+| Hover | `#26262B` | `#E5E5EA` | row or card under the mouse |
+| Selected | `#313138` | `#DADAE1` | selected row |
+| Text | `#ECECEF` (15.9) | `#18181B` (17.0) | main text |
+| Muted text | `#A6A6B0` (7.8) | `#55555F` (7.1) | artist under title, times, hints, placeholders |
+| Faint text | `#74747E` (4.0) | `#85858F` (3.5) | disabled items and "file missing" rows only |
+| Accent | `#A98BFA` (6.9) | `#6A45D6` (5.9) | playing track, Play button, focus outline, links |
+| Text on accent | `#121214` | `#FFFFFF` | label on the Play button |
+| Error | `#FF7A7A` (7.4) | `#C62828` (5.4) | failed files |
+| Warning | `#E8B44A` (9.9) | `#8F5F00` (5.3) | problems count |
+
+- **Accent: violet.** Not Spotify's green, so Calando does not look like their brand, and distinct from the error red and the warning amber. Teal (`#3CC8B6`) and blue (`#6AA8FF`) also passed; amber was ruled out because it reads as a warning.
+- The playing track is shown in bold accent: light accent on the selected row is 4.4, and bold text only needs 3.
+
+**Fonts**
+
+- System font.
+- Sizes in px at 100% scaling: 12 small (times, hints), 14 body, 16 subtitles, 20 section titles, 28 page titles, 36 album and artist names in page headers.
+- Regular and bold only. Track times use tabular figures (all digits the same width) so columns line up.
+
+**Spacing and shapes**
+
+- Spacing steps: 4, 8, 12, 16, 24, 32, 48.
+- Corner radius: 4 for buttons and fields, 8 for cards and art, round for artist photos.
+- Focus outline: 2 px in the accent colour, 2 px away from the item.
+
+**Sizes**
+
+- Art: 40 in lists, 56 in the bottom bar, 160 in grid cards, 220 in album headers, 280 in Now playing.
+- Top bar 48 high, status strip 28, bottom bar 80.
+- Sidebar 240 wide (64 when shrunk to icons), side panel 320.
+- Window: opens at 1280 x 800 the first time, then remembers its size. Minimum 800 x 560; below 1000 wide the sidebar shrinks to icons. The owner's screen is 1920 x 1080.
+
+No SVG preview was made: the owner chose to tweak colours later in the theme file instead.

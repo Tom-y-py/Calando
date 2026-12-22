@@ -101,11 +101,11 @@ Decided 2026-12-22. The checklist is in `roadmap.md`.
 1. **Name check, LICENSE, README, folder rename** come first. The name ends up in crate names, the repo and `~/.config/calando/`, so a clash would change every later step. The folder is easiest to rename before there is code.
 2. **How we test and measure**, on paper. The spikes are tests, so the method comes first. Memory is measured as PSS (from `/proc/<pid>/smaps_rollup`), which counts shared libraries fairly. Desktop behaviour tests drive the app through the accessibility tree (AT-SPI), so "a test tool can drive it" is a toolkit criterion.
 3. **Audio engine on paper, then the spike.** Open questions (Opus support in Symphonia, bit-perfect output) are answered before any code. The engine comes before the toolkit because it is the most basic choice and the hardest to undo, its pass/fail is objective, its memory use shows what is left for the window, and it affects packaging.
-4. **Design in two passes, with Claude Design.**
+4. **Design in two passes.**
    - Pass 1, before the toolkit spike: rough layout of the main screens plus a colour, font and spacing list. The spike then rebuilds one screen from it, so toolkits are judged on how close they get to the wanted look. It can run in parallel with the engine spike.
    - Pass 2, after the toolkit and theme format are chosen: the detailed design, within what the toolkit and theme file allow. It comes before the build plan, which needs the final screen list.
    - Both passes cover messy-data states (missing art, long or non-Latin names, compilations, empty library, scan progress, failed files) and keyboard use (visible focus, shortcut hints).
-   - Caveat: if Claude Design exports HTML/CSS, that favours GTK, which styles widgets with a CSS subset. Keep that bias in mind when comparing toolkits.
+   - Pass 1 was done in the CLI instead of Claude Design (2026-12-22): text wireframes and a plain colour table, so no toolkit gets an edge. HTML/CSS mockups would have favoured GTK, which styles widgets with a CSS subset. Result: `docs/design.md`.
 5. **Config and theme format** after the toolkit, because the theme format depends on it (GTK uses CSS; iced and Slint need a mapped file). The colour and font list from design pass 1 is the starting point.
 6. **Install method** after the engine and toolkit, because it depends on their dependencies.
 7. **Build plan** last. Its first step builds the fake messy library and the scanner tests before scanner code. The spikes don't scan files, so the messy library isn't needed in Phase 2.
