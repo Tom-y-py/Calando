@@ -27,7 +27,7 @@ Decided 2026-12-22.
 7. Now playing view (done)
 8. Playlists and playlist folders (done)
 9. Library problems view (done)
-10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files
+10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files (done)
 11. Colour, font and spacing list
 
 Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text files, and the other two are small dialogs that don't shape the layout.
@@ -402,3 +402,43 @@ Opened from "Problems" in the sidebar, or "show" in the status strip. Read-only:
 - **Empty:** "No problems found", with the date of the last scan.
 
 Noted for Phase 3, not design: what counts as a duplicate (same artist, title and length, or the same audio) is a scanner rule.
+
+## 10. States across screens
+
+**Settled on the screens above**
+
+- Missing art: a plain tile with a note icon, at every size.
+- Missing album artist: the track artist, then "Unknown artist". Compilations show "Various artists".
+- Long names: cut with "..." (two lines on cards), full text on hover and for screen readers.
+- Empty Home, empty search, empty Problems, missing playlist files, failed files in the status strip.
+
+**First start**
+
+```
++-----------------------------------------------------+
+|                                                     |
+|            Welcome to Calando                       |
+|                                                     |
+|   Calando plays music files from folders on this    |
+|   PC. Nothing about what you play leaves it.        |
+|                                                     |
+|            [ Use ~/Music ]                          |
+|            [ Add another folder... ]                |
+|                                                     |
++-----------------------------------------------------+
+```
+
+- If `~/Music` exists it is offered as the main button; "Add another folder" opens a folder picker. Without `~/Music`, only the folder picker shows. The choice is written to the config file like any setting.
+
+**First scan.** The library fills in while the scan runs, so the first albums can be played after a few seconds instead of after 20,000 files. The status strip shows progress.
+
+**Playback errors.** A file that cannot be played (deleted while queued, broken halfway) is skipped, and the status strip shows a short message such as "Skipped broken.mp3: file could not be read". Playback never stops silently and no dialog has to be clicked away. If the audio device disappears, playback pauses and resumes when a device comes back.
+
+**Non-Latin and right-to-left names.** Japanese, Cyrillic and similar text must show correctly with the system font. Arabic and Hebrew run right to left, which is mostly the toolkit's job. Checked in the toolkit spike (see below).
+
+## Input for the toolkit spike
+
+Decided 2026-12-22, to go into the step 6 criteria:
+
+- The spike rebuilds the Library screen (album grid, album detail, bottom bar) with this document's colours, fonts and spacing.
+- Its sample data includes messy names: a Japanese name, an Arabic (right-to-left) name, a very long title, an album with no art and a compilation. Each toolkit must show them correctly.
