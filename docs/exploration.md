@@ -47,7 +47,11 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 **First version**
 - Library from watched folders, with an album view
 - Search
-- Queue, shuffle, playlists
+- Home screen: recently played, recently added, most played
+- Artist page: discography and top tracks from local play counts
+- Queue, shuffle, playlists, playlist folders
+- Play history, stored only locally (feeds the home screen and later stats)
+- Equalizer and sleep timer
 - Good playback quality: lossless and compressed files, gapless
 - Volume levelling from ReplayGain tags
 - A read-only "library problems" view: missing album, artist or art, duplicates
@@ -59,6 +63,7 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Terminal version (ratatui)
 - Liked songs, lyrics (local files first), crossfade
 - Listening stats, stored only locally
+- Local mixes in the style of Daily Mix and Discover Weekly, built from tags and play history, using only music you own
 - "Play one song, then keep going with similar ones", based on tags
 - Podcasts and audiobooks
 - Full layout theming
@@ -69,9 +74,16 @@ The name comes from *sotto voce*: "in a quiet voice, privately". It can change l
 - Streaming to a phone and outside the home, through the owner's headless server
 - Import of Spotify playlists and liked songs, for people switching over
 
+**To decide (depends on how private and how hard)**
+- Artist photos and bios
+- New releases from artists you own (Release Radar style)
+- Online lyrics
+- Social features (friend activity, shared playlists, Blend), only if private
+
 **Out of scope**
 - A built-in tag editor (for now)
 - Any online service that sees listening data
+- Canvas videos, AI DJ
 
 ## Open questions for planning
 
