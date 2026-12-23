@@ -178,6 +178,55 @@ Built with `python3 tools/make-test-sounds.py` into `test-data/sounds/` (about 2
 
 AAC gapless info lives in the MP4 edit list (it skips the 1024 priming samples and ends at the exact sample). ffmpeg's own decoder ignores the end of that list, so the script reads the list directly. Real iTunes files may carry the same information in an `iTunSMPB` tag instead; if an engine fails AAC gapless, check which of the two it reads before blaming it. HE-AAC test files could not be made (ffmpeg's built-in encoder doesn't support it).
 
+## Toolkit: paper check and criteria
+
+Decided 2026-12-23 (Phase 2, step 6). Candidates: GTK via gtk4-rs (without libadwaita), iced, Slint. Checked on the owner's machine: the session is X11 (Xfce); a Japanese font (Droid Sans Fallback) and Arabic fonts (DejaVu Sans) are installed; Python's AT-SPI library (`gi.repository.Atspi`) works, so test scripts use it directly and dogtail is not needed.
+
+**Paper check, before any code**
+
+- AT-SPI support. GTK4 has it built in; Slint has it through AccessKit (a cross-platform accessibility library). iced has lacked it in official releases. If the current iced release still has no AT-SPI support, iced fails hard rule 1 on paper and is not built (decided by the owner).
+- License fits GPL-3.0: gtk4-rs MIT, GTK LGPL, iced MIT, Slint has a GPL-3.0 option. Confirm against current terms.
+- Lists of 20,000 items: GTK has a grid that reuses widgets while scrolling; Slint's ListView creates only visible rows but a grid must be built from rows; iced may need its own code.
+- Right-to-left text: GTK uses Pango, iced uses cosmic-text, Slint unknown. Tested in the spike either way.
+
+**Pass/fail criteria for the toolkit spike**
+
+Hard rules (fail one and the toolkit is out):
+
+1. AT-SPI: a Python script finds by role and name and operates an album card (opens it), Back, a track row (starts it), Play/Pause, and reads the bottom-bar track title. The script prints PASS/FAIL per step.
+2. Text: the Japanese name shows real characters, the Arabic name runs right to left, the very long title is cut with "..." and AT-SPI still reads the full title. Checked by screenshot and by the script.
+3. Theme from a file: every section 11 value the screen uses (`docs/design.md`) is loaded from an outside file at startup. Dark to light by editing the file and restarting, no rebuild. Why: core rule 2.
+4. Memory: PSS at most 80 MB with 20,000 tracks loaded, after scrolling the whole grid. Measured as in "Testing and measuring", 60 s, peak and steady. Leaves 20 MB for the engine (6 MB measured) and the core inside rule 4.
+5. Keyboard: arrows move through the grid and track list, Tab moves within a region, Enter opens or plays, focus always visible. Checked by hand. Why: core rule 3.
+6. License fits GPL-3.0.
+
+Scored (compared between them):
+
+7. Closeness to section 11: colours, font sizes, spacing, corner radii, 2 px focus outline 2 px away, tabular figures, two-line cut on cards. Checklist per item plus screenshots side by side.
+8. How far a user theme can go without code: colours only, plus fonts and spacing, or full styling (GTK CSS).
+9. Memory: lower PSS wins. Ideal about 40 MB for the UI, so the whole app stays near rule 4's ideal of about 50 MB.
+10. CPU: window idle with the seek bar ticking (target under 2% of one core), and while scrolling fast.
+11. Effort to run on Windows later (then macOS). Same criterion as the engine spike.
+12. Startup time to first frame (measured); scrolling smoothness through 20,000 items (judged by the owner).
+13. AT-SPI quality beyond passing: sensible roles and names, selected and playing states exposed.
+14. Code: line count and how much custom widget code was needed (grid, ellipsis, seek bar).
+15. Packaging on Linux: dependencies, program size, whether a GPU driver is needed.
+16. Project health: release pace, breaking changes, docs.
+
+Each toolkit is measured with its default renderer and its leanest one (GTK and Slint can draw in software as well as on the GPU; GPU drivers can add memory), and judged on the one Calando would ship.
+
+**The spike screen**
+
+- Window at 1280 x 800 in the `docs/design.md` layout: static sidebar, top bar (search not working), no side panel.
+- Library album grid with the sort dropdown (need not sort), Albums tab only.
+- Album detail for a 2-disc compilation: disc headers, artist column, playing track marked, Play / Shuffle / Add to queue, Back returns to the same scroll position.
+- Bottom bar: art, title and artist cut with "...", transport buttons, seek bar ticking once a second, volume.
+- Data: 20,000 tracks (about 1,700 albums) generated in code. Art as generated image files at 600 px like real embedded art, scaled to 160 px only when a card comes on screen. The first screen shows a Japanese name, an Arabic name, a very long title, an album with no art and a compilation.
+- Playback is faked (seek bar only), so toolkits are compared alone; the engine's 6 MB is added on paper. Once a toolkit wins, the real engine is plugged into its spike for one combined memory check, to confirm the two add up as expected (they share some libraries, so the total may be lower).
+- Two theme files, dark and light, in one throwaway format for all spikes. GTK also loads real CSS for criterion 8.
+
+Left out: search, other tabs, side panel, menus, dialogs, narrow window, scanning.
+
 ## Open questions for planning
 
 The Phase 2 checklist in `roadmap.md` is now the list of open items. Still open from the original list: the desktop toolkit (spike after design pass 1), the config and theme file format, and renaming the project folder (the owner does it after planning).
