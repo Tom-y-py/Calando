@@ -1,0 +1,33 @@
+# Values from docs/design.md section 11, dark theme.
+base_bg = #121214
+raised_bg = #1B1B1F
+hover = #26262B
+selected = #313138
+text = #ECECEF
+muted = #A6A6B0
+faint = #74747E
+accent = #A98BFA
+on_accent = #121214
+error = #FF7A7A
+warning = #E8B44A
+
+font_small = 12
+font_body = 14
+font_subtitle = 16
+font_section = 20
+font_page = 28
+font_header = 36
+
+space = 4 8 12 16 24 32 48
+radius_small = 4
+radius_card = 8
+focus_width = 2
+focus_offset = 2
+
+art_list = 40
+art_bar = 56
+art_card = 160
+art_header = 220
+topbar_height = 48
+bottombar_height = 80
+sidebar_width = 240

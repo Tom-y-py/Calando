@@ -1,0 +1,33 @@
+# Values from docs/design.md section 11, light theme.
+base_bg = #FAFAFB
+raised_bg = #F0F0F3
+hover = #E5E5EA
+selected = #DADAE1
+text = #18181B
+muted = #55555F
+faint = #85858F
+accent = #6A45D6
+on_accent = #FFFFFF
+error = #C62828
+warning = #8F5F00
+
+font_small = 12
+font_body = 14
+font_subtitle = 16
+font_section = 20
+font_page = 28
+font_header = 36
+
+space = 4 8 12 16 24 32 48
+radius_small = 4
+radius_card = 8
+focus_width = 2
+focus_offset = 2
+
+art_list = 40
+art_bar = 56
+art_card = 160
+art_header = 220
+topbar_height = 48
+bottombar_height = 80
+sidebar_width = 240
