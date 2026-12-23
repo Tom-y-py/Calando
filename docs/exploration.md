@@ -189,6 +189,14 @@ Decided 2026-12-23 (Phase 2, step 6). Candidates: GTK via gtk4-rs (without libad
 - Lists of 20,000 items: GTK has a grid that reuses widgets while scrolling; Slint's ListView creates only visible rows but a grid must be built from rows; iced may need its own code.
 - Right-to-left text: GTK uses Pango, iced uses cosmic-text, Slint unknown. Tested in the spike either way.
 
+**Paper check results** (2026-12-23, from the projects' GitHub pages and docs)
+
+- **iced: out on paper (hard rule 1).** Latest release 0.14.0 (2025-12-07); no release mentions accessibility. The accessibility issue (#552) is still open; the last maintainer comment (June 2024) said "planned for the release after the next one". Forks with AT-SPI exist (plushie-iced, kora-desktop/iced) but depending on a fork for a core rule is a maintenance risk, so they were not considered.
+- **GTK (gtk4-rs 0.11.5):** AT-SPI built in. GridView and ListView create widgets only for visible items and expose grid/list roles. Text through Pango handles right to left fully. Needs `libgtk-4-dev` on the build machine (not installed yet).
+- **Slint (1.19.1, 2026-11-24):** The winit backend exposes AT-SPI through AccessKit (seen in its source); how well it works is tested in the spike. Right-to-left paragraphs are detected, but cutting them with "..." was broken until a fix merged 2026-10-29, probably in 1.19.0. Mirrored right-to-left layouts are not supported (issue #2294, open), which Calando does not need yet. ListView creates only visible rows; the album grid is built as a list of rows. Needs `libfontconfig-dev` on the build machine (not installed yet).
+- **Licences:** gtk4-rs MIT, GTK LGPL, Slint `GPL-3.0-only OR` its own licences. All fit Calando's GPL-3.0.
+- **Result:** the spike builds GTK and Slint.
+
 **Pass/fail criteria for the toolkit spike**
 
 Hard rules (fail one and the toolkit is out):
