@@ -521,6 +521,7 @@ Pass 2, decided 2026-12-24. This is the list `?` shows. Key bindings live in `[k
 - **Space** plays and pauses everywhere except on buttons, switches and the search field, where it keeps its normal job of pressing or typing. Why: keyboard and screen-reader users rely on Space to press buttons; most of the time focus is on a grid or list, where Space is free.
 - **Player toggles use Ctrl, not single letters.** Why: typing a search while focus is not in the search field would otherwise fire them ("miles" would mute, then toggle shuffle). `q`, `/` and `?` stay single keys: a stray press is harmless and visible.
 - **Fixed keys**, not in `[keys]`: Tab, Shift+Tab, arrows, Enter, Escape, F6, Home/End, Page Up/Down, the menu key and Shift+F10. Why: screen readers and keyboard users expect them, and the toolkit's own controls depend on them.
+- **Tabs:** Ctrl+Page Up/Down switch the tabs of the area that has focus: the Library tabs in the main area, Queue and Now playing in the side panel.
 - **Media keys** on the keyboard go through MPRIS (the desktop's standard player control), so they are not in `[keys]`.
 
 **Shortcuts that can be changed**
@@ -541,7 +542,7 @@ Pass 2, decided 2026-12-24. This is the list `?` shows. Key bindings live in `[k
 | `forward` | Alt+Right | Forward in page history (section 1) |
 | `go_home` | Alt+Home | Home page |
 | `focus_search` | `/`, Ctrl+L, Ctrl+F | Jump to the search field |
-| `toggle_side_panel` | F9 | Open or close the side panel; Ctrl+Page Up/Down switch its tabs |
+| `toggle_side_panel` | F9 | Open or close the side panel |
 | `add_to_queue` | `q` | Add the focused track or album to the queue |
 | `info` | Ctrl+I | Album info or Track info for the focused item |
 | `remove` | Delete | Remove from the queue or a playlist |
@@ -659,6 +660,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 
 - **Tooltips** after half a second of hover, and on keyboard focus. They give the name and the shortcut: "Next (Ctrl+Right)".
 - **Screen-reader names:** icon buttons are named for their action ("Next", not "arrow"); toggles say their state ("Shuffle, on"); sliders say their value in words ("1:23 of 4:56", "Volume 60 percent").
+- **Cards and track rows are list items, not buttons.** Enter opens or plays them, screen readers open them through their action, and Space stays play/pause on them. Checked in the Slint spike 2026-12-24: as list items the AT-SPI check still passes 10/10 and screen readers get a "click" action; with focus on a card, Space toggles play and pause without opening the album, and Enter opens it.
 - **Window title:** "Take On Me - a-ha - Calando" while playing, otherwise "Calando". The taskbar and screen readers then show what is playing.
 
 ### Window frame
@@ -703,4 +705,32 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **EQ** and **sleep countdown:** section 13.
 - **Volume:** the speaker icon mutes and is then named "Unmute". The slider moves 5 % per arrow key, and the mouse wheel over it changes the volume. "Volume 60 percent".
 
-**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way).
+**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way). On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
+
+### Library (section 2)
+
+**Album grid**
+
+- **Card hover:** hover background and a round Play button on the art, as on the Home tiles. Its key is Shift+Enter: play the album without opening it.
+- **Keys:** arrows move in both directions; Home and End to the first and last card; Page Up and Down a screen at a time. Enter opens, the menu key opens the card menu.
+- **Card menu** (also right-click): Play, Shuffle, Add to queue, Add to playlist, Go to artist, Album info.
+- **Playing album:** a small speaker mark on its art; screen readers add "playing".
+- **Screen reader:** "Abbey Road, The Beatles, 1969".
+- **Tabs** Albums, Artists, Tracks: Left and Right switch when the tab bar has focus, Ctrl+Page Up/Down from anywhere in the main area. Each tab keeps its own scroll position and focus.
+- **Sort:** Artist (A-Z), Album (A-Z), Year (newest first), Recently added (newest first); no reverse switch. Kept per tab. Screen reader: "Sort by: Artist".
+- **Artist order** uses the artist sort tag when the file has one, otherwise a leading "The" is ignored, so The Beatles sorts under B. Why: what every music shop and player does.
+- **Artists tab:** the same card behaviour; Enter opens the artist page, the hover Play plays the artist as the artist page's Play does. Screen reader: "Miles Davis, 12 albums".
+- **Tracks tab:** no Sort dropdown. A click on a column header sorts by it, a second click reverses; the order shows as a triangle, not only colour ("Title, sorted ascending"). Enter or double-click plays the track and goes on through the list in its current order; the queue shows "Next from: Tracks".
+
+**Album page**
+
+- **Play** starts at track 1, following the shuffle setting. While this album is playing it turns into Pause, and its name changes with it.
+- **Shuffle** turns shuffle on and starts playing. Spotify's model, known to people switching.
+- **Add to queue** adds the whole album to "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
+- **Track rows:** on hover the number turns into a play icon. One click selects, double-click or Enter plays. Artist names in rows link to the artist page; "Various artists" is plain text.
+- **Missing file:** the row is greyed out, marked "file missing" and cannot be played, as in playlists.
+- **Screen reader, track row:** "2, Don't You (Forget About Me), Simple Minds, 4 minutes 23, playing".
+- **Disc headers** cannot take focus; screen readers read them as text.
+- **Tab order:** Play, Shuffle, Add to queue, `[...]`, then the track list as one stop.
+- **Album info and Track info:** a small dialog that blocks the page until closed; Close button and Escape, focus returns to what opened it. A "Copy path" button next to the file path, for pasting into Picard.
+- **Long album title:** wraps to two lines, then "...", full text on hover.

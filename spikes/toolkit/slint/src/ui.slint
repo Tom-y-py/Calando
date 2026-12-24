@@ -247,7 +247,7 @@ component Card inherits Rectangle {
     callback focused();
     border-radius: Theme.radius-card;
     background: ta.has-hover ? Theme.hover : transparent;
-    accessible-role: button;
+    accessible-role: list-item;
     accessible-label: root.data.title + ", " + root.data.artist;
     accessible-action-default => { root.open(); }
     VerticalLayout {
@@ -291,7 +291,7 @@ component Card inherits Rectangle {
         focus-on-tab-navigation: root.tab-stop;
         focus-gained => { root.focused(); }
         key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { root.open(); return accept; }
+            if e.text == Key.Return { root.open(); return accept; }
             if e.text == Key.RightArrow { root.moved(1); return accept; }
             if e.text == Key.LeftArrow { root.moved(-1); return accept; }
             if e.text == Key.DownArrow { root.moved(1000); return accept; }
@@ -315,7 +315,7 @@ component TrackRow inherits Rectangle {
     height: 32px;
     border-radius: Theme.radius-small;
     background: ta.has-hover ? Theme.hover : transparent;
-    accessible-role: button;
+    accessible-role: list-item;
     accessible-label: root.data.name;
     accessible-action-default => { root.play(); }
     HorizontalLayout {
@@ -358,7 +358,7 @@ component TrackRow inherits Rectangle {
         focus-on-tab-navigation: root.tab-stop;
         focus-gained => { root.focused(); }
         key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { root.play(); return accept; }
+            if e.text == Key.Return { root.play(); return accept; }
             if e.text == Key.DownArrow { root.moved(1); return accept; }
             if e.text == Key.UpArrow { root.moved(-1); return accept; }
             reject
@@ -435,6 +435,13 @@ export component AppWindow inherits Window {
     property <int> focus-track: 0;
     property <bool> track-focus;
 
+    FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(e) => {
+        if e.text == " " { root.toggle-play(); return accept; }
+        reject
+    }
     VerticalLayout {
         Rectangle {
             height: Theme.topbar-height;
@@ -821,5 +828,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
     }
 }
