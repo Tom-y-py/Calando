@@ -57,7 +57,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 +--------------------------------------------------------------------------------------------+
 ```
 
-**Top bar.** Back and forward, the search field, and a menu (`[=]`) for settings, the sleep timer and Help. Typing in the search field shows results in the main area; there is no separate Search page. The search field is one key away (`/` or Ctrl+L).
+**Top bar.** Back and forward, the search field, and a menu (`[=]`) for settings, the sleep timer and the keyboard shortcuts. Typing in the search field shows results in the main area; there is no separate Search page. The search field is one key away (`/` or Ctrl+L).
 
 **Sidebar.** Home, Library, Problems (with a count, hidden when there are none) and the playlist tree with folders that open and close.
 
@@ -69,7 +69,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 
 **Bottom bar.** Always visible. Art and track info on the left (click goes to the album), transport controls and seek bar in the middle, Now playing, Queue, EQ and volume on the right. Long titles end in "..." and the full text shows on hover and to screen readers.
 
-**Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?` (section 12).
+**Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, status strip (while shown), bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?` (section 12).
 
 **Back and forward.** Alt+Left goes back, Alt+Right goes forward, as in browsers and Thunar. They work everywhere, the search field included: text editing uses Ctrl+Left, not Alt+Left. The back and forward side buttons of a mouse do the same (still to check that Slint reports them). Escape never moves through history: it only cancels the latest temporary thing (a menu, a dialog, the search). Why: one meaning everywhere is easier to learn than an Escape that goes back on some pages and not on others. History lasts only while Calando is open.
 
@@ -96,6 +96,8 @@ The focus outline should show only after a key press, not after a mouse click (s
 **Narrow window.** The sidebar shrinks to icons and the side panel slides over the main area instead of taking space. The minimum size comes with the look list.
 
 In the bottom bar, the art and the album name open the album page; the artist name opens the artist page (as in Spotify).
+
+States, keys and screen-reader names for the frame: section 14.
 
 ## 2. Library
 
@@ -639,3 +641,66 @@ In the top bar menu, or Ctrl+T.
 - **At the end** the music fades out over 10 seconds and pauses. Calando does not quit, so the queue and position stay. Why the fade: a hard stop wakes you up.
 - **While it runs** a small "Sleep 23:10" countdown sits in the bottom bar next to the volume; clicking it changes or cancels the timer. Gone when the timer is off.
 - **Not remembered** after a restart.
+
+## 14. States, keys and screen-reader names
+
+Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
+
+### General rules
+
+| State | Look | Notes |
+|---|---|---|
+| Hover | Hover background on rows, cards and buttons; text links get an underline | Hover never holds anything only the mouse can reach: every hover button also has a key |
+| Focus | 2 px accent outline (section 1) | Shown only after a key press (still to check in Slint) |
+| Selected | Selected background | There is no multi-select, so in a list the selected row is the focused row. When focus leaves the list the row keeps its selected background, showing where focus will return |
+| Playing | Bold accent plus `>` (section 2) | |
+| Disabled | Faint text, no hover | Skipped by Tab. Screen readers still find it and hear "unavailable" |
+| Pressed | Selected background while held | |
+
+- **Tooltips** after half a second of hover, and on keyboard focus. They give the name and the shortcut: "Next (Ctrl+Right)".
+- **Screen-reader names:** icon buttons are named for their action ("Next", not "arrow"); toggles say their state ("Shuffle, on"); sliders say their value in words ("1:23 of 4:56", "Volume 60 percent").
+- **Window title:** "Take On Me - a-ha - Calando" while playing, otherwise "Calando". The taskbar and screen readers then show what is playing.
+
+### Window frame
+
+**Top bar**
+
+- **Back and Forward:** named "Back" and "Forward", tooltips show Alt+Left and Alt+Right. Disabled when there is no history that way. No history dropdown.
+- **Search field:** placeholder "Search your library...", with a `/` hint at the right while empty. Once text is typed, a "Clear search" button replaces the hint. Screen reader: "Search your library, edit text".
+- **Menu `[=]`** ("Main menu", F10): Settings (Ctrl+Comma), Sleep timer (with its choices), Keyboard shortcuts (`?`), Quit (Ctrl+Q); each item shows its key on the right. No Help item: with no help pages, the shortcut list is the help.
+
+**Sidebar**
+
+- **Current page:** bold text and a 3 px accent bar on the left; screen reader: "Library, current page".
+- **Problems** reads "Problems, 12".
+- **Keys:** Up and Down move, Enter opens, Right and Left open and close a playlist folder. The menu key opens a playlist's menu: Play, Rename (F2), Export as .m3u, Delete.
+- **Deleting a playlist asks first:** "Delete playlist Road trip? 42 tracks. Your music files are not touched." Why: the track order is lost and there is no undo.
+- **Dragging tracks onto a playlist** gives it an accent outline and the hint "Add to Road trip". Keyboard users use "Add to playlist" in the track menu.
+- **Long sidebar:** the playlist tree scrolls; Home, Library and Problems stay at the top.
+- **Shrunk to icons:** Home, Library and Problems as icons with tooltips; one Playlists icon opens the tree as a popup, since a tree cannot shrink to icons.
+
+**Status strip**
+
+- **In the F6 cycle while shown**, so the "show" link is reachable by keyboard.
+- **Progress bar** reads "Scanning, 4,210 of 20,000 files" when focus reaches it. The changing number is not announced: it would be noise.
+- **Messages** such as "Skipped broken.mp3" stay 10 seconds or until closed with their `[x]`; hovering pauses the countdown.
+
+**Side panel**
+
+- **Tabs** Queue and Now playing: the open tab in bold with an accent underline. Ctrl+Page Up/Down switch.
+- **`[x]`** is named "Close side panel", tooltip shows F9.
+- **Narrow window:** the panel slides over the main area, and Escape also closes it there. Why: in that mode it covers the page like a menu, so Escape fits the "cancel the temporary thing" rule.
+- The contents follow with sections 6 and 7.
+
+**Bottom bar**
+
+- **Track info:** the art and album name open the album, the artist opens the artist page. A cut-off title shows the full text in a tooltip. Screen reader: one group, "Now playing: Take On Me by a-ha, from Best of the 80s", holding the links "Go to album Best of the 80s" and "Go to artist a-ha". With nothing playing: "Nothing playing" in muted text.
+- **Previous, Play/Pause, Next:** the play icon turns into pause and its name changes with it. All three are disabled with an empty queue; Next is disabled at the end of the queue with repeat off.
+- **Shuffle:** on shows the accent colour and a small dot underneath; "Shuffle, on".
+- **Repeat:** a click cycles Off, All, One; One adds a "1" badge to the icon. A button rather than a toggle because it has three states: "Repeat: all".
+- **Seek bar:** a click jumps there; hover shows the time under the mouse. While dragging, the time label follows and the jump happens on release. Why: seeking on every pixel of a drag stutters. Keys: Left and Right 5 s, Home and End to start and end. Screen reader: "1:23 of 4:56". The mouse wheel does not seek, so scrolling past it never jumps in a song.
+- **Now playing and Queue buttons** open the panel on their tab and look pressed while it is open; clicking the open tab's button closes the panel.
+- **EQ** and **sleep countdown:** section 13.
+- **Volume:** the speaker icon mutes and is then named "Unmute". The slider moves 5 % per arrow key, and the mouse wheel over it changes the volume. "Volume 60 percent".
+
+**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way).
