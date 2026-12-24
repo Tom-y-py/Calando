@@ -48,7 +48,9 @@ Wayland, HiDPI scaling, Windows, a real screen reader (Orca), user CSS in GTK, a
 
 ## Decision
 
-Slint, chosen by the owner on 2026-12-24.
+Slint, chosen by the owner on 2026-12-24. Themes stay values-only for now (colours, fonts, sizes, spacing), decided by the owner on 2026-12-24; layout theming stays "later".
+
+Still to do from this step: plug the real Symphonia engine into the Slint spike and measure memory once with both together (the criteria ask for it; the two share libraries, so the total may differ from 75 + 6 MB). Planned as the first task of the next session.
 
 ## Recommendation (as given)
 
