@@ -71,7 +71,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 
 **Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, status strip (while shown), bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?` (section 12).
 
-**Back and forward.** Alt+Left goes back, Alt+Right goes forward, as in browsers and Thunar. They work everywhere, the search field included: text editing uses Ctrl+Left, not Alt+Left. The back and forward side buttons of a mouse do the same (still to check that Slint reports them). Escape never moves through history: it only cancels the latest temporary thing (a menu, a dialog, the search). Why: one meaning everywhere is easier to learn than an Escape that goes back on some pages and not on others. History lasts only while Calando is open.
+**Back and forward.** Alt+Left goes back, Alt+Right goes forward, as in browsers and Thunar. They work everywhere, the search field included: text editing uses Ctrl+Left, not Alt+Left. The back and forward side buttons of a mouse do the same (checked in Slint, section 14). Every clickable area passes them on, because Slint gives a click only to the area under the pointer. Escape never moves through history: it only cancels the latest temporary thing (a menu, a dialog, the search). Why: one meaning everywhere is easier to learn than an Escape that goes back on some pages and not on others. History lasts only while Calando is open.
 
 **Starting focus.** Every page has a start item.
 
@@ -96,7 +96,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 | Shortcut list (`?`) | The list |
 | First start | Use ~/Music, or Add a folder... |
 
-The focus outline should show only after a key press, not after a mouse click (still to check that Slint can do this; if not, the outline also shows after clicks).
+The focus outline shows only after a key press, not after a mouse click (checked in Slint, section 14). Text fields show it whenever they have focus, since that is where typing goes.
 
 **Narrow window.** The sidebar shrinks to icons and the side panel slides over the main area instead of taking space. The minimum size comes with the look list.
 
@@ -529,7 +529,7 @@ Starting values for the theme file. Easy to change later: the theme format (step
 - System font.
 - Sizes in px at 100% scaling: 12 small (times, hints), 14 body, 16 subtitles, 20 section titles, 28 page titles, 36 album and artist names in page headers.
 - Regular and bold only.
-- Track times: Slint 1.19 cannot turn on tabular figures (a font setting that gives all digits the same width). This is accepted: the system font, DejaVu Sans, already has equal-width digits in regular and bold. As a guard for any font, time labels in track rows and both seek bar times get a fixed width and are right-aligned, so times line up and never shift sideways as they change. No font is bundled. Revisit if Slint adds font-feature settings. A look check confirms that Slint really uses DejaVu Sans.
+- Track times: Slint 1.19 cannot turn on tabular figures (a font setting that gives all digits the same width). This is accepted: the system font, DejaVu Sans, already has equal-width digits in regular and bold. As a guard for any font, time labels in track rows and both seek bar times get a fixed width and are right-aligned, so times line up and never shift sideways as they change. No font is bundled. Revisit if Slint adds font-feature settings. Checked: Slint uses DejaVu Sans (section 14).
 
 **Spacing and shapes**
 
@@ -692,7 +692,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 | State | Look | Notes |
 |---|---|---|
 | Hover | Hover background on rows, cards and buttons; text links get an underline | Hover never holds anything only the mouse can reach: every hover button also has a key |
-| Focus | 2 px accent outline (section 1) | Shown only after a key press (still to check in Slint) |
+| Focus | 2 px accent outline (section 1) | Shown only after a key press; a click hides it again |
 | Selected | Selected background | There is no multi-select, so in a list the selected row is the focused row. When focus leaves the list the row keeps its selected background, showing where focus will return |
 | Playing | Bold accent plus `>` (section 2) | |
 | Disabled | Faint text, no hover | Skipped by Tab. Screen readers still find it and hear "unavailable" |
@@ -746,7 +746,17 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **EQ** and **sleep countdown:** section 13.
 - **Volume:** the speaker icon mutes and is then named "Unmute". The slider moves 5 % per arrow key, and the mouse wheel over it changes the volume. "Volume 60 percent".
 
-**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way). The font family set from a theme value at runtime (`family` in `[fonts]`). On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
+**Checked in Slint 1.19 (look checks, 2026-12-24)**, in the throwaway spike (e0e3b9f), software renderer, driven over AT-SPI:
+
+- **Tooltip:** Slint has a ready-made one (`Tooltip`, shown after 0.5 s); it takes our own content, so it uses the popup background, line and small font from the theme. Seen on Back ("Back (Alt+Left)") and on the cut-off bottom-bar title.
+- **Announcements without a focus change:** a status text marked as a live region sends an announcement event each time it changes ("Skipped broken.mp3"); focus stays where it was. Seen as AT-SPI events; not yet heard through Orca.
+- **Landmarks:** Top bar, Sidebar, Main area and Player show as named landmarks. The side panel and status strip use the same roles.
+- **Focus outline only after a key press:** one shared flag, set by any key press (caught before the focused item gets it) and cleared by any click.
+- **Mouse side buttons:** buttons 8 and 9 go back and forward over the sidebar, the top bar, the grid and an album's track list. Sent as simulated X11 button events (XTest); not yet tried with a real mouse.
+- **System font:** Slint uses DejaVu Sans, the system default (`fc-match`), and loads its files.
+- **Font family from the theme:** `family` set to "DejaVu Serif" changes the whole window at startup. Changing it without a restart was not tried; themes apply after a restart anyway.
+
+All of these work in Slint 1.19 with no workaround. The existing AT-SPI check still passes 10/10. On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
 
 ### Library (section 2)
 

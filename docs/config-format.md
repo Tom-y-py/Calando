@@ -104,4 +104,4 @@ side_panel      = 320
 
 - **Limits:** every size, font size and spacing value must lie between half and double its default. A value outside that, or a malformed colour, gives a warning (design.md section 15) and the default is used. Why: one simple rule, and no theme can make the app unusable.
 - **Not theme values:** window size, minimum window size and the 1000 px point where the sidebar shrinks. They are layout; layout theming is later.
-- **Not verified:** that Slint can change the font family at runtime from a theme value (its window has a `default-font-family` property, not yet tried). On the look-check list.
+- **Font family:** checked in the Slint spike: a `family` value changes the whole window at startup (design.md section 14).
