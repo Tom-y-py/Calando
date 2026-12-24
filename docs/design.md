@@ -90,6 +90,11 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 | Search results | Focus stays in the search field; Down moves into the results |
 | Problems view | First problem row |
 | Dialogs (Album info, Track info) | First control; Escape closes and focus returns to what opened the dialog |
+| Confirmation dialogs | The safe button (Cancel, Skip) |
+| Settings page | Add folder |
+| EQ popup | On switch |
+| Shortcut list (`?`) | The list |
+| First start | Use ~/Music, or Add a folder... |
 
 The focus outline should show only after a key press, not after a mouse click (still to check that Slint can do this; if not, the outline also shows after clicks).
 
@@ -640,7 +645,7 @@ In the top bar menu, or Ctrl+T.
 
 - **Choices:** 15, 30, 45, 60 or 90 minutes, End of current track, Off.
 - **At the end** the music fades out over 10 seconds and pauses. Calando does not quit, so the queue and position stay. Why the fade: a hard stop wakes you up.
-- **While it runs** a small "Sleep 23:10" countdown sits in the bottom bar next to the volume; clicking it changes or cancels the timer. Gone when the timer is off.
+- **While it runs** a small "Sleep 23 min" countdown (minutes only, "under 1 min" at the end; section 14) sits in the bottom bar next to the volume; clicking it changes or cancels the timer. Gone when the timer is off.
 - **Not remembered** after a restart.
 
 ## 14. States, keys and screen-reader names
@@ -661,6 +666,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **Tooltips** after half a second of hover, and on keyboard focus. They give the name and the shortcut: "Next (Ctrl+Right)".
 - **Screen-reader names:** icon buttons are named for their action ("Next", not "arrow"); toggles say their state ("Shuffle, on"); sliders say their value in words ("1:23 of 4:56", "Volume 60 percent").
 - **Cards and track rows are list items, not buttons.** Enter opens or plays them, screen readers open them through their action, and Space stays play/pause on them. Checked in the Slint spike 2026-12-24: as list items the AT-SPI check still passes 10/10 and screen readers get a "click" action; with focus on a card, Space toggles play and pause without opening the album, and Enter opens it.
+- **Confirmation dialogs:** the button names the action ("Delete playlist" and "Cancel", never "OK"). Focus starts on the safe button; Enter presses the focused button, Escape cancels. Why: a quick Enter must never delete something. They block the window until answered, and focus then returns to what opened them.
 - **Window title:** "Take On Me - a-ha - Calando" while playing, otherwise "Calando". The taskbar and screen readers then show what is playing.
 
 ### Window frame
@@ -932,3 +938,42 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - Focus stays on the same row, or moves to the next if its row goes away.
 - Problems found during a scan are added at the end of their group, so visible rows do not shift.
 - The sidebar count updates with the list.
+
+### First start (section 10)
+
+- The normal frame shows, with the welcome in the main area; Home and Library show their empty states.
+- **Start item:** "Use ~/Music", or "Add a folder..." without `~/Music`. The welcome text is that button's screen-reader description, read with it.
+- **The folder picker** is the system's, with the desktop's keys and screen-reader support.
+- **After choosing,** the Library opens and the scan starts. Focus goes to the Albums tab, not the first card. Why: during the first scan cards keep arriving and moving.
+
+### Settings page (section 13)
+
+- **Start item: Add folder.** Why: starting focus on a Remove button invites accidents.
+- **Tab order:** Add folder, Rescan now, the folders' Remove buttons, Volume levelling, Theme, Open config file, Open themes folder, Keyboard shortcuts.
+- **Remove buttons** are named "Remove ~/Music". Afterwards focus moves to the next Remove button, or to Add folder when none is left; the status strip confirms "Removed ~/Music from the library".
+- **Rescan now** shows "Scanning..." and is disabled while a scan runs.
+- **Folder already covered** (inside `~/Music`, say): "Already in the library through ~/Music"; nothing is added. **Folder that cannot be read:** "Calando cannot read this folder"; nothing is added.
+- **Volume levelling** applies at once. Screen reader: "Volume levelling, Album".
+- **Theme:** after a change, the "applies after a restart" note is also the dropdown's screen-reader description.
+
+### Shortcut list (`?`)
+
+- A dialog that blocks the window until closed, grouped as Playback, Pages, Lists and playlists, App. Rows read "Play or pause, Space".
+- **It shows the user's current keys** from `config.toml`, not the defaults, so it stays true after a change.
+- Focus starts on the list; Escape closes.
+
+### EQ popup (section 13)
+
+- **Start item:** the On switch. **Tab order:** On, Preset, the 10 sliders, Reset to flat.
+- **Slider keys:** Up and Down 1 dB, Page Up and Down 6 dB, Home and End +12 and -12.
+- **Screen reader:** "31 hertz, plus 3 decibels".
+- **Moving a slider** switches the preset to Custom; "Reset to flat" switches it to Flat.
+- **Sliders work while the EQ is off**, to prepare a setting. Why not disabled: that would also take them out of the Tab order.
+- **Escape** closes; focus returns to the EQ button.
+
+### Sleep timer (section 13)
+
+- **Ctrl+T and the menu open the same list.** The current choice carries a check ("30 minutes, selected"); while a timer runs, "23 minutes left" shows at the top.
+- **The countdown shows minutes only:** "Sleep 23 min", then "under 1 min". Why: a per-second countdown redraws the window every second, and CPU while playing is already over the 2 % target.
+- **Countdown chip:** a button "Sleep timer, 23 minutes left" that opens the same list.
+- **Play during the 10-second fade** cancels the timer and restores the volume.
