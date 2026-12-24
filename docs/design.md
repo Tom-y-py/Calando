@@ -999,3 +999,25 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **The countdown shows minutes only:** "Sleep 23 min", then "under 1 min". Why: a per-second countdown redraws the window every second, and CPU while playing is already over the 2 % target.
 - **Countdown chip:** a button "Sleep timer, 23 minutes left" that opens the same list.
 - **Play during the 10-second fade** cancels the timer and restores the volume.
+
+## 15. Config and theme warnings
+
+Pass 2, item 6, decided 2026-12-24. Step 7 decided what happens with bad values (warning, default used, app starts); this is where the warnings show.
+
+**What is reported** (checked at startup; changes apply after a restart)
+
+- A bad value, with the default used instead.
+- In `[keys]`: an unknown key name, or one key given to two actions.
+- **An unknown setting name**, such as `volum_levelling`. Why: a silently ignored typo looks like a setting that does not work.
+- A theme named in the config that does not exist (Dark is used), and bad values inside a theme file.
+- A syntax error that breaks the whole file: line and column, and every setting uses its default.
+
+**Calando never writes a config file it could not read.** If `config.toml` has a syntax error, a change on the settings page is refused with "config.toml has an error on line 12. Fix it first, then restart." Why: writing it back would replace the hand-edited file with defaults.
+
+**Where they show**
+
+1. **Status strip:** "config.toml: 2 problems (show)" or "Theme nord: 1 problem (show)". It stays until closed, not 10 seconds; reachable with F6.
+2. **"show" opens the settings page,** which then has a warning box at the top: one line per problem in plain words, with the line number and what was used instead ("Line 12: "Ctrl+Shit+N" is not a key name, so new_folder keeps Ctrl+Shift+N."), an "Open config file" button and "Changes apply after a restart." Why not the Problems view: that is about music files; config problems belong with the settings.
+3. **Error output:** the same lines as `file:line:column: message`, seen when Calando is started from a terminal and kept in the system log.
+
+**Nothing pops up at startup**, as with playback errors.
