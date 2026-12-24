@@ -2,8 +2,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+#[path = "../../../engine/src/engine.rs"]
+mod engine;
+#[path = "../../../engine/src/sym.rs"]
+mod sym;
+
+use engine::{Engine, Event};
 
 use slint::{
     Color, ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel,
@@ -145,6 +153,9 @@ struct Player {
     paused: Cell<bool>,
     detail_album: Cell<Option<usize>>,
     tracks: Rc<VecModel<TrackData>>,
+    // SPIKE_PLAY_FILE: every track plays this file through the real engine.
+    file: Option<PathBuf>,
+    engine: RefCell<Option<(sym::SymEngine, Receiver<Event>)>>,
 }
 
 impl Player {
@@ -154,6 +165,14 @@ impl Player {
         self.playing.set(Some((album_id, track)));
         self.position.set(0);
         self.paused.set(false);
+        if let Some(file) = &self.file {
+            self.engine.replace(None);
+            let (tx, rx) = mpsc::channel();
+            match sym::SymEngine::new(tx).and_then(|mut e| e.play(vec![file.clone()]).map(|_| e)) {
+                Ok(e) => *self.engine.borrow_mut() = Some((e, rx)),
+                Err(m) => eprintln!("engine: {m}"),
+            }
+        }
         let artist = if t.artist.is_empty() { album.display_artist() } else { &t.artist };
         app.set_now_title(t.title.as_str().into());
         app.set_now_subtitle(format!("{artist} - {}", album.title).into());
@@ -231,6 +250,18 @@ impl Player {
     fn tick(&self, app: &AppWindow) {
         let Some((a, t)) = self.playing.get() else { return };
         if self.paused.get() {
+            return;
+        }
+        if let Some((_, rx)) = &*self.engine.borrow() {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    Event::Position(p) => self.position.set(p.as_secs() as u32),
+                    Event::Error(m) => eprintln!("engine: {m}"),
+                    _ => {}
+                }
+            }
+            app.set_position(self.position.get() as f32);
+            app.set_position_text(time(self.position.get()).into());
             return;
         }
         let pos = self.position.get() + 1;
@@ -343,6 +374,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         paused: Cell::new(false),
         detail_album: Cell::new(None),
         tracks,
+        file: std::env::var_os("SPIKE_PLAY_FILE").map(PathBuf::from),
+        engine: RefCell::new(None),
     });
 
     let (p, w) = (player.clone(), app.as_weak());
@@ -384,6 +417,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(_) => {
                 p.paused.set(!p.paused.get());
                 app.set_playing(!p.paused.get());
+                if let Some((e, _)) = &mut *p.engine.borrow_mut() {
+                    if p.paused.get() { e.pause() } else { e.resume() }
+                }
             }
         }
     });

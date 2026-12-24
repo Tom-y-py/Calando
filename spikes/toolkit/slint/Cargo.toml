@@ -8,3 +8,7 @@ publish = false
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
 spike-data = { path = "../data" }
+cpal = "0.18"
+rtrb = "0.4"
+symphonia = { version = "0.6", features = ["all-codecs", "all-formats"] }
+symphonia-adapter-libopus = { version = "0.3", default-features = false }
