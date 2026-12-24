@@ -1,5 +1,5 @@
 [workspace]
-members = ["data", "gtk"]
+members = ["data", "gtk", "slint"]
 resolver = "3"
 
 [profile.release]

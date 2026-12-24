@@ -1,0 +1,825 @@
+import { ComboBox, ListView, Palette } from "std-widgets.slint";
+
+export struct CardData {
+    id: int,
+    title: string,
+    artist: string,
+    year: string,
+    art: image,
+    has-art: bool,
+}
+
+export struct GridRow {
+    cards: [CardData],
+}
+
+export struct TrackData {
+    index: int,
+    header: string,
+    number: string,
+    title: string,
+    artist: string,
+    time: string,
+    playing: bool,
+    name: string,
+}
+
+export global Theme {
+    in-out property <color> base-bg;
+    in-out property <color> raised-bg;
+    in-out property <color> hover;
+    in-out property <color> selected;
+    in-out property <color> text;
+    in-out property <color> muted;
+    in-out property <color> accent;
+    in-out property <color> on-accent;
+    in-out property <color> warning;
+    in-out property <bool> dark;
+    in-out property <length> font-small;
+    in-out property <length> font-body;
+    in-out property <length> font-subtitle;
+    in-out property <length> font-page;
+    in-out property <length> font-header;
+    in-out property <length> s0;
+    in-out property <length> s1;
+    in-out property <length> s2;
+    in-out property <length> s3;
+    in-out property <length> s4;
+    in-out property <length> s5;
+    in-out property <length> radius-small;
+    in-out property <length> radius-card;
+    in-out property <length> focus-width;
+    in-out property <length> focus-offset;
+    in-out property <length> art-bar;
+    in-out property <length> art-card;
+    in-out property <length> art-header;
+    in-out property <length> topbar-height;
+    in-out property <length> bottombar-height;
+    in-out property <length> sidebar-width;
+}
+
+component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-body;
+    vertical-alignment: center;
+}
+
+component FocusRing inherits Rectangle {
+    in property <length> radius;
+    in property <length> target-width;
+    in property <length> target-height;
+    x: -(Theme.focus-width + Theme.focus-offset);
+    y: -(Theme.focus-width + Theme.focus-offset);
+    width: self.target-width + 2 * (Theme.focus-width + Theme.focus-offset);
+    height: self.target-height + 2 * (Theme.focus-width + Theme.focus-offset);
+    border-width: Theme.focus-width;
+    border-color: Theme.accent;
+    border-radius: self.radius + Theme.focus-width + Theme.focus-offset;
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <length> icon-size: 16px;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-small;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: self.name;
+    accessible-action-default => { root.clicked(); }
+    Image {
+        source: root.icon;
+        colorize: Theme.text;
+        width: root.icon-size;
+        height: root.icon-size;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
+}
+
+component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> accent;
+    in property <bool> checked;
+    in property <bool> bold;
+    in property <length> pad-x: Theme.s1;
+    in property <length> pad-y: Theme.s0;
+    in property <string> badge;
+    callback clicked;
+    border-radius: Theme.radius-small;
+    background: root.accent ? Theme.accent : root.checked ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.badge == "" ? root.text : root.text + ", " + root.badge;
+    accessible-checkable: root.checked;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: root.pad-x;
+        padding-right: root.pad-x;
+        padding-top: root.pad-y;
+        padding-bottom: root.pad-y;
+        Label {
+            text: root.text;
+            horizontal-stretch: 1;
+            color: root.accent ? Theme.on-accent : Theme.text;
+            font-weight: root.accent || root.bold ? 700 : 400;
+            accessible-role: none;
+        }
+        if root.badge != "": Label {
+            text: root.badge;
+            color: Theme.warning;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
+}
+
+component Bar inherits Rectangle {
+    in property <string> name;
+    in-out property <float> value;
+    in property <float> maximum: 1;
+    callback moved(float);
+    height: 16px;
+    accessible-role: slider;
+    accessible-label: self.name;
+    accessible-value: round(self.value);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: self.maximum;
+    accessible-value-step: 1;
+    property <float> ratio: self.maximum > 0 ? clamp(self.value / self.maximum, 0, 1) : 0;
+    trough := Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.selected;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.ratio;
+            border-radius: 2px;
+            background: ta.has-hover ? Theme.accent : Theme.text;
+        }
+    }
+    Rectangle {
+        x: root.width * root.ratio - 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.text;
+    }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed) {
+                root.value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+                root.moved(root.value);
+            }
+        }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.RightArrow || e.text == Key.LeftArrow {
+                root.value = clamp(root.value + (e.text == Key.RightArrow ? 1 : -1) * root.maximum / 20, 0, root.maximum);
+                root.moved(root.value);
+                return accept;
+            }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { radius: 8px; target-width: root.width; target-height: root.height; }
+}
+
+component Art inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-art;
+    in property <length> size;
+    in property <length> radius: Theme.radius-card;
+    width: self.size;
+    height: self.size;
+    border-radius: self.radius;
+    clip: true;
+    background: root.has-art ? Theme.hover : Theme.selected;
+    accessible-role: none;
+    if root.has-art: Image {
+        source: root.source;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+    if !root.has-art: Label {
+        text: "♪";
+        color: Theme.muted;
+        font-size: root.size >= Theme.art-card ? Theme.font-page : Theme.font-subtitle * 1.5;
+        horizontal-alignment: center;
+    }
+}
+
+component Card inherits Rectangle {
+    in property <CardData> data;
+    in property <bool> want-focus;
+    in property <bool> tab-stop;
+    callback open();
+    callback moved(int);
+    callback focused();
+    border-radius: Theme.radius-card;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.data.title + ", " + root.data.artist;
+    accessible-action-default => { root.open(); }
+    VerticalLayout {
+        padding: Theme.s1;
+        spacing: Theme.s0;
+        alignment: start;
+        Art {
+            source: root.data.art;
+            has-art: root.data.has-art;
+            size: Theme.art-card;
+        }
+        Rectangle { height: Theme.s0; }
+        Label {
+            width: Theme.art-card;
+            text: root.data.title;
+            wrap: word-wrap;
+            overflow: elide;
+            max-lines: 2;
+            vertical-alignment: top;
+        }
+        Label {
+            width: Theme.art-card;
+            text: root.data.artist;
+            color: Theme.muted;
+            wrap: word-wrap;
+            overflow: elide;
+            max-lines: 2;
+            vertical-alignment: top;
+        }
+        Label {
+            text: root.data.year;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.open(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-gained => { root.focused(); }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.open(); return accept; }
+            if e.text == Key.RightArrow { root.moved(1); return accept; }
+            if e.text == Key.LeftArrow { root.moved(-1); return accept; }
+            if e.text == Key.DownArrow { root.moved(1000); return accept; }
+            if e.text == Key.UpArrow { root.moved(-1000); return accept; }
+            reject
+        }
+    }
+    changed want-focus => { if self.want-focus { fs.focus(); } }
+    init => { if self.want-focus { fs.focus(); } }
+    if fs.has-focus: FocusRing { radius: Theme.radius-card; target-width: root.width; target-height: root.height; }
+}
+
+component TrackRow inherits Rectangle {
+    in property <TrackData> data;
+    in property <bool> mixed;
+    in property <bool> want-focus;
+    in property <bool> tab-stop;
+    callback play();
+    callback moved(int);
+    callback focused();
+    height: 32px;
+    border-radius: Theme.radius-small;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.data.name;
+    accessible-action-default => { root.play(); }
+    HorizontalLayout {
+        padding-left: Theme.s1;
+        padding-right: Theme.s1;
+        spacing: Theme.s1;
+        Label {
+            width: 28px;
+            text: root.data.playing ? "▶" : root.data.number;
+            color: root.data.playing ? Theme.accent : Theme.muted;
+            horizontal-alignment: right;
+        }
+        Label {
+            text: root.data.title;
+            horizontal-stretch: 1;
+            overflow: elide;
+            color: root.data.playing ? Theme.accent : Theme.text;
+            font-weight: root.data.playing ? 700 : 400;
+        }
+        if root.mixed: Label {
+            width: 200px;
+            text: root.data.artist;
+            overflow: elide;
+            color: root.data.playing ? Theme.accent : Theme.muted;
+            font-weight: root.data.playing ? 700 : 400;
+        }
+        Label {
+            width: 48px;
+            text: root.data.time;
+            horizontal-alignment: right;
+            color: root.data.playing ? Theme.accent : Theme.muted;
+            font-weight: root.data.playing ? 700 : 400;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.play(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-gained => { root.focused(); }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.play(); return accept; }
+            if e.text == Key.DownArrow { root.moved(1); return accept; }
+            if e.text == Key.UpArrow { root.moved(-1); return accept; }
+            reject
+        }
+    }
+    changed want-focus => { if self.want-focus { fs.focus(); } }
+    init => { if self.want-focus { fs.focus(); } }
+    if fs.has-focus: FocusRing {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        radius: Theme.radius-small;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Calando (Slint spike)";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 800px;
+    min-height: 560px;
+    background: Theme.base-bg;
+    default-font-size: Theme.font-body;
+
+    in property <[GridRow]> grid-rows;
+    in property <int> album-count;
+    in-out property <bool> show-detail;
+    in property <string> detail-title;
+    in property <string> detail-byline;
+    in property <string> detail-summary;
+    in property <image> detail-art;
+    in property <bool> detail-has-art;
+    in property <bool> detail-mixed;
+    in property <[TrackData]> tracks;
+    in property <string> now-title: "Nothing playing";
+    in property <string> now-subtitle;
+    in property <image> now-art;
+    in property <bool> now-has-art;
+    in property <bool> playing;
+    in property <float> position;
+    in property <float> length: 1;
+    in property <string> position-text: "0:00";
+    in property <string> length-text: "0:00";
+    in-out property <float> volume: 80;
+
+    callback columns-changed(int);
+    callback open-album(int);
+    callback forward();
+    callback play-track(int);
+    callback play-album();
+    callback shuffle-album();
+    callback toggle-play();
+    callback previous();
+    callback next();
+    callback seek(float);
+
+    property <length> cell-width: Theme.art-card + 2 * Theme.s1;
+    property <length> grid-width: max(self.cell-width, main.width - 2 * Theme.s5 - 12px);
+    out property <int> columns: clamp(floor(self.grid-width / self.cell-width), 1, 9);
+    changed columns => { root.columns-changed(self.columns); }
+    property <length> grid-gap: (self.grid-width - self.columns * self.cell-width) / self.columns;
+
+    public function apply-scheme() {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    in-out property <length> grid-y <=> grid.content-y;
+    out property <length> grid-scroll-range: grid.content-height - grid.visible-height;
+    out property <length> grid-page: grid.visible-height;
+
+    property <int> focus-card: 0;
+    property <bool> grid-focus;
+    property <int> focus-track: 0;
+    property <bool> track-focus;
+
+    VerticalLayout {
+        Rectangle {
+            height: Theme.topbar-height;
+            background: Theme.raised-bg;
+            HorizontalLayout {
+                padding-left: Theme.s1;
+                padding-right: Theme.s1;
+                spacing: Theme.s1;
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-previous-symbolic.svg");
+                    name: "Back";
+                    clicked => { root.show-detail = false; }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-next-symbolic.svg");
+                    name: "Forward";
+                    clicked => { root.forward(); }
+                }
+                Rectangle { width: Theme.s3; }
+                search := Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 420px;
+                    height: 32px;
+                    border-radius: Theme.radius-small;
+                    background: Theme.hover;
+                    HorizontalLayout {
+                        padding-left: Theme.s1;
+                        padding-right: Theme.s1;
+                        spacing: Theme.s1;
+                        Image {
+                            source: @image-url("/usr/share/icons/Adwaita/symbolic/actions/system-search-symbolic.svg");
+                            colorize: Theme.muted;
+                            width: 16px;
+                            y: (parent.height - 16px) / 2;
+                            height: 16px;
+                            accessible-role: none;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            input := TextInput {
+                                color: Theme.text;
+                                font-size: Theme.font-body;
+                                vertical-alignment: center;
+                                accessible-label: "Search your library";
+                            }
+                            if input.text == "": Label {
+                                x: 0;
+                                text: "Search your library...   /";
+                                color: Theme.muted;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                    if input.has-focus: FocusRing { radius: Theme.radius-small; target-width: search.width; target-height: search.height; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/open-menu-symbolic.svg");
+                    name: "Menu";
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            Rectangle {
+                width: Theme.sidebar-width;
+                background: Theme.raised-bg;
+                VerticalLayout {
+                    padding: Theme.s1;
+                    alignment: start;
+                    TextButton { text: "Home"; pad-x: Theme.s2; pad-y: Theme.s1; }
+                    TextButton { text: "Library"; pad-x: Theme.s2; pad-y: Theme.s1; checked: true; bold: true; }
+                    TextButton { text: "Problems"; badge: "12"; pad-x: Theme.s2; pad-y: Theme.s1; }
+                    HorizontalLayout {
+                        padding-top: Theme.s3;
+                        padding-left: Theme.s2;
+                        Label {
+                            text: "PLAYLISTS";
+                            horizontal-stretch: 1;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            font-weight: 700;
+                        }
+                        IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/list-add-symbolic.svg");
+                            name: "New playlist";
+                        }
+                    }
+                    for name in ["Road trip", "Work", "    Focus", "    Coding", "Running"]: TextButton {
+                        text: name;
+                        pad-x: Theme.s2;
+                        pad-y: Theme.s1;
+                    }
+                }
+            }
+
+            main := Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.base-bg;
+
+                Rectangle {
+                  visible: !root.show-detail;
+                  VerticalLayout {
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s5;
+                    padding-top: Theme.s5;
+                    spacing: Theme.s2;
+                    Label {
+                        text: "Library";
+                        font-size: Theme.font-page;
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s0;
+                        TextButton { text: "Albums"; checked: true; horizontal-stretch: 0; }
+                        TextButton { text: "Artists"; horizontal-stretch: 0; }
+                        TextButton { text: "Tracks"; horizontal-stretch: 0; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Label { text: "Sort:"; color: Theme.muted; }
+                        Rectangle { width: Theme.s1; }
+                        ComboBox {
+                            width: 150px;
+                            model: ["Artist", "Album", "Year", "Recently added"];
+                            accessible-label: "Sort";
+                        }
+                    }
+                    grid := ListView {
+                        vertical-stretch: 1;
+                        accessible-label: "Albums";
+                        for row[r] in root.grid-rows: Rectangle {
+                          height: row-layout.preferred-height;
+                          row-layout := HorizontalLayout {
+                            alignment: start;
+                            spacing: root.grid-gap;
+                            padding-left: root.grid-gap / 2;
+                            for card[c] in row.cards:
+                                Card {
+                                    width: root.cell-width;
+                                    data: card;
+                                    want-focus: root.grid-focus && root.focus-card == card.id;
+                                    tab-stop: root.focus-card == card.id;
+                                    open => { root.open-album(card.id); }
+                                    focused => {
+                                        root.focus-card = card.id;
+                                        root.grid-focus = true;
+                                    }
+                                    moved(step) => {
+                                        let delta = step == 1000 ? root.columns : step == -1000 ? -root.columns : step;
+                                        let target = clamp(root.focus-card + delta, 0, root.album-count - 1);
+                                        root.focus-card = target;
+                                        grid.ensure-row-visible(floor(target / root.columns), ScrollBehavior.instant);
+                                    }
+                                }
+                          }
+                        }
+                    }
+                  }
+                }
+
+                if root.show-detail: Flickable {
+                    content-height: detail.preferred-height;
+                    detail := VerticalLayout {
+                        padding: Theme.s5;
+                        spacing: Theme.s3;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: Theme.s3;
+                            Art {
+                                source: root.detail-art;
+                                has-art: root.detail-has-art;
+                                size: Theme.art-header;
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                spacing: Theme.s0;
+                                Label {
+                                    text: "ALBUM";
+                                    color: Theme.muted;
+                                    font-size: Theme.font-small;
+                                    font-weight: 700;
+                                }
+                                Label {
+                                    text: root.detail-title;
+                                    font-size: Theme.font-header;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                    max-lines: 2;
+                                }
+                                Label {
+                                    text: root.detail-byline;
+                                    font-size: Theme.font-subtitle;
+                                }
+                                Label {
+                                    text: root.detail-summary;
+                                    color: Theme.muted;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s1;
+                            alignment: start;
+                            TextButton {
+                                text: "Play";
+                                accent: true;
+                                pad-x: Theme.s4;
+                                pad-y: Theme.s1;
+                                clicked => { root.play-album(); }
+                            }
+                            TextButton {
+                                text: "Shuffle";
+                                pad-y: Theme.s1;
+                                clicked => { root.shuffle-album(); }
+                            }
+                            TextButton { text: "Add to queue"; pad-y: Theme.s1; }
+                            IconButton {
+                                icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-more-symbolic.svg");
+                                name: "More";
+                            }
+                        }
+                        VerticalLayout {
+                            accessible-role: list;
+                            accessible-label: "Tracks";
+                            for track[i] in root.tracks: VerticalLayout {
+                              padding-left: track.header != "" ? Theme.s1 : 0;
+                              if track.header != "": Label {
+                                height: 44px;
+                                vertical-alignment: bottom;
+                                text: track.header;
+                                color: Theme.muted;
+                                font-size: Theme.font-small;
+                                font-weight: 700;
+                              }
+                              if track.header == "": TrackRow {
+                                data: track;
+                                mixed: root.detail-mixed;
+                                want-focus: root.track-focus && root.focus-track == i;
+                                tab-stop: root.focus-track == i;
+                                play => { root.play-track(track.index); }
+                                focused => {
+                                    root.focus-track = i;
+                                    root.track-focus = true;
+                                }
+                                moved(step) => {
+                                    let target = clamp(root.focus-track + step, 0, root.tracks.length - 1);
+                                    root.focus-track = root.tracks[target].header != "" ? clamp(target + step, 0, root.tracks.length - 1) : target;
+                                }
+                              }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: Theme.bottombar-height;
+            background: Theme.raised-bg;
+            HorizontalLayout {
+                padding-left: Theme.s2;
+                padding-right: Theme.s2;
+                spacing: Theme.s2;
+                HorizontalLayout {
+                    width: 320px;
+                    spacing: Theme.s1;
+                    alignment: start;
+                    Art {
+                        y: (parent.height - self.height) / 2;
+                        source: root.now-art;
+                        has-art: root.now-has-art;
+                        size: Theme.art-bar;
+                        radius: Theme.radius-small;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: root.now-title;
+                            overflow: elide;
+                            accessible-description: "Now playing title";
+                        }
+                        Label {
+                            text: root.now-subtitle;
+                            overflow: elide;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: Theme.s0;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.s1;
+                        IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-shuffle-symbolic.svg");
+                            name: "Shuffle";
+                        }
+                        IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-backward-symbolic.svg");
+                            name: "Previous";
+                            clicked => { root.previous(); }
+                        }
+                        IconButton {
+                            icon: root.playing ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg") : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
+                            name: root.playing ? "Pause" : "Play";
+                            clicked => { root.toggle-play(); }
+                        }
+                        IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-forward-symbolic.svg");
+                            name: "Next";
+                            clicked => { root.next(); }
+                        }
+                        IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-repeat-symbolic.svg");
+                            name: "Repeat";
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.s1;
+                        Label {
+                            width: 40px;
+                            text: root.position-text;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            horizontal-alignment: right;
+                        }
+                        Bar {
+                            width: 480px;
+                            name: "Seek";
+                            value: root.position;
+                            maximum: root.length;
+                            moved(v) => { root.seek(v); }
+                        }
+                        Label {
+                            width: 40px;
+                            text: root.length-text;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.s0;
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
+                        name: "Now playing";
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-list-symbolic.svg");
+                        name: "Queue";
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/categories/preferences-other-symbolic.svg");
+                        name: "Equalizer";
+                    }
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-high-symbolic.svg");
+                        colorize: Theme.text;
+                        width: 16px;
+                        height: 16px;
+                        accessible-role: none;
+                    }
+                    Rectangle { width: Theme.s0; }
+                    Bar {
+                        y: (parent.height - self.height) / 2;
+                        width: 100px;
+                        name: "Volume";
+                        value <=> root.volume;
+                        maximum: 100;
+                    }
+                }
+            }
+        }
+    }
+}
