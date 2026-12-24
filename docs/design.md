@@ -30,7 +30,7 @@ Decided 2026-12-22.
 10. States across screens: missing art, long and non-Latin names, compilations and multiple artists, empty library and first start, scan in progress, failed files (done)
 11. Colour, font and spacing list (done)
 
-Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text files, and the other two are small dialogs that don't shape the layout.
+Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings are mostly text files, and the other two are small dialogs that don't shape the layout.
 
 ## 1. Window frame
 
@@ -551,9 +551,9 @@ Pass 2, decided 2026-12-24. This is the list `?` shows. Key bindings live in `[k
 | `open_menu` | F10 | Open the top bar menu |
 | `open_settings` | Ctrl+Comma | Open settings |
 | `show_shortcuts` | `?` | Show this list |
+| `open_eq` | Ctrl+E | Open the EQ popup (section 13) |
+| `sleep_timer` | Ctrl+T | Open the sleep timer choices (section 13) |
 | `quit` | Ctrl+Q | Quit |
-
-The EQ and the sleep timer get their keys with their design (pass 2, item 3).
 
 **In the config file**
 
@@ -567,3 +567,75 @@ mute = []            # an empty list turns the shortcut off
 - Only changed actions are listed; the rest keep their defaults.
 - An unknown key name, or one key given to two actions, gives a warning; the action that could not be set keeps its default and the app still starts (the same rule as bad theme values).
 - An empty list turns a shortcut off. With remapping this meets WCAG 2.1.4, which asks that single-letter shortcuts (`q`, `/`, `?`) can be remapped or turned off.
+
+## 13. Settings, EQ and sleep timer
+
+Pass 2, decided 2026-12-24.
+
+**Settings page**
+
+A page in the main area, so Back works as anywhere. Opened from the top bar menu or Ctrl+Comma.
+
+```
++-----------------------------------------------------+
+| Settings                                            |
+|                                                     |
+| Library                                             |
+|  Music folders                                      |
+|   ~/Music                                [Remove]   |
+|   /mnt/data/Rips                         [Remove]   |
+|   [ Add folder ]              [ Rescan now ]        |
+|                                                     |
+| Playback                                            |
+|  Volume levelling (ReplayGain)  [ Album      v ]    |
+|                                                     |
+| Look                                                |
+|  Theme                          [ Dark       v ]    |
+|  Theme changes apply after a restart.               |
+|                                                     |
+| Files                                               |
+|  [ Open config file ]  [ Open themes folder ]       |
+|  [ Keyboard shortcuts ]                             |
+|                                                     |
+| About                                               |
+|  Calando <version> - GPL-3.0 - no data leaves this PC |
++-----------------------------------------------------+
+```
+
+- **On screen** only what someone needs without opening a file: music folders, volume levelling, theme. Key bindings and theme values are file-only; "Open config file" opens `config.toml` in the text editor, "Keyboard shortcuts" shows the section 12 list. Why: core rule 2 puts settings in text files; the page covers the basics instead of repeating every option twice.
+- **Volume levelling** uses the ReplayGain tags: Off, Track or Album. Album is the default and falls back to track values when an album has none. Why Album: it keeps an album's quiet and loud songs as the artist meant them.
+- **Removing a folder** never touches files. Its tracks leave the library, but play counts and playlist entries stay in the database, so adding the folder again brings everything back. No confirmation dialog for that reason.
+- **Theme** lists Dark, Light and the theme files in the themes folder. Applies after a restart (step 7: live reload later).
+- **Not settings:** gapless is always on. Sound goes to the system's default output, changed in the desktop's sound settings as for any app. No online features in v1, so no privacy section yet.
+- **What `config.toml` holds:** only choices the user makes, by hand or on this page. Volume, window size, last tab and scroll position go into the database with the queue (`docs/config-format.md`).
+
+**EQ**
+
+A popup above the EQ button in the bottom bar. Escape or a click outside closes it.
+
+```
++-------------------------------------------------------+
+| Equalizer        [ On ]        Preset [ Custom   v ]  |
+|  +6 |  .    .    o    .    .    .    .    .    .    .  |
+|   0 |  o    o    |    o    o    o    o    o    o    o  |
+|  -6 |                                                 |
+|      31   62  125  250  500   1k   2k   4k   8k  16k  |
+|                                    [ Reset to flat ]  |
++-------------------------------------------------------+
+```
+
+- **10 bands**, 31 Hz to 16 kHz, -12 to +12 dB. Changes apply while dragging.
+- **Presets:** Flat, Bass boost, Treble boost, Vocal, and Custom, which keeps the last edits. Named user presets later.
+- **No preamp slider.** Calando lowers the overall level by the biggest boost, so boosted bands never clip (distort past the maximum). One control less to understand.
+- **A popup, not a window.** Why: the EQ is set once and left alone, and a second window would add Slint multi-window and Flatpak checks for no gain.
+- **Saved** in `config.toml` under `[eq]` when the popup closes, not on every drag.
+- **On or off shows in the bottom bar:** the EQ button carries a small "on" mark, not only a colour; screen readers hear "Equalizer, on".
+
+**Sleep timer**
+
+In the top bar menu, or Ctrl+T.
+
+- **Choices:** 15, 30, 45, 60 or 90 minutes, End of current track, Off.
+- **At the end** the music fades out over 10 seconds and pauses. Calando does not quit, so the queue and position stay. Why the fade: a hard stop wakes you up.
+- **While it runs** a small "Sleep 23:10" countdown sits in the bottom bar next to the volume; clicking it changes or cancels the timer. Gone when the timer is off.
+- **Not remembered** after a restart.

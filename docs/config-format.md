@@ -14,6 +14,7 @@ Step 7 of Phase 2. Decided by the owner on 2026-12-24.
 | Bad values | Warning, the default value is used, the app still starts. Sizes are kept within limits | A broken or downloaded theme cannot make the app unusable. Values-only themes cannot run code. |
 | Applying changes | Restart for now; live reload later | Live reload is cheap in Slint but is extra work now. |
 | Playlists | Stored in the database; `.m3u` import and export on request | `.m3u` holds only file paths: it breaks when files move and cannot hold the folder tree or playlist order. The database can follow a renamed track. |
+| App state | Volume, window size, last tab and scroll position are kept in the database with the queue, not in `config.toml` | They change all the time; writing them to `config.toml` would rewrite the hand-edited file constantly and could clash with edits made in a text editor. `config.toml` changes only when the user changes a setting. Decided 2026-12-24 (design pass 2). |
 
 Libraries to add when building: `toml`, `toml_edit`, `serde`.
 
