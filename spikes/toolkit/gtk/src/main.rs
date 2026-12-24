@@ -145,7 +145,7 @@ button:checked {{ background-color: {selected}; }}
 button.accent {{ background-color: {accent}; color: {on_accent}; font-weight: bold; padding: {s2}px {s5}px; }}
 button.nav {{ padding: {s2}px {s3}px; }}
 button.nav.current {{ background-color: {selected}; font-weight: bold; }}
-*:focus-visible {{ outline: {fw}px solid {accent}; outline-offset: {fo}px; }}
+*:focus:focus-visible {{ outline: {fw}px solid {accent}; outline-offset: {fo}px; }}
 entry {{ background-color: {hover}; color: {text}; border: none; box-shadow: none;
   border-radius: {rs}px; min-height: 32px; outline: none; }}
 entry:focus-within {{ outline: {fw}px solid {accent}; outline-offset: {fo}px; }}
@@ -153,6 +153,7 @@ entry placeholder {{ color: {muted}; }}
 scrolledwindow, viewport, gridview, list {{ background-color: transparent; color: {text}; }}
 gridview > child {{ border-radius: {rc}px; padding: {s2}px; background: none; }}
 gridview > child:hover {{ background-color: {hover}; }}
+gridview > child > box {{ margin: 0; border-spacing: 0; }}
 row {{ border-radius: {rs}px; padding: {s1}px {s2}px; outline-offset: -{fw}px; }}
 row:hover {{ background-color: {hover}; }}
 row:selected {{ background-color: {selected}; color: {text}; }}
@@ -161,7 +162,7 @@ row.disc {{ padding-top: {s4}px; }}
 .art.small-art {{ border-radius: {rs}px; }}
 .no-art {{ background-color: {selected}; color: {muted}; border-radius: {rc}px; font-size: {page}px; }}
 scale trough {{ background-color: {selected}; min-height: 4px; border-radius: 2px; border: none; }}
-scale highlight {{ background-color: {text}; border-radius: 2px; border: none; }}
+scale highlight {{ background-color: {text}; border-radius: 2px; border: none; margin: 0; min-height: 4px; }}
 scale:hover highlight {{ background-color: {accent}; }}
 scale slider {{ background-color: {text}; min-width: 12px; min-height: 12px; border-radius: 6px;
   margin: -4px; box-shadow: none; border: none; }}
@@ -423,6 +424,7 @@ fn sidebar(t: &Theme) -> gtk::Box {
     let side = gtk::Box::new(gtk::Orientation::Vertical, t.space(0));
     side.add_css_class("raised");
     side.set_size_request(t.num("sidebar_width"), -1);
+    side.set_hexpand(false);
     side.set_margin_top(0);
     let inner = gtk::Box::new(gtk::Orientation::Vertical, t.space(0));
     inner.set_margin_top(t.space(2));
@@ -575,20 +577,24 @@ fn album_grid(app: &Rc<App>) -> gtk::Box {
     model.extend_from_slice(&items);
 
     let card = t.num("art_card");
-    let space = t.space(1);
+    let space = t.space(0);
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let root = gtk::Box::new(gtk::Orientation::Vertical, space);
         root.set_size_request(card, -1);
+        root.set_halign(gtk::Align::Center);
+        root.set_valign(gtk::Align::Start);
         let (art, _, _) = art_box(card);
+        art.set_margin_bottom(space);
         root.append(&art);
         let title = label("", &[]);
         cut(&title, 2);
-        title.set_valign(gtk::Align::Start);
+        title.set_yalign(0.0);
         root.append(&title);
         let artist = label("", &["muted"]);
         cut(&artist, 2);
+        artist.set_yalign(0.0);
         root.append(&artist);
         root.append(&label("", &["muted", "small"]));
         item.set_child(Some(&root));
@@ -734,6 +740,9 @@ fn build(gtk_app: &gtk::Application, theme: Theme, extra_css: Option<PathBuf>) {
 }
 
 fn main() -> glib::ExitCode {
+    // The system theme must not leak into the app's own look. Safe here: no
+    // other threads exist yet.
+    unsafe { std::env::set_var("GTK_THEME", "Adwaita") };
     let (theme, path) = match Theme::from_env() {
         Ok(v) => v,
         Err(e) => {
