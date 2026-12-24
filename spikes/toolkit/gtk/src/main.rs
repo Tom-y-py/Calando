@@ -164,7 +164,7 @@ row.disc {{ padding-top: {s4}px; }}
 scale trough {{ background-color: {selected}; min-height: 4px; border-radius: 2px; border: none; }}
 scale highlight {{ background-color: {text}; border-radius: 2px; border: none; margin: 0; min-height: 4px; }}
 scale:hover highlight {{ background-color: {accent}; }}
-scale slider {{ background-color: {text}; min-width: 12px; min-height: 12px; border-radius: 6px;
+scale slider {{ background: {text}; min-width: 12px; min-height: 12px; border-radius: 6px;
   margin: -4px; box-shadow: none; border: none; }}
 popover > contents {{ background-color: {raised}; color: {text}; border-radius: {rc}px; }}
 popover modelbutton:hover, popover row:hover {{ background-color: {hover}; }}
@@ -529,7 +529,7 @@ fn bottom_bar(t: &Theme) -> (gtk::Box, Bar, gtk::Button, gtk::Button) {
     right.set_valign(gtk::Align::Center);
     right.append(&icon_button("audio-x-generic-symbolic", "Now playing"));
     right.append(&icon_button("view-list-symbolic", "Queue"));
-    right.append(&icon_button("multimedia-equalizer-symbolic", "Equalizer"));
+    right.append(&icon_button("preferences-other-symbolic", "Equalizer"));
     right.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));
     let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
     volume.set_value(80.0);
@@ -669,6 +669,7 @@ fn build(gtk_app: &gtk::Application, theme: Theme, extra_css: Option<PathBuf>) {
     let (r, g, b) = t.rgb("base_bg");
     let dark = (r as u32 + g as u32 + b as u32) < 384;
     if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_icon_theme_name(Some("Adwaita"));
         settings.set_gtk_application_prefer_dark_theme(dark);
     }
 
