@@ -1022,3 +1022,33 @@ Pass 2, item 6, decided 2026-12-24. Step 7 decided what happens with bad values 
 3. **Error output:** the same lines as `file:line:column: message`, seen when Calando is started from a terminal and kept in the system log.
 
 **Nothing pops up at startup**, as with playback errors.
+
+## 16. Album art memory and thumbnail cache
+
+Pass 2, item 8, decided 2026-12-24. In the Slint spike art cost about 55 MB (75 MB with art, 19 MB without), and every card decoded its 600 px original again when it came on screen. The ideal for the whole app is about 50 MB; the UI takes 19 MB and the engine 6 MB, so art gets about 15-20 MB.
+
+**In memory: a fixed budget**
+
+- Only thumbnails stay in memory: the cards and rows on screen and those near them.
+- Budget: 16 MB of thumbnails, about 160 at 160 px. A full-screen grid at 1920 x 1080 shows about 50, so scrolling back a little stays instant. When the budget is full, the thumbnail shown longest ago is dropped first. Why: memory stays flat on a 20,000-track library however far you scroll.
+- Big art (album header 220 px, Now playing 280 px) is decoded from the original when needed; at most two are kept, about 0.5 MB.
+- Lists (40 px) and the bottom bar (56 px) scale down the 160 px thumbnail: one thumbnail per album, not three.
+
+**On disk: thumbnail cache**
+
+- 160 px thumbnails are saved as small JPEGs (about 10 KB) in `~/.cache/calando/art/`; about 17 MB for 1,700 albums. Why: decoding a small thumbnail is far faster than the original, so scrolling stays smooth and cheap on CPU.
+- **Never stale:** each file is named after a hash of the art itself (a short code computed from the image bytes). The library database records which hash each album uses, and the scanner updates it when a file changes. New art gives a new hash, so an old thumbnail can never show. Albums with identical art share one file.
+- With HiDPI scaling, thumbnails are made at 160 px times the scale factor. The size is part of the file name, so changing the scale builds a new set.
+- Cleanup: after each scan, thumbnails no album uses are deleted. No size setting and no "clear cache" button; deleting the folder by hand is always safe.
+- Not the shared freedesktop folder (`~/.cache/thumbnails`): it identifies thumbnails by file path, and embedded art is not a file of its own.
+
+**While art loads**
+
+- Thumbnails load in the background, never on the UI thread, so scrolling never waits for them.
+- Until one arrives, the tile is a plain muted square with no icon, so "still loading" looks different from "no art" (the note-icon tile). Cards that scroll off screen before loading are skipped.
+
+**Checked in the build phase (not verified yet)**
+
+- 288 cards at 160 px should take about 30 MB, but the spike measured about 55 MB; cause not known (possibly leftovers from decoding 600 px originals each time).
+- Whether Slint frees an image's memory when it is dropped.
+- Both go into a memory test on the 20,000-track library: art stays within its 16 MB budget after scrolling the whole grid.
