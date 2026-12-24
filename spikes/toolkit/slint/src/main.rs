@@ -21,7 +21,7 @@ use spike_data::{Album, Theme as ThemeFile, time};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Theme, CardData, GridRow, TrackData } from "src/ui.slint";
+    export { AppWindow, Theme, Input, CardData, GridRow, TrackData } from "src/ui.slint";
 }
 
 // About as many thumbnails as the GTK grid keeps alive, so the two compare fairly.
@@ -292,6 +292,7 @@ fn apply_theme(app: &AppWindow, t: &ThemeFile) {
     g.set_accent(c("accent"));
     g.set_on_accent(c("on_accent"));
     g.set_warning(c("warning"));
+    g.set_font_family(t.str("font_family").into());
     let (r, gr, b) = t.rgb("base_bg");
     g.set_dark((r as u32 + gr as u32 + b as u32) < 384);
     g.set_font_small(n("font_small"));
@@ -386,6 +387,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             w.unwrap().set_show_detail(true);
         }
     });
+    let w = app.as_weak();
+    app.global::<Input>().on_back(move || w.unwrap().set_show_detail(false));
+    let w = app.as_weak();
+    app.global::<Input>().on_forward(move || w.unwrap().invoke_forward());
     let (p, w) = (player.clone(), app.as_weak());
     app.on_play_track(move |i| {
         if let Some(a) = p.detail_album.get() {
@@ -426,7 +431,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (p, w) = (player.clone(), app.as_weak());
     app.on_previous(move || p.step(&w.unwrap(), -1));
     let (p, w) = (player.clone(), app.as_weak());
-    app.on_next(move || p.step(&w.unwrap(), 1));
+    let skipped = Cell::new(0);
+    app.on_next(move || {
+        let app = w.unwrap();
+        p.step(&app, 1);
+        skipped.set(skipped.get() + 1);
+        app.set_status_text(format!("Skipped broken.mp3 ({})", skipped.get()).into());
+    });
     let (p, w) = (player.clone(), app.as_weak());
     app.on_seek(move |v| {
         p.position.set(v as u32);

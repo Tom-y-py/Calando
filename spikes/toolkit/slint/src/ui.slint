@@ -56,6 +56,45 @@ export global Theme {
     in-out property <length> topbar-height;
     in-out property <length> bottombar-height;
     in-out property <length> sidebar-width;
+    in-out property <string> font-family;
+    in-out property <color> popup-bg: #232328;
+    in-out property <color> line: #34343B;
+}
+
+export global Input {
+    in-out property <bool> keyboard;
+    callback back();
+    callback forward();
+    public function pointer(e: PointerEvent) {
+        if e.kind == PointerEventKind.down {
+            if e.button == PointerEventButton.back {
+                self.back();
+            } else if e.button == PointerEventButton.forward {
+                self.forward();
+            } else {
+                self.keyboard = false;
+            }
+        }
+    }
+}
+
+component Tip inherits Rectangle {
+    in property <string> text;
+    background: Theme.popup-bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius-small;
+    HorizontalLayout {
+        padding-left: Theme.s1;
+        padding-right: Theme.s1;
+        padding-top: Theme.s0;
+        padding-bottom: Theme.s0;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-small;
+        }
+    }
 }
 
 component Label inherits Text {
@@ -81,6 +120,7 @@ component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> name;
     in property <length> icon-size: 16px;
+    in property <string> tip: self.name;
     callback clicked;
     width: 32px;
     height: 32px;
@@ -97,6 +137,7 @@ component IconButton inherits Rectangle {
     }
     ta := TouchArea {
         clicked => { root.clicked(); }
+        pointer-event(e) => { Input.pointer(e); }
     }
     fs := FocusScope {
         focus-on-click: false;
@@ -108,7 +149,10 @@ component IconButton inherits Rectangle {
             reject
         }
     }
-    if fs.has-focus: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
+    if fs.has-focus && Input.keyboard: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
+    Tooltip {
+        Tip { text: root.tip; }
+    }
 }
 
 component TextButton inherits Rectangle {
@@ -146,6 +190,7 @@ component TextButton inherits Rectangle {
     }
     ta := TouchArea {
         clicked => { root.clicked(); }
+        pointer-event(e) => { Input.pointer(e); }
     }
     fs := FocusScope {
         focus-on-click: false;
@@ -157,7 +202,7 @@ component TextButton inherits Rectangle {
             reject
         }
     }
-    if fs.has-focus: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
+    if fs.has-focus && Input.keyboard: FocusRing { radius: Theme.radius-small; target-width: root.width; target-height: root.height; }
 }
 
 component Bar inherits Rectangle {
@@ -193,6 +238,7 @@ component Bar inherits Rectangle {
     }
     ta := TouchArea {
         pointer-event(e) => {
+            Input.pointer(e);
             if e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed) {
                 root.value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
                 root.moved(root.value);
@@ -210,7 +256,7 @@ component Bar inherits Rectangle {
             reject
         }
     }
-    if fs.has-focus: FocusRing { radius: 8px; target-width: root.width; target-height: root.height; }
+    if fs.has-focus && Input.keyboard: FocusRing { radius: 8px; target-width: root.width; target-height: root.height; }
 }
 
 component Art inherits Rectangle {
@@ -285,6 +331,7 @@ component Card inherits Rectangle {
     }
     ta := TouchArea {
         clicked => { root.open(); }
+        pointer-event(e) => { Input.pointer(e); }
     }
     fs := FocusScope {
         focus-on-click: false;
@@ -301,7 +348,7 @@ component Card inherits Rectangle {
     }
     changed want-focus => { if self.want-focus { fs.focus(); } }
     init => { if self.want-focus { fs.focus(); } }
-    if fs.has-focus: FocusRing { radius: Theme.radius-card; target-width: root.width; target-height: root.height; }
+    if fs.has-focus && Input.keyboard: FocusRing { radius: Theme.radius-card; target-width: root.width; target-height: root.height; }
 }
 
 component TrackRow inherits Rectangle {
@@ -352,6 +399,7 @@ component TrackRow inherits Rectangle {
     }
     ta := TouchArea {
         clicked => { root.play(); }
+        pointer-event(e) => { Input.pointer(e); }
     }
     fs := FocusScope {
         focus-on-click: false;
@@ -366,7 +414,7 @@ component TrackRow inherits Rectangle {
     }
     changed want-focus => { if self.want-focus { fs.focus(); } }
     init => { if self.want-focus { fs.focus(); } }
-    if fs.has-focus: FocusRing {
+    if fs.has-focus && Input.keyboard: FocusRing {
         x: 0;
         y: 0;
         width: parent.width;
@@ -383,6 +431,7 @@ export component AppWindow inherits Window {
     min-height: 560px;
     background: Theme.base-bg;
     default-font-size: Theme.font-body;
+    default-font-family: Theme.font-family;
 
     in property <[GridRow]> grid-rows;
     in property <int> album-count;
@@ -404,6 +453,7 @@ export component AppWindow inherits Window {
     in property <string> position-text: "0:00";
     in property <string> length-text: "0:00";
     in-out property <float> volume: 80;
+    in property <string> status-text;
 
     callback columns-changed(int);
     callback open-album(int);
@@ -435,9 +485,17 @@ export component AppWindow inherits Window {
     property <int> focus-track: 0;
     property <bool> track-focus;
 
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
     FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: false;
+    capture-key-pressed(e) => {
+        Input.keyboard = true;
+        reject
+    }
     key-pressed(e) => {
         if e.text == " " { root.toggle-play(); return accept; }
         reject
@@ -446,6 +504,8 @@ export component AppWindow inherits Window {
         Rectangle {
             height: Theme.topbar-height;
             background: Theme.raised-bg;
+            accessible-role: banner;
+            accessible-label: "Top bar";
             HorizontalLayout {
                 padding-left: Theme.s1;
                 padding-right: Theme.s1;
@@ -454,12 +514,14 @@ export component AppWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-previous-symbolic.svg");
                     name: "Back";
+                    tip: "Back (Alt+Left)";
                     clicked => { root.show-detail = false; }
                 }
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-next-symbolic.svg");
                     name: "Forward";
+                    tip: "Forward (Alt+Right)";
                     clicked => { root.forward(); }
                 }
                 Rectangle { width: Theme.s3; }
@@ -513,6 +575,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 width: Theme.sidebar-width;
                 background: Theme.raised-bg;
+                accessible-role: navigation;
+                accessible-label: "Sidebar";
                 VerticalLayout {
                     padding: Theme.s1;
                     alignment: start;
@@ -545,6 +609,8 @@ export component AppWindow inherits Window {
             main := Rectangle {
                 horizontal-stretch: 1;
                 background: Theme.base-bg;
+                accessible-role: AccessibleRole.main;
+                accessible-label: "Main area";
 
                 Rectangle {
                   visible: !root.show-detail;
@@ -701,9 +767,25 @@ export component AppWindow inherits Window {
             }
         }
 
+        if root.status-text != "": Rectangle {
+            height: 28px;
+            background: Theme.raised-bg;
+            accessible-role: region;
+            accessible-label: "Status";
+            Label {
+                x: Theme.s2;
+                text: root.status-text;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                accessible-live-region: polite;
+            }
+        }
+
         Rectangle {
             height: Theme.bottombar-height;
             background: Theme.raised-bg;
+            accessible-role: region;
+            accessible-label: "Player";
             HorizontalLayout {
                 padding-left: Theme.s2;
                 padding-right: Theme.s2;
@@ -722,10 +804,17 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 1;
-                        Label {
-                            text: root.now-title;
-                            overflow: elide;
-                            accessible-description: "Now playing title";
+                        Rectangle {
+                            height: title.preferred-height;
+                            title := Label {
+                                width: parent.width;
+                                text: root.now-title;
+                                overflow: elide;
+                                accessible-description: "Now playing title";
+                            }
+                            Tooltip {
+                                Tip { text: root.now-title; }
+                            }
                         }
                         Label {
                             text: root.now-subtitle;
@@ -754,6 +843,7 @@ export component AppWindow inherits Window {
                         IconButton {
                             icon: root.playing ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg") : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
                             name: root.playing ? "Pause" : "Play";
+                            tip: self.name + " (Space)";
                             clicked => { root.toggle-play(); }
                         }
                         IconButton {
