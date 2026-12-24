@@ -370,14 +370,14 @@ The other tab in the right side panel.
 |  #  Title             Artist      Album       Time  |
 |  1  [art] Take On Me  a-ha        Best of ..  3:48  |
 |  2  [art] So What     Miles D..   Kind of ..  9:22  |
-|  3  [art] Old song    (file missing)          --:-- |  <- greyed out
+|  3  [art] Old song    (file missing)          --:-- |  <- muted text
 |  ...                                                |
 +-----------------------------------------------------+
 ```
 
 - **Cover:** a 2x2 grid of the first four album covers in the playlist, as in Spotify. With fewer than four albums, the first cover fills the tile.
 - **Columns:** title, artist, album, time. "Date added" is in the column menu, hidden by default.
-- **Missing files:** a moved or deleted file keeps its row, greyed out and marked "file missing", and is skipped when playing. It also shows in the Problems view. If the file comes back, the row works again. Why: deleting rows silently would empty playlists whenever a disk is not mounted.
+- **Missing files:** a moved or deleted file keeps its row, in muted text and marked "file missing", and is skipped when playing. It also shows in the Problems view. If the file comes back, the row works again. Why: deleting rows silently would empty playlists whenever a disk is not mounted.
 - **Editing:** drag or Alt+Up/Down to reorder, Delete removes, F2 renames the playlist. Tracks are added from any track menu ("Add to playlist") or by dragging onto a playlist in the sidebar.
 - **Duplicates:** adding a track that is already in the playlist asks "Already in Road trip. Add anyway?"
 - **Deleting a playlist** asks first, because there is no undo for a whole playlist.
@@ -508,14 +508,21 @@ Starting values for the theme file. Easy to change later: the theme format (step
 | Selected | `#313138` | `#DADAE1` | selected row |
 | Text | `#ECECEF` (15.9) | `#18181B` (17.0) | main text |
 | Muted text | `#A6A6B0` (7.8) | `#55555F` (7.1) | artist under title, times, hints, placeholders |
-| Faint text | `#74747E` (4.0) | `#85858F` (3.5) | disabled items and "file missing" rows only |
-| Accent | `#A98BFA` (6.9) | `#6A45D6` (5.9) | playing track, Play button, focus outline, links |
+| Faint text | `#74747E` (4.0) | `#85858F` (3.5) | disabled items only (exempt from the contrast rule) |
+| Accent | `#A98BFA` (6.9) | `#6340CC` (6.4) | playing track, Play button, focus outline, links |
 | Text on accent | `#121214` | `#FFFFFF` | label on the Play button |
-| Error | `#FF7A7A` (7.4) | `#C62828` (5.4) | failed files |
-| Warning | `#E8B44A` (9.9) | `#8F5F00` (5.3) | problems count |
+| Error | `#FF7A7A` (7.4) | `#B71C1C` (6.3) | failed files |
+| Warning | `#E8B44A` (9.9) | `#805500` (6.3) | problems count |
+| Popup background | `#232328` | `#FFFFFF` | popups, dialogs, menus, tooltips |
+| Line | `#34343B` | `#D4D4DB` | edges of popups and dialogs, dividers (decorative) |
+| Control edge | `#70707A` (3.8) | `#80808A` (3.8) | search field outline, empty part of sliders (seek bar, volume, EQ) |
+| Dim | `#00000080` | `#00000040` | darkens the window behind a dialog that blocks it |
 
 - **Accent: violet.** Not Spotify's green, so Calando does not look like their brand, and distinct from the error red and the warning amber. Teal (`#3CC8B6`) and blue (`#6AA8FF`) also passed; amber was ruled out because it reads as a warning.
-- The playing track is shown in bold accent: light accent on the selected row is 4.4, and bold text only needs 3.
+- The playing track is shown in bold accent.
+- **Checked on every background** (pass 2, item 9, 2026-12-24), not only the base one: text, muted text, accent, error and warning are at least 4.5 on base, raised, hover, selected and popup backgrounds in both themes; control edges are at least 3 against the backgrounds they sit on. For that, the light accent, error and warning were darkened (were `#6A45D6`, `#C62828`, `#8F5F00`; the light accent on the selected row was 4.4).
+- "File missing" rows use muted text plus the "(file missing)" label and `--:--`, not faint text: they take focus, so they are not disabled, and faint text fails the contrast rule.
+- Art tiles (loading and no art) use the hover colour; the note icon uses muted text.
 
 **Fonts**
 
@@ -533,11 +540,16 @@ Starting values for the theme file. Easy to change later: the theme format (step
 **Sizes**
 
 - Art: 40 in lists, 56 in the bottom bar, 160 in grid cards, 220 in album headers, 280 in Now playing.
+- Rows: 56 with art (40 px art, 8 above and below), 36 without (playlist tree, problems, settings, shortcut list).
+- Icons: 20 in buttons, 16 inline (`!` mark, speaker mark, sort triangle).
+- Buttons: Play 40 round, other bottom bar buttons 32.
 - Top bar 48 high, status strip 28, bottom bar 80.
 - Sidebar 240 wide (64 when shrunk to icons), side panel 320.
 - Window: opens at 1280 x 800 the first time, then remembers its size. Minimum 800 x 560; below 1000 wide the sidebar shrinks to icons. The owner's screen is 1920 x 1080.
 
 No SVG preview was made: the owner chose to tweak colours later in the theme file instead.
+
+The theme file keys for all of these values are listed in `docs/config-format.md`, "Theme file keys". Window size, minimum size and the 1000 px sidebar point are not theme values: they are layout, and layout theming is later.
 
 ## 12. Keyboard shortcuts
 
@@ -734,7 +746,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **EQ** and **sleep countdown:** section 13.
 - **Volume:** the speaker icon mutes and is then named "Unmute". The slider moves 5 % per arrow key, and the mouse wheel over it changes the volume. "Volume 60 percent".
 
-**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way). On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
+**To check in Slint (look checks):** a ready-made tooltip (else a small one of our own); screen-reader announcements without a focus change (else "Skipped broken.mp3" is read only when focus reaches the strip); the five regions as named landmarks (screen-reader jump points; F6 works either way). The font family set from a theme value at runtime (`family` in `[fonts]`). On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
 
 ### Library (section 2)
 
@@ -757,7 +769,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **Shuffle** turns shuffle on and starts playing. Spotify's model, known to people switching.
 - **Add to queue** adds the whole album to "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
 - **Track rows:** on hover the number turns into a play icon. One click selects, double-click or Enter plays. Artist names in rows link to the artist page; "Various artists" is plain text.
-- **Missing file:** the row is greyed out, marked "file missing" and cannot be played, as in playlists.
+- **Missing file:** the row is in muted text, marked "file missing" and cannot be played, as in playlists.
 - **Screen reader, track row:** "2, Don't You (Forget About Me), Simple Minds, 4 minutes 23, playing".
 - **Disc headers** cannot take focus; screen readers read them as text.
 - **Tab order:** Play, Shuffle, Add to queue, `[...]`, then the track list as one stop.

@@ -41,3 +41,67 @@ TOML is plain text and the libraries run on Windows. Points to handle when the W
 - Backslashes in paths: `"C:\Music"` is an error in TOML (the backslash starts an escape). Users must write `'C:\Music'` (single quotes, taken as is) or `"C:/Music"`. The error message should say so.
 - Windows line endings (CRLF) are allowed by TOML.
 - Files saved by Notepad may start with a byte order mark. Not checked whether `toml` accepts it; Calando can strip it before parsing.
+
+## Theme file keys
+
+Decided 2026-12-24 (design pass 2, item 9). Values and their uses: `docs/design.md` section 11. A theme file in `~/.config/calando/themes/` needs only `base`; every other key is optional and comes from the base theme when left out. The example shows the dark values.
+
+```toml
+base = "dark"            # "dark" or "light"
+
+[colors]                 # "#RRGGBB", or "#RRGGBBAA" with transparency
+background          = "#121214"
+background_raised   = "#1B1B1F"
+background_hover    = "#26262B"
+background_selected = "#313138"
+background_popup    = "#232328"
+text                = "#ECECEF"
+text_muted          = "#A6A6B0"
+text_faint          = "#74747E"
+text_on_accent      = "#121214"
+accent              = "#A98BFA"
+error               = "#FF7A7A"
+warning             = "#E8B44A"
+line                = "#34343B"
+control_edge        = "#70707A"
+dim                 = "#00000080"
+
+[fonts]                  # sizes in px at 100% scaling
+family   = ""            # empty = system font
+small    = 12
+body     = 14
+subtitle = 16
+section  = 20
+page     = 28
+header   = 36
+
+[spacing]
+steps        = [4, 8, 12, 16, 24, 32, 48]   # 7 numbers, each bigger than the last
+radius_small = 4         # buttons, fields
+radius_large = 8         # cards, art
+focus_width  = 2
+focus_gap    = 2
+
+[sizes]
+art_list        = 40
+art_bar         = 56
+art_card        = 160    # also the disk thumbnail size (design.md section 16)
+art_header      = 220
+art_now_playing = 280
+row             = 56
+row_compact     = 36
+icon            = 20
+icon_small      = 16
+button          = 32
+button_play     = 40
+top_bar         = 48
+status_strip    = 28
+bottom_bar      = 80
+sidebar         = 240
+sidebar_icons   = 64
+side_panel      = 320
+```
+
+- **Limits:** every size, font size and spacing value must lie between half and double its default. A value outside that, or a malformed colour, gives a warning (design.md section 15) and the default is used. Why: one simple rule, and no theme can make the app unusable.
+- **Not theme values:** window size, minimum window size and the 1000 px point where the sidebar shrinks. They are layout; layout theming is later.
+- **Not verified:** that Slint can change the font family at runtime from a theme value (its window has a `default-font-family` property, not yet tried). On the look-check list.
