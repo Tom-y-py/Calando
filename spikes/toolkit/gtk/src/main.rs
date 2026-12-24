@@ -640,7 +640,9 @@ fn album_grid(app: &Rc<App>) -> gtk::Box {
     });
 
     let grid = gtk::GridView::new(Some(gtk::NoSelection::new(Some(model))), Some(factory));
-    grid.set_max_columns(32);
+    // GTK keeps about 32 rows of cards alive, sized for the maximum column count,
+    // so this stays at what a 1920 px wide window needs.
+    grid.set_max_columns(9);
     grid.update_property(&[gtk::accessible::Property::Label("Albums")]);
     app.grid_scroll.set_child(Some(&grid));
     app.grid_scroll.set_vexpand(true);
