@@ -20,7 +20,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 3. [x] Audio engine on paper: Opus in Symphonia, bit-perfect or not, pass/fail criteria, test sounds
 4. [x] Audio engine spike and choice: Symphonia (`docs/engine-spike.md`)
 5. [x] Design pass 1, done in the CLI: rough layout of the main screens, colour/font/spacing list (`docs/design.md`)
-6. [ ] Toolkit spike: one screen from the design in 2–3 toolkits, judged on theming, memory, testability and Windows support later
+6. [x] Toolkit spike and choice: Slint (`docs/toolkit-spike.md`)
 7. [ ] Choose the config and theme file format
 8. [ ] Decide how people will install it (for example Flatpak or a .deb package)
 9. [ ] Design pass 2: detailed design within the chosen toolkit and theme format
