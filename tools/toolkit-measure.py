@@ -6,7 +6,7 @@ Starts the spike with SPIKE_AUTOSCROLL=1, presses Play over AT-SPI so the seek
 bar ticks, samples PSS and CPU once a second while the whole grid scrolls, then
 for 60 s idle. Run outside the sandbox (needs the X display and session D-Bus).
 
-    python3 tools/toolkit-measure.py [--spike gtk] [--renderer default,cairo] [--idle 60]
+    python3 tools/toolkit-measure.py [--spike gtk|slint] [--renderer default,cairo|winit-software] [--idle 60]
 """
 
 import argparse
@@ -28,6 +28,10 @@ SPIKES = {
     "gtk": {
         "binary": ROOT / "spikes/toolkit/target/release/spike-gtk",
         "renderer_env": "GSK_RENDERER",
+    },
+    "slint": {
+        "binary": ROOT / "spikes/toolkit/target/release/spike-slint",
+        "renderer_env": "SLINT_BACKEND",
     },
 }
 TICK = os.sysconf("SC_CLK_TCK")
