@@ -829,3 +829,36 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 **Recent searches**
 
 - A list under the empty field when it gets focus ("Recent searches, list"). Down moves into it, Enter runs a search, Delete removes one, "Clear" removes all, Escape closes the list.
+
+### Queue panel (section 6)
+
+**Structure and keys**
+
+- **Tab order:** History button, Now playing row, "Next in queue" list, Clear, "Next from" list. Down from the last hand-added track goes on into "Next from" (the edge rule of Home).
+- **Screen reader:** "Next in queue, list"; "Next from: Best of the 80s, 148 tracks, list" (the count also shows in the heading, since an artist shuffle can hold thousands); rows "So What, Miles Davis, 1 of 2".
+- **Now playing row:** Enter or a click opens the album, as in the bottom bar.
+
+**Jumping to a track** (Enter or double-click)
+
+- **In "Next in queue"** only the chosen track is taken out and played; the other hand-added tracks stay. Why: they were added on purpose.
+- **In "Next from"** the tracks above it are skipped; hand-added tracks still play next.
+
+**Editing**
+
+- **Hover** shows a remove `[x]` ("Remove So What from queue"); Delete does the same. Focus then moves to the next row, or the previous one at the end.
+- **Dragging** shows a 2 px accent line where the track will land.
+- **Alt+Up and Alt+Down:** focus stays on the moved track and its new position is read ("3 of 5"). Alt+Up on the first "Next from" track moves it to the end of "Next in queue", making it hand-added: the keyboard version of dragging it across.
+- **Removing from "Next from"** drops it from this play-through only; the album or playlist is unchanged.
+- **Clear** has no confirmation and no undo. Why: it removes only hand-added tracks, which are easy to add again.
+
+**History**
+
+- The History button is a toggle: "Show history, off".
+- History rows are muted. Enter plays that track now; the queue then carries on where it was.
+
+**Live updates**
+
+- The queue updates live, unlike Home. Focus stays on the same track as the list changes; if that track starts playing and leaves the list, focus moves to the Now playing row.
+- The panel does not scroll by itself while focus or the mouse is in it; otherwise Now playing stays at the top.
+
+**Empty queue:** "Nothing in the queue. Play an album, or press q on any track."
