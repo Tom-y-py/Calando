@@ -44,13 +44,13 @@ Setup: Debian 13, Xfce on X11, 1280 x 800 window at 100% scaling, gtk4-rs 0.11.5
 
 ## Not tested
 
-Wayland, HiDPI scaling, Windows, a real screen reader (Orca), user CSS in GTK, and the real engine together with the UI (planned once a toolkit is chosen).
+Wayland, HiDPI scaling, Windows, a real screen reader (Orca), user CSS in GTK.
 
 ## Decision
 
 Slint, chosen by the owner on 2026-12-24. Themes stay values-only for now (colours, fonts, sizes, spacing), decided by the owner on 2026-12-24; layout theming stays "later".
 
-Still to do from this step: plug the real Symphonia engine into the Slint spike and measure memory once with both together (the criteria ask for it; the two share libraries, so the total may differ from 75 + 6 MB). Planned as the first task of the next session.
+Engine and UI together, measured 2026-12-24 (`docs/measurements.md`, "UI and engine together"): 87 MB and 2.2-2.7% CPU idle while playing, so under the 100 MB limit but over the 2% CPU target.
 
 ## Recommendation (as given)
 

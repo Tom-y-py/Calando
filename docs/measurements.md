@@ -35,3 +35,19 @@ CPU is read from the kernel in 10 ms steps once a second, so single readings jum
 - The whole-grid scroll took about 22 s in Slint and 61-68 s in GTK with the same step per 16 ms timer tick: GTK's main thread was too busy to keep the timer on time.
 - Slint's GPU renderer costs about 36 MB more than its software renderer without art, and about 90 MB more with art (likely the thumbnails also kept as GPU textures; not verified).
 - Idle runs of 20 s (last two rows, and one repeat of the plain run that showed 5.2% idle CPU) are noisier than 60 s runs.
+
+## UI and engine together
+
+Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE_PLAY_FILE`), measured the same way with `tools/toolkit-measure.py`: Play starts the real engine, and the seek bar follows the engine's position. Sound went to a temporary silent PipeWire sink. The 90 s file played for the whole run (about 83 s).
+
+| Date | Commit | What | File | PSS peak / steady | CPU idle avg / max | CPU scrolling avg | Startup |
+|---|---|---|---|---|---|---|---|
+| 2026-12-24 | 568a66a | Slint, software, engine built in but not used | none | 81.8 / 81.8 MB | 0.58% / 2% | 154% | 0.1 s |
+| 2026-12-24 | 568a66a | Same, repeated | none | 81.7 / 81.7 MB | 0.55% / 2% | 155% | 0.1 s |
+| 2026-12-24 | 568a66a | Slint, software, engine playing | 44.1 kHz FLAC | 86.5 / 86.5 MB | 2.74% / 7% | 150% | 0.1 s |
+| 2026-12-24 | 568a66a | Slint, software, engine playing | 48 kHz FLAC | 87.7 / 87.7 MB | 2.23% / 3% | 157% | 0.1 s |
+
+- Memory: the engine adds about 5-6 MB, as it did alone. Together they are under the 100 MB limit for the whole app but over the 50 MB ideal. Most of it is album art (about 55 MB, see above).
+- The same spike without the engine code measured 75 MB at ca5b772 and 82 MB now, in two runs. Cause not found. Possibly the bigger program (35 MB, was 31 MB) or a change on the machine; not checked by measuring the old build again.
+- CPU: over the 2% target while playing with the window idle, on both files. The engine adds about 1.7% (48 kHz) to 2.2% (44.1 kHz) on top of the UI's 0.6%, close to what the engine used alone. The extra on 44.1 kHz is the conversion to 48 kHz inside Calando's process (see `docs/engine-spike.md`, finding 5).
+- Startup 0.1 s, where ca5b772 measured 1.8 s with the same renderer. Not explained; the window-shown check may fire earlier now.
