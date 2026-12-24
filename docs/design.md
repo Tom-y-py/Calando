@@ -734,3 +734,33 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **Tab order:** Play, Shuffle, Add to queue, `[...]`, then the track list as one stop.
 - **Album info and Track info:** a small dialog that blocks the page until closed; Close button and Escape, focus returns to what opened it. A "Copy path" button next to the file path, for pasting into Picard.
 - **Long album title:** wraps to two lines, then "...", full text on hover.
+
+### Home (section 3)
+
+- **Home does not change while it is on screen.** It refreshes when opened. Why: every play reorders Recently played and the quick tiles; live updates would move cards under the mouse or focus, and a click landing on the wrong album is worse than slightly old information.
+
+**Quick tiles**
+
+- **As cards:** list items; Enter opens, Shift+Enter plays without opening; the hover Play button sits at the right end of the tile.
+- **Keys:** arrows move through the 2 x 3 block; one Tab stop.
+- **Menu:** album tiles get the album card menu; playlist tiles the sidebar's playlist menu (Play, Rename, Export as .m3u, Delete).
+- **Playing tile:** the speaker mark; screen readers add "playing".
+- **Screen reader:** "Abbey Road, album, The Beatles" or "Road trip, playlist, 42 tracks". The type is read because albums and playlists sit side by side.
+
+**Card rows** (Recently played, Recently added, Most played albums)
+
+- **Keys:** Left and Right within a row; Up and Down to the nearest card in the row above or below; Tab to the next row.
+- **Row names:** each row is a list named after its heading ("Recently played, list"). Slint has no heading role, so the list name does that job.
+- **Show all** opens a page of its own: Recently played, Recently added, Most played albums (with the row's time span). Back returns to Home where you were. Why not the Library sorted by Recently added: it would change the sort chosen there, which is kept per tab.
+- **Time span dropdown:** "Most played albums, time span: This month". The choice is kept with the app state in the database.
+
+**Most played tracks**
+
+- **Rows** behave like album track rows; the number is the rank. Enter or double-click plays and goes on down the list; the queue shows "Next from: Most played tracks".
+- **Screen reader:** "1, So What, Miles Davis, 9 minutes 22".
+- **Show all** opens the top 50 for the chosen time span.
+
+**Empty states**
+
+- **Empty library:** "Add a music folder" opens the folder picker directly, as on first start; the choice is saved to the config.
+- **Music but no plays:** only Recently added shows, and its first card is the start item instead of a quick tile.
