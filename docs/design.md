@@ -903,3 +903,32 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - **Move to folder** in the playlist menu is the keyboard version of dragging into a folder.
 - **Deleting a folder never deletes playlists:** they move up one level, so there is no confirmation.
 - **Sidebar:** "Work, folder, expanded, 3 playlists". Dragging onto a folder highlights it; between items shows the drop line.
+
+### Library problems view (section 9)
+
+**Filter tabs**
+
+- Counts are read: "Failed, 3 problems". Tabs with no problems are disabled, as in search.
+- "show" in the status strip opens the view on the Failed tab.
+
+**Rows**
+
+- **Sorted by file path within each group**, so one album's problems sit together. Why: fixing in Picard goes album by album.
+- **Groups on All** are lists named after their heading ("Failed to read, 3, list"); arrows cross from group to group.
+- **Failed rows** keep the `!` icon as well as the red colour.
+- **Screen reader:** "broken.mp3, Not a valid audio file, in ~/Music/Misc".
+- **Enter or double-click opens the row menu.** Rows have no single obvious action, and Enter must not launch the file manager by accident.
+- **Duplicate rows** list every copy's path, one per line; Open containing folder and Copy path ask which copy.
+- **Missing rows** add "Go to playlist" and "Remove from playlist" to the menu.
+
+**Ignore**
+
+- The row goes away and focus moves to the next row. No Undo: "Show ignored" brings it back.
+- "Show ignored" is a switch at the top right. Ignored rows then show muted, marked "Ignored", with "Stop ignoring" in their menu.
+
+**Live updates**
+
+- The view updates live, unlike Home: a row disappearing once its file is fixed is the point.
+- Focus stays on the same row, or moves to the next if its row goes away.
+- Problems found during a scan are added at the end of their group, so visible rows do not shift.
+- The sidebar count updates with the list.
