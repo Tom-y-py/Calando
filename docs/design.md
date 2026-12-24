@@ -521,7 +521,8 @@ Starting values for the theme file. Easy to change later: the theme format (step
 
 - System font.
 - Sizes in px at 100% scaling: 12 small (times, hints), 14 body, 16 subtitles, 20 section titles, 28 page titles, 36 album and artist names in page headers.
-- Regular and bold only. Track times use tabular figures (all digits the same width) so columns line up.
+- Regular and bold only.
+- Track times: Slint 1.19 cannot turn on tabular figures (a font setting that gives all digits the same width). This is accepted: the system font, DejaVu Sans, already has equal-width digits in regular and bold. As a guard for any font, time labels in track rows and both seek bar times get a fixed width and are right-aligned, so times line up and never shift sideways as they change. No font is bundled. Revisit if Slint adds font-feature settings. A look check confirms that Slint really uses DejaVu Sans.
 
 **Spacing and shapes**
 
