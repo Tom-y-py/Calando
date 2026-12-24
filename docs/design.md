@@ -69,7 +69,7 @@ Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text f
 
 **Bottom bar.** Always visible. Art and track info on the left (click goes to the album), transport controls and seek bar in the middle, Now playing, Queue, EQ and volume on the right. Long titles end in "..." and the full text shows on hover and to screen readers.
 
-**Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?`.
+**Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?` (section 12).
 
 **Back and forward.** Alt+Left goes back, Alt+Right goes forward, as in browsers and Thunar. They work everywhere, the search field included: text editing uses Ctrl+Left, not Alt+Left. The back and forward side buttons of a mouse do the same (still to check that Slint reports them). Escape never moves through history: it only cancels the latest temporary thing (a menu, a dialog, the search). Why: one meaning everywhere is easier to learn than an Escape that goes back on some pages and not on others. History lasts only while Calando is open.
 
@@ -508,3 +508,62 @@ Starting values for the theme file. Easy to change later: the theme format (step
 - Window: opens at 1280 x 800 the first time, then remembers its size. Minimum 800 x 560; below 1000 wide the sidebar shrinks to icons. The owner's screen is 1920 x 1080.
 
 No SVG preview was made: the owner chose to tweak colours later in the theme file instead.
+
+## 12. Keyboard shortcuts
+
+Pass 2, decided 2026-12-24. This is the list `?` shows. Key bindings live in `[keys]` in `config.toml` (`docs/config-format.md`).
+
+**Rules**
+
+- **Text field first.** While the search field has focus, editing keys (Space, Ctrl+Left/Right, Home/End, Delete, Ctrl+A) edit text and the shortcuts on them pause. Alt+Left/Right still work there.
+- **Space** plays and pauses everywhere except on buttons, switches and the search field, where it keeps its normal job of pressing or typing. Why: keyboard and screen-reader users rely on Space to press buttons; most of the time focus is on a grid or list, where Space is free.
+- **Player toggles use Ctrl, not single letters.** Why: typing a search while focus is not in the search field would otherwise fire them ("miles" would mute, then toggle shuffle). `q`, `/` and `?` stay single keys: a stray press is harmless and visible.
+- **Fixed keys**, not in `[keys]`: Tab, Shift+Tab, arrows, Enter, Escape, F6, Home/End, Page Up/Down, the menu key and Shift+F10. Why: screen readers and keyboard users expect them, and the toolkit's own controls depend on them.
+- **Media keys** on the keyboard go through MPRIS (the desktop's standard player control), so they are not in `[keys]`.
+
+**Shortcuts that can be changed**
+
+| Action name | Default | What it does |
+|---|---|---|
+| `play_pause` | Space | Play or pause |
+| `next` | Ctrl+Right | Next track |
+| `previous` | Ctrl+Left | Previous track; past 3 s it restarts the current track |
+| `seek_forward` | Shift+Right | Forward 5 s |
+| `seek_back` | Shift+Left | Back 5 s |
+| `volume_up` | Ctrl+Up | Volume up |
+| `volume_down` | Ctrl+Down | Volume down |
+| `mute` | Ctrl+M | Mute on or off |
+| `shuffle` | Ctrl+S | Shuffle on or off |
+| `repeat` | Ctrl+R | Next repeat mode, as the button |
+| `back` | Alt+Left | Back in page history (section 1) |
+| `forward` | Alt+Right | Forward in page history (section 1) |
+| `go_home` | Alt+Home | Home page |
+| `focus_search` | `/`, Ctrl+L, Ctrl+F | Jump to the search field |
+| `toggle_side_panel` | F9 | Open or close the side panel; Ctrl+Page Up/Down switch its tabs |
+| `add_to_queue` | `q` | Add the focused track or album to the queue |
+| `info` | Ctrl+I | Album info or Track info for the focused item |
+| `remove` | Delete | Remove from the queue or a playlist |
+| `move_up` | Alt+Up | Move up in the queue or a playlist |
+| `move_down` | Alt+Down | Move down in the queue or a playlist |
+| `rename` | F2 | Rename a playlist or folder |
+| `new_playlist` | Ctrl+N | New playlist |
+| `new_folder` | Ctrl+Shift+N | New playlist folder |
+| `open_menu` | F10 | Open the top bar menu |
+| `open_settings` | Ctrl+Comma | Open settings |
+| `show_shortcuts` | `?` | Show this list |
+| `quit` | Ctrl+Q | Quit |
+
+The EQ and the sleep timer get their keys with their design (pass 2, item 3).
+
+**In the config file**
+
+```toml
+[keys]
+play_pause = ["Space"]
+focus_search = ["/", "Ctrl+L"]
+mute = []            # an empty list turns the shortcut off
+```
+
+- Only changed actions are listed; the rest keep their defaults.
+- An unknown key name, or one key given to two actions, gives a warning; the action that could not be set keeps its default and the app still starts (the same rule as bad theme values).
+- An empty list turns a shortcut off. With remapping this meets WCAG 2.1.4, which asks that single-letter shortcuts (`q`, `/`, `?`) can be remapped or turned off.
