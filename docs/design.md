@@ -862,3 +862,13 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - The panel does not scroll by itself while focus or the mouse is in it; otherwise Now playing stays at the top.
 
 **Empty queue:** "Nothing in the queue. Play an album, or press q on any track."
+
+### Now playing view (section 7)
+
+- **Big art:** a click opens the album, as the bottom bar art does. Skipped by Tab and screen readers, since the album link does the same job. It fills the panel width (288 px); how much art stays in memory is item 8 of pass 2.
+- **Title, artist, album:** artist and album are links, the title is plain text. Long titles wrap up to three lines, then "...". Screen reader: one group, "Now playing: Take On Me by a-ha, from Best of the 80s, 1998", holding "Go to artist a-ha" and "Go to album Best of the 80s".
+- **Next up:** the track is a list item; Enter jumps to it, as in the queue ("Next up: So What, Miles Davis"). "Show queue" switches to the Queue tab.
+- **Track change:** the view updates and focus stays on the same link, now for the new track.
+- **Nothing playing:** the note-icon tile and "Nothing playing" in muted text.
+- **Lyrics:** nothing in v1; the space is only kept free.
+- **Tab order:** artist, album, Next up, Show queue.
