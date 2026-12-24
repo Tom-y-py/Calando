@@ -796,3 +796,36 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 - An artist who only appears on others' albums shows only "Appears on"; Play plays their tracks from those albums.
 
 **Tab order:** Play, Shuffle, Albums in order, `[...]`, time span, top tracks, Show 10, album sort, then each album section. Start item: Play.
+
+### Search results (section 5)
+
+**Back and forward**
+
+- **One history entry per search**, updated while typing, not one per letter. Why: Back would otherwise step through "d", "da", "dav".
+- **Opening a result** adds a normal history entry; Back returns to the results with the same text, tab, scroll position and focus.
+- **Leaving the results page** (Back, or the sidebar) clears the search field, so the field always matches the page. Forward brings the search back with its text.
+- **Escape** clears the search and returns to the previous page wherever focus is on the results page; an open menu takes the Escape first.
+
+**Typing and keys**
+
+- **Focus stays in the field** while results update.
+- **Enter in the field moves into the results, like Down; it never plays.** Why: Enter to "finish" a search must not start music by accident.
+- **Down** goes to the first result (the top result on All); Up from there returns to the field.
+
+**Results**
+
+- **Top result:** a list item; Enter opens, Shift+Enter plays. Screen reader: "Top result: Miles Davis, artist".
+- **Track rows:** Enter plays the track and goes on through the other track results; the queue shows "Next from: Search results".
+- **Sections** (Artists, Albums, Playlists) are lists named after their heading, with the arrow rules of Home and the artist page.
+- **Why it matched:** the matching part is bold. An untagged file found by its file name shows the file name underneath in muted text.
+- **Heading:** "Results for "davis", 42 results", read when focus enters the results.
+
+**Tabs**
+
+- Each tab shows its count: "Tracks 23"; screen reader "Tracks, 23 results".
+- **Tabs with no results are disabled, not hidden**, so the tab bar does not jump while typing.
+- The chosen tab stays while the search text changes.
+
+**Recent searches**
+
+- A list under the empty field when it gets focus ("Recent searches, list"). Down moves into it, Enter runs a search, Delete removes one, "Clear" removes all, Escape closes the list.
