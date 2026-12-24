@@ -71,6 +71,28 @@ Settings, the EQ and the sleep timer wait for pass 2: settings are mostly text f
 
 **Keyboard.** F6 moves focus between regions: top bar, sidebar, main area, side panel, bottom bar. Tab moves within a region; arrow keys move through lists and grids. Focus is an accent-coloured outline, always visible, never only a colour change. Shortcut hints show inside fields where they fit (`/` in the search field), in tooltips, and in a full list on `?`.
 
+**Back and forward.** Alt+Left goes back, Alt+Right goes forward, as in browsers and Thunar. They work everywhere, the search field included: text editing uses Ctrl+Left, not Alt+Left. The back and forward side buttons of a mouse do the same (still to check that Slint reports them). Escape never moves through history: it only cancels the latest temporary thing (a menu, a dialog, the search). Why: one meaning everywhere is easier to learn than an Escape that goes back on some pages and not on others. History lasts only while Calando is open.
+
+**Starting focus.** Every page has a start item.
+
+- Opened from inside the main area (for example Enter on an album card): focus goes to the page's start item.
+- Opened from the sidebar, top bar or bottom bar: focus stays where it was, so you can arrow through the sidebar trying pages. F6 then enters the main area on the start item.
+- Back and forward put focus back on the item that had it when you left, at the same scroll position.
+- Opening the Queue or Now playing panel does not move focus into it; F6 reaches it. Why: the panel is for glancing at while browsing.
+
+| Page | Start item |
+|---|---|
+| Home | First quick tile |
+| Library, Albums and Artists tabs | First card |
+| Library, Tracks tab | First row |
+| Album, artist and playlist pages | Play button (one Enter plays it all; Down or Tab reaches the tracks) |
+| Playlist folder page | First playlist card |
+| Search results | Focus stays in the search field; Down moves into the results |
+| Problems view | First problem row |
+| Dialogs (Album info, Track info) | First control; Escape closes and focus returns to what opened the dialog |
+
+The focus outline should show only after a key press, not after a mouse click (still to check that Slint can do this; if not, the outline also shows after clicks).
+
 **Narrow window.** The sidebar shrinks to icons and the side panel slides over the main area instead of taking space. The minimum size comes with the look list.
 
 In the bottom bar, the art and the album name open the album page; the artist name opens the artist page (as in Spotify).
