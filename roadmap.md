@@ -22,7 +22,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 5. [x] Design pass 1, done in the CLI: rough layout of the main screens, colour/font/spacing list (`docs/design.md`)
 6. [x] Toolkit spike and choice: Slint (`docs/toolkit-spike.md`)
 7. [x] Config and theme format: TOML (`docs/config-format.md`)
-8. [ ] Decide how people will install it (for example Flatpak or a .deb package)
+8. [x] Install method: local install for Phase 3, Flatpak on Flathub for the public release (`docs/install.md`)
 9. [ ] Design pass 2: detailed design within the chosen toolkit and theme format
 10. [ ] Step-by-step build plan for the first version
 
