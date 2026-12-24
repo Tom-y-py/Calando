@@ -23,7 +23,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 6. [x] Toolkit spike and choice: Slint (`docs/toolkit-spike.md`)
 7. [x] Config and theme format: TOML (`docs/config-format.md`)
 8. [x] Install method: local install for Phase 3, Flatpak on Flathub for the public release (`docs/install.md`)
-9. [ ] Design pass 2: detailed design within the chosen toolkit and theme format
+9. [x] Design pass 2: detailed design within the chosen toolkit and theme format (`docs/design.md`, sections 1 and 11-16)
 10. [ ] Step-by-step build plan for the first version
 
 ## Phase 3: First version (desktop)

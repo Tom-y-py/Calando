@@ -749,10 +749,10 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 **Checked in Slint 1.19 (look checks, 2026-12-24)**, in the throwaway spike (e0e3b9f), software renderer, driven over AT-SPI:
 
 - **Tooltip:** Slint has a ready-made one (`Tooltip`, shown after 0.5 s); it takes our own content, so it uses the popup background, line and small font from the theme. Seen on Back ("Back (Alt+Left)") and on the cut-off bottom-bar title.
-- **Announcements without a focus change:** a status text marked as a live region sends an announcement event each time it changes ("Skipped broken.mp3"); focus stays where it was. Seen as AT-SPI events; not yet heard through Orca.
+- **Announcements without a focus change:** a status text marked as a live region sends an announcement event each time it changes ("Skipped broken.mp3"); focus stays where it was. Seen as AT-SPI events and heard through Orca (owner's check).
 - **Landmarks:** Top bar, Sidebar, Main area and Player show as named landmarks. The side panel and status strip use the same roles.
 - **Focus outline only after a key press:** one shared flag, set by any key press (caught before the focused item gets it) and cleared by any click.
-- **Mouse side buttons:** buttons 8 and 9 go back and forward over the sidebar, the top bar, the grid and an album's track list. Sent as simulated X11 button events (XTest); not yet tried with a real mouse.
+- **Mouse side buttons:** buttons 8 and 9 go back and forward over the sidebar, the top bar, the grid and an album's track list. Sent as simulated X11 button events (XTest) and confirmed with the owner's real mouse.
 - **System font:** Slint uses DejaVu Sans, the system default (`fc-match`), and loads its files.
 - **Font family from the theme:** `family` set to "DejaVu Serif" changes the whole window at startup. Changing it without a restart was not tried; themes apply after a restart anyway.
 
