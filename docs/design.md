@@ -384,10 +384,32 @@ The other tab in the right side panel.
 
 **Folders**
 
-- `[+]` in the sidebar offers "New playlist" and "New folder". Playlists are dragged into folders; folders can hold folders.
+- `[+]` in the sidebar offers "New playlist", "New folder" and "Import .m3u...". Playlists are dragged into folders; folders can hold folders.
 - A folder opens a page with its playlists as cards. Play on a folder plays its playlists one after another.
 
 Decided in step 7 (`docs/config-format.md`): playlists live in Calando's database; `.m3u` files (plain text lists of file paths that other players read) are imported and exported on request.
+
+**.m3u export** (pass 2)
+
+- "Export as .m3u" in the playlist menu opens the system save dialog with "Road trip.m3u8".
+- **UTF-8, `.m3u8` by default.** Why: plain `.m3u` has no fixed encoding, so non-Latin names break in other players. Typing `.m3u` keeps the same content.
+- **Extended M3U:** each entry has an info line with the length and "Artist - Title", so other players show names before scanning.
+- **Paths** are relative to the playlist file when it is saved inside a music folder, full paths otherwise. Why: the music folder can then be copied with its playlists to another device (the phone, later) and still work.
+- **Missing files** are written too, with their last known path.
+- Single playlists only; folder export can come later.
+- The status strip confirms "Exported Road trip, 42 tracks".
+
+**.m3u import** (pass 2)
+
+- "Import .m3u..." in the sidebar `[+]` menu; the system file picker allows several files, one playlist each.
+- **Name** from the file name; a clash becomes "Road trip (2)".
+- **Matching:** by path first (relative paths from the playlist file's folder, `file://` addresses decoded), then by file name when exactly one library track has it.
+- **Unmatched entries stay as "file missing" rows**, never dropped. They show in Problems under Missing and work again if the file turns up.
+- **Web addresses** (streams) are skipped and counted.
+- **Encoding:** UTF-8 first, then Windows-1252 (older Windows players such as Winamp).
+- **Afterwards** the new playlist's page opens and the status strip says "Imported Road trip: 40 of 42 tracks found, 2 missing", with "show" leading to Problems.
+- **Importing again creates a new playlist**; the database is the master copy, so nothing is synced.
+- No options or dialogs beyond the file picker.
 
 ## 9. Library problems view
 
