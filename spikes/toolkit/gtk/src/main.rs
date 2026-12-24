@@ -153,7 +153,9 @@ entry placeholder {{ color: {muted}; }}
 scrolledwindow, viewport, gridview, list {{ background-color: transparent; color: {text}; }}
 gridview > child {{ border-radius: {rc}px; padding: {s2}px; background: none; }}
 gridview > child:hover {{ background-color: {hover}; }}
-gridview > child > box {{ margin: 0; border-spacing: 0; }}
+gridview > child box {{ margin: 0; border-spacing: 0; }}
+button.card, button.card:hover, button.track, button.track:hover {{ padding: 0; background: none; font-weight: inherit; color: inherit; }}
+button.track {{ outline-offset: -{fw}px; }}
 row {{ border-radius: {rs}px; padding: {s1}px {s2}px; outline-offset: -{fw}px; }}
 row:hover {{ background-color: {hover}; }}
 row:selected {{ background-color: {selected}; color: {text}; }}
@@ -349,10 +351,17 @@ impl App {
                 header.set_child(Some(&label(&format!("Disc {disc}"), &["caption"])));
                 list.append(&header);
             }
+            // A button for the same reason as the album cards: rows have no AT-SPI action.
             let row = gtk::ListBoxRow::new();
+            row.set_activatable(false);
+            row.set_focusable(false);
+            let button = gtk::Button::new();
+            button.add_css_class("track");
+            let app = self.clone();
+            button.connect_clicked(move |_| app.play(album_id, i));
             let line = gtk::Box::new(gtk::Orientation::Horizontal, t.space(2));
             let number = label(&track.number.to_string(), &["muted", "tabular"]);
-            number.set_width_chars(3);
+            number.set_size_request(28, -1);
             number.set_xalign(1.0);
             line.append(&number);
             let name = label(&track.title, &[]);
@@ -362,31 +371,24 @@ impl App {
             if mixed {
                 let artist = label(&track.artist, &["muted"]);
                 artist.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                artist.set_width_chars(22);
-                artist.set_max_width_chars(22);
+                artist.set_max_width_chars(1);
+                artist.set_size_request(200, -1);
                 artist.set_tooltip_text(Some(&track.artist));
                 line.append(&artist);
             }
-            line.append(&label(&time(track.seconds), &["muted", "tabular"]));
-            row.set_child(Some(&line));
+            let length = label(&time(track.seconds), &["muted", "tabular"]);
+            length.set_xalign(1.0);
+            length.set_size_request(48, -1);
+            line.append(&length);
+            button.set_child(Some(&line));
+            row.set_child(Some(&button));
             let who = if mixed { format!(", {}", track.artist) } else { String::new() };
-            row.update_property(&[gtk::accessible::Property::Label(&format!(
-                "{} {}{who}, {}",
-                track.number,
-                track.title,
-                time(track.seconds)
-            ))]);
+            let name = format!("{} {}{who}, {}", track.number, track.title, time(track.seconds));
+            button.update_property(&[gtk::accessible::Property::Label(&name)]);
+            row.update_property(&[gtk::accessible::Property::Label(&name)]);
             list.append(&row);
             rows.push(DetailRow { track: i, row, number });
         }
-        let app = self.clone();
-        let index: Vec<(gtk::ListBoxRow, usize)> =
-            rows.iter().map(|r| (r.row.clone(), r.track)).collect();
-        list.connect_row_activated(move |_, row| {
-            if let Some((_, track)) = index.iter().find(|(r, _)| r == row) {
-                app.play(album_id, *track);
-            }
-        });
         page.append(&list);
         self.detail_album.set(Some(album_id));
         *self.detail_rows.borrow_mut() = rows;
@@ -579,8 +581,21 @@ fn album_grid(app: &Rc<App>) -> gtk::Box {
     let card = t.num("art_card");
     let space = t.space(0);
     let factory = gtk::SignalListItemFactory::new();
+    let a = app.clone();
     factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        // A button, not the bare cell, because GTK grid cells have no AT-SPI
+        // action and cannot take focus from AT-SPI, so they cannot be opened by name.
+        item.set_focusable(false);
+        item.set_activatable(false);
+        let button = gtk::Button::new();
+        button.add_css_class("card");
+        let app = a.clone();
+        button.connect_clicked(move |b| {
+            if let Ok(index) = b.widget_name().parse::<usize>() {
+                app.open_album(index);
+            }
+        });
         let root = gtk::Box::new(gtk::Orientation::Vertical, space);
         root.set_size_request(card, -1);
         root.set_halign(gtk::Align::Center);
@@ -597,14 +612,17 @@ fn album_grid(app: &Rc<App>) -> gtk::Box {
         artist.set_yalign(0.0);
         root.append(&artist);
         root.append(&label("", &["muted", "small"]));
-        item.set_child(Some(&root));
+        button.set_child(Some(&root));
+        item.set_child(Some(&button));
     });
     let a = app.clone();
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let index = *item.item().and_downcast::<glib::BoxedAnyObject>().unwrap().borrow::<usize>();
         let album = &a.albums[index];
-        let root = item.child().and_downcast::<gtk::Box>().unwrap();
+        let button = item.child().and_downcast::<gtk::Button>().unwrap();
+        button.set_widget_name(&index.to_string());
+        let root = button.child().and_downcast::<gtk::Box>().unwrap();
         let art = root.first_child().and_downcast::<gtk::Overlay>().unwrap();
         let picture = art.child().and_downcast::<gtk::Picture>().unwrap();
         let no_art = art.last_child().and_downcast::<gtk::Label>().unwrap();
@@ -616,15 +634,14 @@ fn album_grid(app: &Rc<App>) -> gtk::Box {
         artist.set_text(album.display_artist());
         let year = artist.next_sibling().and_downcast::<gtk::Label>().unwrap();
         year.set_text(&if album.year > 0 { album.year.to_string() } else { String::new() });
-        item.set_accessible_label(&format!("{}, {}", album.title, album.display_artist()));
+        let name = format!("{}, {}", album.title, album.display_artist());
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+        item.set_accessible_label(&name);
     });
 
     let grid = gtk::GridView::new(Some(gtk::NoSelection::new(Some(model))), Some(factory));
     grid.set_max_columns(32);
-    grid.set_single_click_activate(true);
     grid.update_property(&[gtk::accessible::Property::Label("Albums")]);
-    let a = app.clone();
-    grid.connect_activate(move |_, position| a.open_album(position as usize));
     app.grid_scroll.set_child(Some(&grid));
     app.grid_scroll.set_vexpand(true);
     page.append(&app.grid_scroll);
