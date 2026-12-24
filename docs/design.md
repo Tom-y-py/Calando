@@ -764,3 +764,35 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 
 - **Empty library:** "Add a music folder" opens the folder picker directly, as on first start; the choice is saved to the config.
 - **Music but no plays:** only Recently added shows, and its first card is the start item instead of a quick tile.
+
+### Artist page (section 4)
+
+**Play and Shuffle**
+
+- **Play** keeps the pass 1 order (top tracks, then the rest shuffled). With shuffle already on it acts as Shuffle, as "Play follows the shuffle setting" on albums. While this artist is playing it turns into Pause.
+- **Shuffle** turns shuffle on and plays everything shuffled, as on albums.
+- **Albums in order:** Space or a click flips it (switches keep Space). Screen reader: "Albums in order, off". Tooltip: "Play goes album by album, in the order shown".
+- **In-order Play follows the chosen album sort.** Sorted Oldest, it goes oldest first. Why: "matching the album list" then holds for every sort.
+- **`[...]` menu:** Add to queue (all tracks, in Play order), Add to playlist.
+
+**Header**
+
+- The photo is decoration; screen readers skip it.
+- **Screen reader:** "Miles Davis, artist, 12 albums, 148 tracks".
+- **Long names** wrap to two lines.
+
+**Top tracks**
+
+- **Rows** behave like album track rows, with the album name as a link. Enter plays that track and goes on as Play would; the queue shows "Next from: Miles Davis".
+- **Show 10** becomes "Show 5" once open; focus stays on it. Screen reader: "Show 10 top tracks".
+- **Time span:** one choice for all artist pages, separate from Home's, kept with the app state. Why: per artist it would be tedious and easy to forget.
+
+**Album sections** (Albums, Singles and EPs, Appears on)
+
+- **Cards** follow the Library card rules.
+- **Each section is a list named after its heading** ("Singles and EPs, list"), one Tab stop. Arrows move both ways inside it; at its top or bottom edge, Up and Down carry on into the section above or below, as on Home.
+- **Sort:** Newest, Oldest, A-Z. One choice for all artist pages.
+- **Appears on** cards show the album's own artist underneath (often "Various artists").
+- An artist who only appears on others' albums shows only "Appears on"; Play plays their tracks from those albums.
+
+**Tab order:** Play, Shuffle, Albums in order, `[...]`, time span, top tracks, Show 10, album sort, then each album section. Start item: Play.
