@@ -358,7 +358,7 @@ The other tab in the right side panel.
 - `[+]` in the sidebar offers "New playlist" and "New folder". Playlists are dragged into folders; folders can hold folders.
 - A folder opens a page with its playlists as cards. Play on a folder plays its playlists one after another.
 
-Decided in step 7 (config and theme format): whether playlists are also stored as `.m3u` files (plain text lists of file paths that other players read) or only in Calando's database with an export.
+Decided in step 7 (`docs/config-format.md`): playlists live in Calando's database; `.m3u` files (plain text lists of file paths that other players read) are imported and exported on request.
 
 ## 9. Library problems view
 
