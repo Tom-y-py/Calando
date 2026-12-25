@@ -35,17 +35,17 @@
 #     album", grouped by album artist. Missing tags are reported under Tags,
 #     one problem per file naming what is missing in the order title, artist,
 #     album: "No title", "No artist or album", "No title, artist or album".
-#     (the wording for two missing tags is proposed in step 2.6, awaiting the
-#     owner's OK) "Unknown album" groups get no art problem.
+#     (wording for two missing tags approved by the owner 2026-12-25, step
+#     2.6) "Unknown album" groups get no art problem.
 #  9. Track order: disc, then track number ("3" and "3/10" both mean 3);
 #     tracks without a number come after the numbered ones, by file name.
 # 10. Art: embedded art of the album's first track that has any, else
 #     cover.*, else folder.*, in the first track's folder. Names compared
 #     ignoring case; .jpg .jpeg .png. (embedded first: exploration)
 # 11. Duplicates: same track artist and title (case and end spaces ignored)
-#     and lengths within 2 s. (build plan step 2.6) Proposed in step 2.6,
-#     awaiting the owner's OK: a track without a title or artist tag is never
-#     a duplicate, since its file name says nothing about the song.
+#     and lengths within 2 s. (build plan step 2.6) A track without a title or
+#     artist tag is never a duplicate, since its file name says nothing about
+#     the song (approved by the owner 2026-12-25).
 # 12. Old tag text is detected automatically; there is no setting. It applies
 #     only to text marked Latin-1 (ID3v1, and ID3v2 text with encoding 0) that
 #     holds bytes above 127. Tags stored as Unicode are never touched.
