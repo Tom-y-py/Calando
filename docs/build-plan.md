@@ -99,6 +99,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Scenarios cover:** no config file (defaults, no error); `XDG_CONFIG_HOME` set (that folder is used); a folder listed in `music_folders`; a bad value (warning, default used, still starts); a syntax error (warning with line and column, all defaults); an unknown setting name (warning).
 - **Done when:** scenarios pass. Warnings go to error output as `file:line:column: message` (`docs/design.md` section 15); the status strip and settings page come in milestone 6.
 - **Not in this step:** writing the config, themes, `[keys]`.
+- **Done 2026-12-25:** 15 approved scenarios in `crates/calando-core/tests/features/config.feature`, all passing. Decided with the owner: setting names `theme` and `volume_levelling` (with `music_folders`, `[keys]`, `[eq]`); no music folders by default until the first start screen (milestone 6); a missing folder stays in the config but is skipped with a warning; `music_folders` written as plain text instead of a list is a bad value like any other (warning, no folders), keeping one rule for every setting. `toml` is used with its parsing part only; `serde` is not needed yet.
 
 ### Step 1.2: Scanner, first cut
 
