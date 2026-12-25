@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Seek};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
@@ -28,6 +28,16 @@ pub struct Track {
     pub disc: Option<u32>,
     pub compilation: bool,
     pub length: Duration,
+    /// The file as it was when its tags were read; none for tracks stored before Calando
+    /// kept it, or when the file's details could not be read.
+    pub stamp: Option<Stamp>,
+}
+
+/// A file whose modification time and size match its stamp is taken as unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub modified_ns: i64,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,37 +69,143 @@ pub struct Progress {
 
 /// Finds the audio files first, so progress can be shown as "done of total", then reads them.
 /// `progress` is called once before the first file and after each file.
+#[cfg(any(test, feature = "test-internals"))]
 pub fn scan(music_folders: &[PathBuf], mut progress: impl FnMut(Progress)) -> Library {
+    let keep_going = |p| {
+        progress(p);
+        true
+    };
+    rescan(music_folders, &[], Duration::MAX, keep_going, |_| {})
+        .expect("a scan that is never stopped finishes")
+}
+
+/// As `scan`, reusing the `known` tracks of folders whose files are all unchanged. The text
+/// encoding is judged per folder, so any new, changed or removed file makes its whole folder
+/// be read again. A file that fails is retried on its own each time: it gives the encoding
+/// guess nothing. `progress` returning false stops the scan, which then gives nothing.
+/// `partial` gets the list so far, unchanged known tracks of later folders included, after
+/// the first folder that was read, then at most every `partial_every`.
+pub fn rescan(
+    music_folders: &[PathBuf],
+    known: &[Track],
+    partial_every: Duration,
+    mut progress: impl FnMut(Progress) -> bool,
+    mut partial: impl FnMut(Vec<Track>),
+) -> Option<Library> {
     let mut folders = Vec::new();
     let mut scanned = HashSet::new();
     for folder in music_folders {
         find_audio(folder, &mut scanned, &mut folders);
     }
+    let known_paths: HashMap<&Path, &Track> = known.iter().map(|t| (t.path.as_path(), t)).collect();
+    let mut known_in_folder: HashMap<&Path, usize> = HashMap::new();
+    for track in known {
+        if let Some(folder) = track.path.parent() {
+            *known_in_folder.entry(folder).or_default() += 1;
+        }
+    }
+    // Known tracks still on disk, per folder, to stand in for folders not reached yet.
+    let waiting: Vec<Vec<&Track>> = folders
+        .iter()
+        .map(|(_, paths)| {
+            paths
+                .iter()
+                .filter_map(|p| known_paths.get(p.as_path()).copied())
+                .collect()
+        })
+        .collect();
+
     let total = folders.iter().map(|(_, files)| files.len()).sum();
     let mut library = Library::default();
     let mut done = 0;
-    progress(Progress {
+    let mut last_partial: Option<Instant> = None;
+    if !progress(Progress {
         done,
         total,
         failed: 0,
-    });
-    for (folder, paths) in folders {
+    }) {
+        return None;
+    }
+    for (index, (folder, paths)) in folders.into_iter().enumerate() {
+        let stamps: Vec<Option<Stamp>> = paths.iter().map(|p| stamp(p)).collect();
+        let removed =
+            known_in_folder.get(folder.as_path()).copied().unwrap_or(0) > waiting[index].len();
+        let mut reread = removed;
+        // New files are read first: one that reads makes the folder be read again, one that
+        // fails does not. Each is counted in the progress as soon as it is read.
+        let mut first_reads = Vec::new();
+        for (path, stamp) in paths.iter().zip(&stamps) {
+            match known_paths.get(path.as_path()) {
+                Some(track) => {
+                    reread |= track.stamp.is_none() || track.stamp != *stamp;
+                    first_reads.push(None);
+                }
+                None => {
+                    let read = read_file(path, *stamp);
+                    reread |= read.is_ok();
+                    first_reads.push(Some(read.map_err(|reason| {
+                        library.failed.push(Failed {
+                            path: path.clone(),
+                            reason,
+                        })
+                    })));
+                    done += 1;
+                    if !progress(Progress {
+                        done,
+                        total,
+                        failed: library.failed.len(),
+                    }) {
+                        return None;
+                    }
+                }
+            }
+        }
         let mut files = Vec::new();
-        for path in paths {
-            match read_file(&path) {
-                Ok(file) => files.push(file),
-                Err(reason) => library.failed.push(Failed { path, reason }),
+        for ((path, first_read), stamp) in paths.into_iter().zip(first_reads).zip(stamps) {
+            match first_read {
+                Some(Ok(file)) => {
+                    files.push(file);
+                    continue;
+                }
+                Some(Err(())) => continue,
+                None => {}
+            }
+            match (reread, known_paths.get(path.as_path())) {
+                (false, Some(track)) => library.tracks.push((*track).clone()),
+                _ => match read_file(&path, stamp) {
+                    Ok(file) => files.push(file),
+                    Err(reason) => library.failed.push(Failed { path, reason }),
+                },
             }
             done += 1;
-            progress(Progress {
+            if !progress(Progress {
                 done,
                 total,
                 failed: library.failed.len(),
-            });
+            }) {
+                return None;
+            }
         }
-        finish_folder(&folder, files, &mut library);
+        if reread {
+            finish_folder(&folder, files, &mut library);
+            if last_partial.is_none_or(|t| t.elapsed() >= partial_every) {
+                last_partial = Some(Instant::now());
+                let mut list = library.tracks.clone();
+                list.extend(waiting[index + 1..].iter().flatten().map(|t| (*t).clone()));
+                partial(list);
+            }
+        }
     }
-    library
+    Some(library)
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(Stamp {
+        modified_ns: i64::try_from(modified.as_nanos()).ok()?,
+        size: metadata.len(),
+    })
 }
 
 /// Each folder with its audio files, in scan order: a folder's files, then its subfolders.
@@ -190,6 +306,7 @@ struct FileRead {
     path: PathBuf,
     tags: Tags,
     length: Duration,
+    stamp: Option<Stamp>,
 }
 
 impl FileRead {
@@ -203,7 +320,7 @@ impl FileRead {
     }
 }
 
-fn read_file(path: &Path) -> Result<FileRead, String> {
+fn read_file(path: &Path, stamp: Option<Stamp>) -> Result<FileRead, String> {
     let file = File::open(path).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => "No permission to read the file".to_string(),
         _ => format!("Could not open the file: {e}"),
@@ -268,6 +385,7 @@ fn read_file(path: &Path) -> Result<FileRead, String> {
         path: path.to_path_buf(),
         tags,
         length,
+        stamp,
     })
 }
 
@@ -381,6 +499,7 @@ fn finish_folder(folder: &Path, files: Vec<FileRead>, library: &mut Library) {
             disc: file.tags.disc,
             compilation: file.tags.compilation,
             length: file.length,
+            stamp: file.stamp,
             path: file.path,
         });
     }
@@ -456,6 +575,37 @@ mod tests {
         let copy = folder.join(source.file_name().unwrap());
         fs::copy(&source, &copy).unwrap();
         (folder, copy)
+    }
+
+    #[test]
+    fn progress_comes_after_each_new_file_is_read_not_after_the_folder() {
+        let (folder, _) = copy_of("Tape Hiss/Neon Rain/01 Neon Rain.mp3", "progress");
+        let messy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data/messy");
+        for file in ["02 Static Bloom.mp3", "03 LOUD.MP3"] {
+            fs::copy(
+                messy.join("Tape Hiss/Neon Rain").join(file),
+                folder.join(file),
+            )
+            .unwrap();
+        }
+        let last = folder.join("03 LOUD.MP3");
+        // A file deleted once the first is counted fails only if it had not been read yet.
+        let library = rescan(
+            std::slice::from_ref(&folder),
+            &[],
+            Duration::MAX,
+            |p| {
+                if p.done == 1 {
+                    fs::remove_file(&last).unwrap();
+                }
+                true
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(library.tracks.len(), 2);
+        assert_eq!(library.failed.len(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

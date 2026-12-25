@@ -51,7 +51,7 @@ Feature: Library database
       Then no event arrives within 1 s
       When I send Scan
       Then the library database exists
-      And the library database records schema version 2
+      And the library database records schema version 3
 
     Scenario: A new scan replaces the stored list
       Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
@@ -67,9 +67,9 @@ Feature: Library database
     Scenario: An older database is upgraded without losing data
       Given the music folder is the messy test library
       And the scan has finished
-      When the core is restarted with a test schema version 3 that adds a column
+      When the core is restarted with a test schema version 4 that adds a column
       Then a Track list changed event lists 62 tracks
-      And the library database records schema version 3
+      And the library database records schema version 4
       And the list equals the one from before the restart, every field and the order
 
   Rule: A database Calando cannot use is set aside, reported, and rebuilt by the next scan
@@ -88,13 +88,13 @@ Feature: Library database
     Scenario: A database made by a newer Calando
       Given the library database records schema version 99
       And the music folder is the messy test library
-      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 2)"
+      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 3)"
       And the error ends with "it was renamed to library.db.set-aside-<seconds> and the next scan rebuilds it"
       And the set-aside file still records schema version 99
       When I send Scan
       And the core is restarted
       Then a Track list changed event lists 62 tracks
-      And the library database records schema version 2
+      And the library database records schema version 3
 
   Rule: A database that cannot be written does not stop the scan
 

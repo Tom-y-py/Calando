@@ -227,6 +227,7 @@ mod tests {
             disc: None,
             compilation: false,
             length: Duration::from_secs(4),
+            stamp: None,
         }
     }
 

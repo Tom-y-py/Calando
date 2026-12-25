@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 
-use crate::scan::Track;
+use crate::scan::{Stamp, Track};
 
 /// The steps that build the database, in order. Its schema version is how many have run,
 /// kept in SQLite's `user_version`. A new version only ever adds a step at the end.
@@ -28,6 +28,12 @@ pub const SCHEMA: &[&str] = &[
     ALTER TABLE tracks ADD COLUMN album_artist TEXT;
     ALTER TABLE tracks ADD COLUMN disc INTEGER;
     ALTER TABLE tracks ADD COLUMN compilation INTEGER NOT NULL DEFAULT 0;
+",
+    "
+    ALTER TABLE tracks ADD COLUMN modified_ns INTEGER;
+    ALTER TABLE tracks ADD COLUMN size INTEGER;
+    ALTER TABLE tracks ADD COLUMN position INTEGER;
+    UPDATE tracks SET position = id;
 ",
 ];
 
@@ -69,7 +75,9 @@ impl Database {
         })
     }
 
-    /// Replaces the stored track list as a whole, in one transaction.
+    /// Stores the track list, in one transaction. A track keeps its row, and so its id, for
+    /// as long as its path is the same. Tracks no longer in the list keep their rows, marked
+    /// as gone, so whatever later hangs off the id comes back with the file.
     pub fn save(&self, tracks: &[Track]) -> Result<(), String> {
         let saved = (|| {
             if let Some(folder) = self.path.parent() {
@@ -186,8 +194,9 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     let mut artists =
         db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
     let mut tracks = db.prepare(
-        "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation
-         FROM tracks ORDER BY id",
+        "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation,
+                modified_ns, size
+         FROM tracks WHERE position IS NOT NULL ORDER BY position",
     )?;
     let rows = tracks.query_map([], |row| {
         Ok((
@@ -202,6 +211,16 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
                 disc: row.get(7)?,
                 compilation: row.get(8)?,
                 length: Duration::from_nanos(row.get::<_, i64>(5)? as u64),
+                stamp: match (
+                    row.get::<_, Option<i64>>(9)?,
+                    row.get::<_, Option<i64>>(10)?,
+                ) {
+                    (Some(modified_ns), Some(size)) => Some(Stamp {
+                        modified_ns,
+                        size: size as u64,
+                    }),
+                    _ => None,
+                },
             },
         ))
     })?;
@@ -218,27 +237,41 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
 
 fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
     let t = db.transaction()?;
-    t.execute_batch("DELETE FROM track_artists; DELETE FROM tracks;")?;
+    t.execute("UPDATE tracks SET position = NULL", [])?;
     {
         let mut track_row = t.prepare(
-            "INSERT INTO tracks (id, path, title, album, number, length_ns, album_artist, disc, compilation)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tracks (path, title, album, number, length_ns, album_artist, disc,
+                                 compilation, modified_ns, size, position)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (path) DO UPDATE SET
+                 title = excluded.title, album = excluded.album, number = excluded.number,
+                 length_ns = excluded.length_ns, album_artist = excluded.album_artist,
+                 disc = excluded.disc, compilation = excluded.compilation,
+                 modified_ns = excluded.modified_ns, size = excluded.size,
+                 position = excluded.position
+             RETURNING id",
         )?;
+        let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
         let mut artist_row =
             t.prepare("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?;
         for (i, track) in tracks.iter().enumerate() {
-            let id = i as i64 + 1;
-            track_row.execute(params![
-                id,
-                path_bytes(&track.path),
-                track.title,
-                track.album,
-                track.number,
-                track.length.as_nanos() as i64,
-                track.album_artist,
-                track.disc,
-                track.compilation,
-            ])?;
+            let id: i64 = track_row.query_row(
+                params![
+                    path_bytes(&track.path),
+                    track.title,
+                    track.album,
+                    track.number,
+                    track.length.as_nanos() as i64,
+                    track.album_artist,
+                    track.disc,
+                    track.compilation,
+                    track.stamp.map(|s| s.modified_ns),
+                    track.stamp.map(|s| s.size as i64),
+                    i as i64,
+                ],
+                |row| row.get(0),
+            )?;
+            clear_artists.execute([id])?;
             for (position, name) in track.artists.iter().enumerate() {
                 artist_row.execute(params![id, position as i64, name])?;
             }
@@ -286,6 +319,10 @@ mod tests {
             disc: Some(2),
             compilation: true,
             length: Duration::from_nanos(4_000_000_123),
+            stamp: Some(Stamp {
+                modified_ns: 1_700_000_000_123_456_789,
+                size: 12345,
+            }),
         }
     }
 
@@ -360,13 +397,14 @@ mod tests {
             disc: None,
             compilation: false,
             length: Duration::from_nanos(5000),
+            stamp: None,
         };
         assert_eq!(tracks, [expected]);
         let db = Connection::open(&database.path).unwrap();
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA.len() as i64);
     }
 
     #[test]

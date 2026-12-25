@@ -66,3 +66,24 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 - CPU playing: 2.35-2.40%, still over the 2% target, as in the spike (2.2-2.7%). The test file is 44.1 kHz, so the conversion to 48 kHz is included. Left for milestone 3 (native PipeWire output), as planned.
 - CPU paused: about 1.5%. Pause keeps the output running and feeds it silence (step 1.3), so pausing saves only the decoding. Stopping or pausing the output stream itself is a milestone 3 item.
 - Scan done counts from start until the status line shows the count. The first run read the files from disk (6.8 s), the second from the disk cache (0.6 s; step 1.2 measured 0.5 s without the window).
+
+## Scan, rescan and startup (step 2.3)
+
+`cargo run --release -p calando-core --example scan-times -- test-data/big`: the core alone, through the same commands the window sends, with a fresh database in a temporary folder. Full scan = Scan sent on an empty database until Scan finished, saving included. Startup = core started with the library stored until the track list arrives. Rescan = Scan with nothing changed until Scan finished. 20,000 tracks (3 s of silence each, so tag and header reading dominate, as with real files).
+
+| Date | Commit | What | Full scan | Startup, library stored | Rescan, nothing changed |
+|---|---|---|---|---|---|
+| 2026-12-25 | step 2.3 | first run: full scan with files not in the disk cache; startup and rescan right after it, so cached | 12.1 s | 0.042 s | 0.11 s |
+| 2026-12-25 | step 2.3 | repeated, files in the disk cache | 0.59-0.60 s | 0.042-0.043 s | 0.10 s |
+
+- The cold full scan cannot be repeated on purpose: emptying the disk cache needs root (`/proc/sys/vm/drop_caches`). 12.1 s is from the first run after the files had dropped out of the cache by themselves.
+- Only the 12.1 s full scan is a cold number. Startup and rescan were only measured with the disk cache warm; a rescan checks just each file's modification time and size (about 5 µs a file warm), but its cold time was not measured.
+
+**Proposed targets** (for the owner to confirm; on this machine, per 20,000 tracks):
+
+| What | Target | Measured | Why this number |
+|---|---|---|---|
+| Startup with the library stored, until the list shows | 0.5 s | 0.04 s | Feels instant; leaves room for the album and art data that later steps load at start |
+| Rescan with nothing changed (warm cache) | 1 s | 0.1 s | Runs at every start; must not be noticed |
+| Full scan, files in the disk cache | 5 s | 0.6 s | Generous headroom for real files, which are larger and have more tags |
+| Full scan, first time from disk | 60 s | 12.1 s | Happens once; the list fills in folder by folder meanwhile, so music can be played after the first folder |

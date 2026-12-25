@@ -1,0 +1,71 @@
+//! Times a full scan, startup with the library already stored, and a rescan with nothing
+//! changed, through the same commands the window uses. For docs/measurements.md.
+//!
+//! cargo run --release -p calando-core --example scan-times -- <music folder>
+
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use calando_core::config::Config;
+use calando_core::control::{self, Command, Event};
+
+fn main() {
+    let folder = PathBuf::from(std::env::args().nth(1).expect("a music folder"));
+    let data = std::env::temp_dir().join(format!("calando-scan-times-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let database = data.join("library.db");
+    let config = || Config {
+        music_folders: vec![folder.clone()],
+    };
+
+    let started = Instant::now();
+    let (core, events) = control::start(config(), database.clone());
+    core.send(Command::Scan);
+    let tracks = finished(&events);
+    println!(
+        "full scan: {tracks} tracks in {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    drop(core);
+
+    let started = Instant::now();
+    let (core, events) = control::start(config(), database.clone());
+    let listed = loop {
+        match events
+            .recv_timeout(Duration::from_secs(60))
+            .expect("an event")
+        {
+            Event::TrackListChanged(list) => break list.len(),
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    };
+    println!(
+        "startup: {listed} tracks listed in {:.3} s",
+        started.elapsed().as_secs_f64()
+    );
+
+    let started = Instant::now();
+    core.send(Command::Scan);
+    let tracks = finished(&events);
+    println!(
+        "rescan, nothing changed: {tracks} tracks in {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    drop(core);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+fn finished(events: &Receiver<Event>) -> usize {
+    loop {
+        match events
+            .recv_timeout(Duration::from_secs(600))
+            .expect("an event")
+        {
+            Event::ScanFinished { tracks, .. } => return tracks,
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+}
