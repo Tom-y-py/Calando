@@ -23,6 +23,10 @@ pub mod player;
 mod player;
 pub mod problems;
 #[cfg(feature = "test-internals")]
+pub mod queue;
+#[cfg(not(feature = "test-internals"))]
+mod queue;
+#[cfg(feature = "test-internals")]
 pub mod scan;
 #[cfg(not(feature = "test-internals"))]
 mod scan;

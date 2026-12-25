@@ -9,6 +9,7 @@ mod grouping;
 mod library;
 mod playback;
 mod problems;
+mod queue;
 mod rescan;
 mod scan;
 mod version;

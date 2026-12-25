@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
 
+use crate::control::Repeat;
 use crate::problems::{Found, Group, Key};
+use crate::queue::{Playing, Queue};
 use crate::scan::{self, Failed, FolderArt, Stamp, Track};
 
 /// The steps that build the database, in order. Its schema version is how many have run,
@@ -63,15 +65,36 @@ pub const SCHEMA: &[&str] = &[
         PRIMARY KEY (problem_group, subject, reason)
     );
 ",
+    // Queue tracks are kept by path, so a rescan that renumbers nothing can lose nothing.
+    "
+    CREATE TABLE queue_tracks (
+        part TEXT NOT NULL,
+        place INTEGER NOT NULL,
+        path BLOB NOT NULL,
+        PRIMARY KEY (part, place)
+    );
+    CREATE TABLE queue_state (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        from_name TEXT NOT NULL,
+        at INTEGER,
+        playing_added BLOB,
+        playing INTEGER NOT NULL,
+        position_ns INTEGER NOT NULL,
+        repeat TEXT NOT NULL
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
-/// show again, and the problems the owner chose to ignore.
+/// show again, the problems the owner chose to ignore, and the queue with how far its
+/// playing track had played.
 #[derive(Debug, Default)]
 pub(crate) struct Stored {
     pub tracks: Vec<Track>,
     pub found: Found,
     pub ignored: HashSet<Key>,
+    pub queue: Queue,
+    pub position: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +179,30 @@ impl Database {
         saved.map_err(|e| {
             format!(
                 "Could not save the ignored problem in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// Replaces the stored queue, in one transaction; its track lists only when `lists`.
+    pub(crate) fn save_queue(
+        &self,
+        queue: &Queue,
+        position: Duration,
+        lists: bool,
+    ) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let mut db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            write_queue(&mut db, queue, position, lists).map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the queue in the library database {}: {e}",
                 self.path.display()
             )
         })
@@ -296,11 +343,99 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
             });
         }
     }
+    let (queue, position) = read_queue(db)?;
     Ok(Stored {
         tracks: read_tracks(db)?,
         found,
         ignored,
+        queue,
+        position,
     })
+}
+
+const ADDED: &str = "added";
+const FROM: &str = "from";
+
+fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
+    let mut queue = Queue::default();
+    let mut rows = db.prepare("SELECT part, path FROM queue_tracks ORDER BY part, place")?;
+    let rows = rows.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, path_from_bytes(row.get(1)?)))
+    })?;
+    for row in rows {
+        match row? {
+            (part, path) if part == ADDED => queue.added.push(path),
+            (part, path) if part == FROM => queue.from.push(path),
+            _ => {}
+        }
+    }
+    let state = db
+        .query_row(
+            "SELECT from_name, at, playing_added, playing, position_ns, repeat
+             FROM queue_state",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((from_name, at, added, playing, position_ns, repeat)) = state else {
+        return Ok((queue, Duration::ZERO));
+    };
+    queue.from_name = from_name;
+    queue.at = at
+        .and_then(|at| usize::try_from(at).ok())
+        .filter(|&at| at < queue.from.len());
+    queue.playing = match (playing, added) {
+        (false, _) => None,
+        (true, Some(path)) => Some(Playing::Added(path_from_bytes(path))),
+        (true, None) => queue.at.map(|_| Playing::FromList),
+    };
+    queue.repeat = Repeat::from_name(&repeat).unwrap_or_default();
+    Ok((queue, Duration::from_nanos(position_ns.max(0) as u64)))
+}
+
+fn write_queue(
+    db: &mut Connection,
+    queue: &Queue,
+    position: Duration,
+    lists: bool,
+) -> rusqlite::Result<()> {
+    let t = db.transaction()?;
+    if lists {
+        t.execute("DELETE FROM queue_tracks", [])?;
+        let mut add = t.prepare("INSERT INTO queue_tracks (part, place, path) VALUES (?, ?, ?)")?;
+        for (part, paths) in [(ADDED, &queue.added), (FROM, &queue.from)] {
+            for (place, path) in paths.iter().enumerate() {
+                add.execute(params![part, place as i64, path_bytes(path)])?;
+            }
+        }
+    }
+    let added = match &queue.playing {
+        Some(Playing::Added(path)) => Some(path_bytes(path)),
+        _ => None,
+    };
+    t.execute(
+        "INSERT OR REPLACE INTO queue_state
+         (only_row, from_name, at, playing_added, playing, position_ns, repeat)
+         VALUES (1, ?, ?, ?, ?, ?, ?)",
+        params![
+            queue.from_name,
+            queue.at.map(|at| at as i64),
+            added,
+            queue.playing.is_some(),
+            position.as_nanos().min(i64::MAX as u128) as i64,
+            queue.repeat.name(),
+        ],
+    )?;
+    t.commit()
 }
 
 const FAILED_FILE: &str = "failed file";

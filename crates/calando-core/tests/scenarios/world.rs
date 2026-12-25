@@ -20,6 +20,7 @@ use cucumber::gherkin::Step;
 
 use crate::commands::Core;
 use crate::playback::Playback;
+use crate::queue::QueueTest;
 
 /// A fresh folder per scenario that plays the test user's home ("~").
 #[derive(Debug)]
@@ -92,6 +93,7 @@ pub(crate) struct Calando {
     pub(crate) library: Option<Library>,
     pub(crate) albums: Option<Vec<Album>>,
     pub(crate) playback: Option<Playback>,
+    pub(crate) queue: QueueTest,
     pub(crate) core: Option<Core>,
     /// Database ids by path, read when "the scan has finished".
     pub(crate) ids_before: HashMap<PathBuf, i64>,
@@ -131,6 +133,7 @@ impl Calando {
             library: None,
             albums: None,
             playback: None,
+            queue: QueueTest::default(),
             core: None,
             ids_before: HashMap::new(),
             first_scan_last_progress: None,

@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::library::Database;
 use crate::player::{Player, PlayerEvent};
 use crate::problems::{self, Found, Key, Problem};
+use crate::queue::{Previous, Queue};
 use crate::scan::{self, Library, Progress, Track};
 use crate::watch::{self, Watch, Watching};
 
@@ -29,7 +30,24 @@ pub enum Command {
     Pause,
     Resume,
     Next,
+    /// Goes back a track, or starts the track again once it has played 3 s.
+    Previous,
     Seek(Duration),
+    /// Adds tracks to the end of "Next in queue".
+    AddToQueue(Vec<usize>),
+    /// Removes track `index` of a part, counted from 0.
+    RemoveFromQueue(QueuePart, usize),
+    /// Moves track `from` of a part to place `to`, both counted from 0.
+    MoveInQueue {
+        part: QueuePart,
+        from: usize,
+        to: usize,
+    },
+    /// Empties "Next in queue"; "Next from" stays.
+    ClearQueue,
+    /// Plays track `index` of a part, skipping the ones before it in that part.
+    JumpTo(QueuePart, usize),
+    SetRepeat(Repeat),
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
@@ -48,12 +66,59 @@ pub enum Event {
     ProblemsChanged(Arc<Vec<Problem>>),
     /// The number of the track now playing, in the latest track list.
     TrackChanged(usize),
+    QueueChanged(Arc<QueueView>),
     Playing,
     Paused,
     Stopped,
     Position(Duration),
     Error(String),
 }
+
+/// The two parts of the queue, as in `docs/design.md` section 6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuePart {
+    /// Tracks added by hand; they play first.
+    NextInQueue,
+    /// The rest of the list that was started.
+    NextFrom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Repeat::Off, Repeat::All, Repeat::One]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+}
+
+/// The whole queue as a front-end shows it. Tracks are numbers in the latest track list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QueueView {
+    pub playing: Option<usize>,
+    pub next_in_queue: Vec<usize>,
+    pub next_from_name: String,
+    pub next_from: Vec<usize>,
+    pub repeat: Repeat,
+}
+
+/// The name of "Next from" when a track is played from the whole track list.
+pub const ALL_TRACKS: &str = "Tracks";
 
 /// Starts the core on its own thread. Commands go in through the handle; events come out of
 /// the receiver. Dropping the handle stops the core. The track list stored in `database` is
@@ -190,7 +255,18 @@ struct Core {
     scanning: bool,
     /// A scan was asked for while one ran; one more runs after it, however often it was asked.
     scan_again: bool,
-    current: Option<usize>,
+    queue: Queue,
+    /// How far the playing track has played, as last reported.
+    position: Duration,
+    /// Whether the player holds the queue's playing track. After a restart it does not: the
+    /// track comes back paused, and Resume opens it at `position`.
+    loaded: bool,
+    /// The queue's track lists as last stored, so unchanged lists are not written again.
+    saved_lists: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// Each track's number in `tracks`, by path.
+    numbers: HashMap<PathBuf, usize>,
+    /// A queue save failed and was reported; the next failures are not.
+    queue_unsaved: bool,
     /// The player's number for the current play; events from older plays are dropped.
     play: u64,
     state: State,
@@ -227,7 +303,12 @@ impl Core {
             scan: None,
             scanning: false,
             scan_again: false,
-            current: None,
+            queue: Queue::default(),
+            position: Duration::ZERO,
+            loaded: false,
+            saved_lists: None,
+            numbers: HashMap::new(),
+            queue_unsaved: false,
             play: 0,
             state: State::Stopped,
         }
@@ -253,7 +334,7 @@ impl Core {
                 Input::Command(command) => self.command(command),
                 Input::Player(play, event) if play == self.play => self.player_event(event),
                 Input::Player(..) => {}
-                Input::Partial(tracks) => self.set_tracks(tracks),
+                Input::Partial(tracks) => self.set_tracks(tracks, false),
                 Input::Changed => self.scan(),
                 Input::ScanFailed(reason) => self.scan_failed(reason),
                 Input::Scanned(library, problems, send_list, stored) => {
@@ -261,6 +342,9 @@ impl Core {
                     self.scanned(library, problems, send_list);
                 }
                 Input::Quit => {
+                    if self.queue != Queue::default() {
+                        self.save_queue();
+                    }
                     if let Some((stop, scan)) = self.scan.take() {
                         stop.store(true, Ordering::Relaxed);
                         let _ = scan.join();
@@ -276,16 +360,98 @@ impl Core {
             Ok(stored) => {
                 if !stored.tracks.is_empty() {
                     self.tracks = Arc::new(stored.tracks);
+                    self.numbers = numbers(&self.tracks);
                     self.send(Event::TrackListChanged(self.tracks.clone()));
                 }
                 self.ignored = stored.ignored;
                 let problems = problems::find(&self.tracks, &stored.found);
                 self.found = stored.found;
                 self.set_problems(problems);
+                self.restore_queue(stored.queue, stored.position);
             }
             Err(message) => {
                 self.stored = false;
                 self.send(Event::Error(message));
+            }
+        }
+    }
+
+    /// The stored queue comes back with its playing track paused where it was.
+    fn restore_queue(&mut self, mut queue: Queue, position: Duration) {
+        queue.keep_only(&self.tracks.iter().map(|t| t.path.as_path()).collect());
+        if queue.current().is_some_and(|p| self.number_of(p).is_none()) {
+            queue.playing = None;
+        }
+        self.queue = queue;
+        if self.queue == Queue::default() {
+            return;
+        }
+        if let Some(number) = self.playing_number() {
+            self.position = position;
+            self.send(Event::TrackChanged(number));
+            self.set_state(State::Paused);
+            self.send(Event::Position(position));
+        }
+        self.send_queue();
+    }
+
+    fn number_of(&self, path: &Path) -> Option<usize> {
+        self.numbers.get(path).copied()
+    }
+
+    fn playing_number(&self) -> Option<usize> {
+        self.queue.current().and_then(|p| self.number_of(p))
+    }
+
+    fn send_queue(&self) {
+        let numbers = |paths: &[PathBuf]| paths.iter().filter_map(|p| self.number_of(p)).collect();
+        self.send(Event::QueueChanged(Arc::new(QueueView {
+            playing: self.playing_number(),
+            next_in_queue: numbers(&self.queue.added),
+            next_from_name: self.queue.from_name.clone(),
+            next_from: numbers(self.queue.upcoming()),
+            repeat: self.queue.repeat,
+        })));
+    }
+
+    /// Sends the queue and stores it with how far its track has played.
+    fn queue_changed(&mut self) {
+        self.send_queue();
+        self.save_queue();
+    }
+
+    fn save_queue(&mut self) {
+        if let Some(position) = self.player.position().filter(|_| self.loaded) {
+            self.position = position;
+        }
+        self.store_queue();
+    }
+
+    /// Stores the queue with `position`. The track lists are written only when they changed:
+    /// "Next from" can hold the whole library. A failing save is reported once, not after
+    /// every track change, until a save works again.
+    fn store_queue(&mut self) {
+        // Not while the database does not hold the whole track list (it could not be read,
+        // or a music folder could not be opened): the queue in memory may lack its tracks.
+        if !self.stored {
+            return;
+        }
+        let lists = (&self.queue.added, &self.queue.from);
+        let changed = self
+            .saved_lists
+            .as_ref()
+            .is_none_or(|(a, f)| (a, f) != lists);
+        match (self.database).save_queue(&self.queue, self.position, changed) {
+            Ok(()) => {
+                if changed {
+                    self.saved_lists = Some((self.queue.added.clone(), self.queue.from.clone()));
+                }
+                self.queue_unsaved = false;
+            }
+            Err(message) => {
+                if !std::mem::replace(&mut self.queue_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
             }
         }
     }
@@ -297,28 +463,84 @@ impl Core {
     fn command(&mut self, command: Command) {
         match command {
             Command::Scan => self.scan(),
-            Command::Play(number) => self.play(number),
+            Command::Play(number) => {
+                if number >= self.tracks.len() {
+                    self.send(Event::Error(format!("There is no track {number}")));
+                    return;
+                }
+                let list = self.tracks.iter().map(|t| t.path.clone()).collect();
+                if let Some(path) = self.queue.start(ALL_TRACKS.to_string(), list, number) {
+                    self.play(&path);
+                }
+            }
             Command::Pause => {
                 if self.state == State::Playing {
                     self.player.pause();
                     self.set_state(State::Paused);
+                    self.save_queue();
                 }
             }
             Command::Resume => {
                 if self.state == State::Paused {
-                    self.player.resume();
-                    self.set_state(State::Playing);
+                    if self.loaded {
+                        self.player.resume();
+                        self.set_state(State::Playing);
+                    } else if let Some(path) = self.queue.current().map(Path::to_path_buf) {
+                        self.play_at(&path, self.position);
+                    }
                 }
             }
             Command::Next => {
-                if let Some(next) = self.next() {
-                    self.play(next);
+                if let Some(path) = self.queue.advance(false) {
+                    self.play(&path);
                 }
             }
-            Command::Seek(position) => {
-                if self.current.is_some() {
-                    self.player.seek(position);
+            Command::Previous => {
+                let played = match self.loaded {
+                    true => self.player.position().unwrap_or_default(),
+                    false => self.position,
+                };
+                match self.queue.previous(played) {
+                    Some(Previous::Play(path)) => self.play(&path),
+                    Some(Previous::Restart) => self.seek(Duration::ZERO),
+                    None => {}
                 }
+            }
+            Command::Seek(position) => self.seek(position),
+            Command::AddToQueue(numbers) => {
+                let paths: Option<Vec<PathBuf>> = (numbers.iter())
+                    .map(|&n| self.tracks.get(n).map(|t| t.path.clone()))
+                    .collect();
+                match paths {
+                    Some(paths) => {
+                        self.queue.add(paths);
+                        self.queue_changed();
+                    }
+                    None => self.send(Event::Error("There is no such track to add".to_string())),
+                }
+            }
+            Command::RemoveFromQueue(part, index) => {
+                if self.queue.remove(part, index) {
+                    self.queue_changed();
+                }
+            }
+            Command::MoveInQueue { part, from, to } => {
+                if self.queue.move_track(part, from, to) {
+                    self.queue_changed();
+                }
+            }
+            Command::ClearQueue => {
+                self.queue.clear();
+                self.queue_changed();
+            }
+            Command::JumpTo(part, index) => {
+                if let Some(path) = self.queue.jump(part, index) {
+                    self.play(&path);
+                }
+            }
+            Command::SetRepeat(repeat) => {
+                self.queue.repeat = repeat;
+                self.queue_changed();
             }
             Command::Ignore(problem) => self.ignore(&problem, true),
             Command::StopIgnoring(problem) => self.ignore(&problem, false),
@@ -470,7 +692,9 @@ impl Core {
             encodings: library.problems,
         };
         if send_list {
-            self.set_tracks(library.tracks);
+            // A scan that could not open every music folder is not stored; the queue keeps
+            // that folder's tracks too.
+            self.set_tracks(library.tracks, self.stored);
         }
         self.set_problems(problems);
         self.send(Event::ScanFinished {
@@ -495,32 +719,65 @@ impl Core {
         }
     }
 
-    fn set_tracks(&mut self, tracks: Vec<Track>) {
-        let playing = self.current.map(|n| self.tracks[n].path.clone());
+    /// `complete` is false for a list that may lack tracks that still exist: one sent during a
+    /// scan, or one from a scan that could not open a music folder. Such a list leaves the
+    /// queue as it is; its tracks that the list lacks are not shown until they are back.
+    fn set_tracks(&mut self, tracks: Vec<Track>, complete: bool) {
         self.tracks = Arc::new(tracks);
+        self.numbers = numbers(&self.tracks);
         self.send(Event::TrackListChanged(self.tracks.clone()));
-        // The playing track may have a new number in the new list, or be gone from it.
-        self.current = playing.and_then(|path| self.tracks.iter().position(|t| t.path == path));
-        if let Some(number) = self.current {
+        if self.queue == Queue::default() {
+            return;
+        }
+        // Queued tracks may have new numbers in the new list, or be gone from it.
+        let before = self.queue.clone();
+        if complete {
+            self.queue
+                .keep_only(&self.tracks.iter().map(|t| t.path.as_path()).collect());
+        }
+        if let Some(number) = self.playing_number() {
             self.send(Event::TrackChanged(number));
+            // A front-end shows a new track at 0:00; this one is where it was.
+            if !self.loaded {
+                self.send(Event::Position(self.position));
+            }
+        }
+        self.send_queue();
+        if self.queue != before {
+            self.save_queue();
         }
     }
 
-    fn play(&mut self, number: usize) {
-        let Some(track) = self.tracks.get(number) else {
-            self.send(Event::Error(format!("There is no track {number}")));
-            return;
-        };
-        let path = track.path.clone();
-        self.current = Some(number);
-        self.send(Event::TrackChanged(number));
-        self.play = self.player.play(&path);
+    /// Plays the queue's playing track, which is `path`.
+    fn play(&mut self, path: &Path) {
+        self.play_at(path, Duration::ZERO);
     }
 
-    fn next(&self) -> Option<usize> {
-        self.current
-            .map(|n| n + 1)
-            .filter(|&n| n < self.tracks.len())
+    fn play_at(&mut self, path: &Path, start: Duration) {
+        if let Some(number) = self.number_of(path) {
+            self.send(Event::TrackChanged(number));
+        }
+        self.play = self.player.play(path);
+        if start > Duration::ZERO {
+            self.player.seek(start);
+        }
+        self.loaded = true;
+        // Stored as asked: the player has not reached `start` yet.
+        self.position = start;
+        self.send_queue();
+        self.store_queue();
+    }
+
+    fn seek(&mut self, position: Duration) {
+        if self.queue.current().is_none() {
+            return;
+        }
+        if self.loaded {
+            self.player.seek(position);
+        } else {
+            self.position = position;
+            self.send(Event::Position(position));
+        }
     }
 
     fn set_state(&mut self, state: State) {
@@ -538,25 +795,39 @@ impl Core {
         match event {
             // A new play always starts unpaused, even if the previous track was paused.
             PlayerEvent::Started => self.set_state(State::Playing),
-            PlayerEvent::Position(position) => self.send(Event::Position(position)),
-            PlayerEvent::Finished => match self.next() {
-                Some(next) => self.play(next),
+            PlayerEvent::Position(position) => {
+                self.position = position;
+                self.send(Event::Position(position));
+            }
+            PlayerEvent::Finished => match self.queue.advance(true) {
+                Some(path) => self.play(&path),
                 None => {
                     self.player.stop();
-                    self.current = None;
+                    self.loaded = false;
+                    self.position = Duration::ZERO;
                     self.set_state(State::Stopped);
+                    self.queue_changed();
                 }
             },
             PlayerEvent::Error(message) => {
                 self.send(Event::Error(message));
-                // A file that could not be opened leaves nothing playing.
+                // A file that could not be opened leaves nothing playing; the queue keeps it
+                // until skipping broken files comes in step 3.5.
                 if self.player.position().is_none() {
-                    self.current = None;
+                    self.loaded = false;
+                    self.queue.playing = None;
                     self.set_state(State::Stopped);
+                    self.queue_changed();
                 }
             }
         }
     }
+}
+
+fn numbers(tracks: &[Track]) -> HashMap<PathBuf, usize> {
+    (tracks.iter().enumerate())
+        .map(|(n, t)| (t.path.clone(), n))
+        .collect()
 }
 
 #[cfg(feature = "test-internals")]

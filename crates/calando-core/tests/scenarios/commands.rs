@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use calando_core::Track;
 use calando_core::config::{Config, Env};
-use calando_core::control::{self as core, Command, CoreHandle, Event, ScanHold};
+use calando_core::control::{self as core, Command, CoreHandle, Event, QueueView, ScanHold};
 use calando_core::library::Database;
 use calando_core::problems::Problem;
 use calando_core::watch::Watching;
@@ -37,6 +37,10 @@ pub(crate) struct Core {
     pub(crate) problems_mark: usize,
     /// The problem the last step checked, for "it is not marked as ignored".
     pub(crate) checked: Option<Problem>,
+    /// Every Queue changed view, in the order they came.
+    pub(crate) queues_seen: Vec<Arc<QueueView>>,
+    /// How many views had come when the last queue command was sent.
+    pub(crate) queue_mark: usize,
 }
 
 impl std::fmt::Debug for Core {
@@ -90,6 +94,8 @@ impl Core {
             problems_seen: Vec::new(),
             problems_mark: 0,
             checked: None,
+            queues_seen: Vec::new(),
+            queue_mark: 0,
         }
     }
 
@@ -97,6 +103,7 @@ impl Core {
         match event {
             Event::TrackListChanged(tracks) => self.tracks = tracks.clone(),
             Event::ProblemsChanged(problems) => self.problems_seen.push(problems.clone()),
+            Event::QueueChanged(queue) => self.queues_seen.push(queue.clone()),
             _ => {}
         }
     }
