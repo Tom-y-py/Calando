@@ -21,6 +21,7 @@ mod library;
 pub mod player;
 #[cfg(not(feature = "test-internals"))]
 mod player;
+pub mod problems;
 #[cfg(feature = "test-internals")]
 pub mod scan;
 #[cfg(not(feature = "test-internals"))]

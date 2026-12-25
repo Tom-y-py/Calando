@@ -25,6 +25,8 @@ const IMAGE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 pub struct Track {
     pub path: PathBuf,
     pub title: String,
+    /// Whether the title came from a tag; without one it is the file name.
+    pub has_title: bool,
     pub artists: Vec<String>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
@@ -72,6 +74,8 @@ pub struct Problem {
 pub struct Library {
     pub tracks: Vec<Track>,
     pub failed: Vec<Failed>,
+    /// Folders that could not be opened. They are not counted in the progress, which counts files.
+    pub failed_folders: Vec<Failed>,
     pub problems: Vec<Problem>,
 }
 
@@ -91,27 +95,30 @@ pub fn scan(music_folders: &[PathBuf], mut progress: impl FnMut(Progress)) -> Li
         progress(p);
         true
     };
-    rescan(music_folders, &[], Duration::MAX, keep_going, |_| {})
+    rescan(music_folders, &[], &[], Duration::MAX, keep_going, |_| {})
         .expect("a scan that is never stopped finishes")
 }
 
 /// As `scan`, reusing the `known` tracks of folders whose files are all unchanged. The text
 /// encoding is judged per folder, so any new, changed or removed file makes its whole folder
 /// be read again. A file that fails is retried on its own each time: it gives the encoding
-/// guess nothing. `progress` returning false stops the scan, which then gives nothing.
+/// guess nothing. A folder that is not read again keeps its `known_problems`. `progress`
+/// returning false stops the scan, which then gives nothing.
 /// `partial` gets the list so far, unchanged known tracks of later folders included, after
 /// the first folder that was read, then at most every `partial_every`.
 pub fn rescan(
     music_folders: &[PathBuf],
     known: &[Track],
+    known_problems: &[Problem],
     partial_every: Duration,
     mut progress: impl FnMut(Progress) -> bool,
     mut partial: impl FnMut(Vec<Track>),
 ) -> Option<Library> {
     let mut folders = Vec::new();
     let mut scanned = HashSet::new();
+    let mut failed_folders = Vec::new();
     for folder in music_folders {
-        find_audio(folder, &mut scanned, &mut folders);
+        find_audio(folder, &mut scanned, &mut folders, &mut failed_folders);
     }
     let known_paths: HashMap<&Path, &Track> = known.iter().map(|t| (t.path.as_path(), t)).collect();
     let mut known_in_folder: HashMap<&Path, usize> = HashMap::new();
@@ -132,7 +139,10 @@ pub fn rescan(
         .collect();
 
     let total = folders.iter().map(|(_, files, _)| files.len()).sum();
-    let mut library = Library::default();
+    let mut library = Library {
+        failed_folders,
+        ..Library::default()
+    };
     let mut done = 0;
     let mut last_partial: Option<Instant> = None;
     if !progress(Progress {
@@ -211,6 +221,14 @@ pub fn rescan(
                 return None;
             }
         }
+        if !reread {
+            library.problems.extend(
+                known_problems
+                    .iter()
+                    .filter(|p| p.folder == folder)
+                    .cloned(),
+            );
+        }
         if reread {
             finish_folder(&folder, files, folder_art, &mut library);
             if last_partial.is_none_or(|t| t.elapsed() >= partial_every) {
@@ -253,16 +271,25 @@ fn find_audio(
     folder: &Path,
     scanned: &mut HashSet<PathBuf>,
     found: &mut Vec<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
+    failed: &mut Vec<Failed>,
 ) {
+    let mut fail = |e: io::Error| {
+        failed.push(Failed {
+            path: folder.to_path_buf(),
+            reason: folder_reason(&e),
+        })
+    };
     // Links are followed, so the same real folder can be reached twice, or in a loop.
-    let Ok(real) = fs::canonicalize(folder) else {
-        return;
+    let real = match fs::canonicalize(folder) {
+        Ok(real) => real,
+        Err(e) => return fail(e),
     };
     if !scanned.insert(real) {
         return;
     }
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => return fail(e),
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
@@ -289,7 +316,15 @@ fn find_audio(
         .map(|(_, path)| path);
     found.push((folder.to_path_buf(), files, image));
     for subfolder in subfolders {
-        find_audio(&subfolder, scanned, found);
+        find_audio(&subfolder, scanned, found, failed);
+    }
+}
+
+fn folder_reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "No permission to open the folder".to_string(),
+        io::ErrorKind::NotFound => "Folder not found".to_string(),
+        _ => format!("Could not open the folder ({e})"),
     }
 }
 
@@ -579,16 +614,19 @@ fn finish_folder(
     }
 
     for file in files {
-        let title = match &file.tags.title {
-            Some(title) => title.decode(encoding),
-            None => file
-                .path
+        let tagged = (file.tags.title.as_ref())
+            .map(|title| title.decode(encoding))
+            .filter(|title| !title.trim().is_empty());
+        let has_title = tagged.is_some();
+        let title = tagged.unwrap_or_else(|| {
+            file.path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        };
+                .unwrap_or_default()
+        });
         library.tracks.push(Track {
             title,
+            has_title,
             artists: file
                 .tags
                 .artists
@@ -717,6 +755,47 @@ mod tests {
         assert_eq!(read.embedded_art, None);
     }
 
+    #[test]
+    fn a_folder_not_read_again_keeps_its_known_problems_and_only_those() {
+        let (folder, _) = copy_of("Tape Hiss/Neon Rain/01 Neon Rain.mp3", "known-problems");
+        let first = scan(std::slice::from_ref(&folder), |_| {});
+        let known = [
+            Problem {
+                folder: folder.clone(),
+                reason: "kept".to_string(),
+            },
+            Problem {
+                folder: folder.join("elsewhere"),
+                reason: "dropped".to_string(),
+            },
+        ];
+        let again = rescan(
+            std::slice::from_ref(&folder),
+            &first.tracks,
+            &known,
+            Duration::MAX,
+            |_| true,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(again.problems, known[..1]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_music_folder_that_is_gone_is_a_failed_folder_not_found() {
+        let gone = std::env::temp_dir().join(format!("calando-gone-{}", std::process::id()));
+        let library = scan(std::slice::from_ref(&gone), |_| {});
+        assert_eq!(
+            library.failed_folders,
+            [Failed {
+                path: gone,
+                reason: "Folder not found".to_string(),
+            }]
+        );
+        assert!(library.failed.is_empty());
+    }
+
     /// Copies a messy-library file into a fresh folder of its own.
     fn copy_of(file: &str, name: &str) -> (PathBuf, PathBuf) {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -749,6 +828,7 @@ mod tests {
         // A file deleted once the first is counted fails only if it had not been read yet.
         let library = rescan(
             std::slice::from_ref(&folder),
+            &[],
             &[],
             Duration::MAX,
             |p| {

@@ -45,6 +45,23 @@ fn main() {
         "startup: {listed} tracks listed in {:.3} s",
         started.elapsed().as_secs_f64()
     );
+    // A library with no problems sends no Problems changed event.
+    let problems = loop {
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::ProblemsChanged(list)) => break list.len(),
+            Ok(Event::Error(e)) => panic!("{e}"),
+            Ok(_) => {}
+            Err(_) => break 0,
+        }
+    };
+    if problems > 0 {
+        println!(
+            "startup: {problems} problems listed in {:.3} s",
+            started.elapsed().as_secs_f64()
+        );
+    } else {
+        println!("startup: no problems");
+    }
 
     let started = Instant::now();
     core.send(Command::Scan);

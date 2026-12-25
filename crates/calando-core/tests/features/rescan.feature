@@ -6,9 +6,9 @@ Feature: Fast rescans
   files, so when any file in a folder is new, changed or removed, every file in
   that folder is read again; other folders are not.
 
-  Failed files are not stored yet (step 2.6), so each is tried again on every
-  scan, on its own: a failed file gives the encoding guess nothing, so it does
-  not make its folder be read again.
+  A failed file is tried again on every scan, on its own, even though failed
+  files are stored (step 2.6): a failed file gives the encoding guess
+  nothing, so it does not make its folder be read again.
 
   A file that is gone leaves the track list, but its row stays in the database,
   marked as gone, with the same database id. Play counts and playlist entries
@@ -174,7 +174,7 @@ Feature: Fast rescans
       And the core is restarted
       Then a Track list changed event lists 3 tracks
       And a track in it is called "Static Bloom"
-      And the library database records schema version 4
+      And the library database records schema version 5
       When I send Scan
       Then the list has 3 tracks
       And a track in it is called "Static Gloom"

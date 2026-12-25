@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
 
-use crate::scan::{FolderArt, Stamp, Track};
+use crate::problems::{Found, Group, Key};
+use crate::scan::{self, Failed, FolderArt, Stamp, Track};
 
 /// The steps that build the database, in order. Its schema version is how many have run,
 /// kept in SQLite's `user_version`. A new version only ever adds a step at the end.
@@ -46,7 +47,32 @@ pub const SCHEMA: &[&str] = &[
     ALTER TABLE tracks ADD COLUMN folder_art_size INTEGER;
     UPDATE tracks SET modified_ns = NULL, size = NULL WHERE position IS NOT NULL;
 ",
+    // Stored tracks do not say whether their title came from a tag: the next scan reads them again.
+    "
+    ALTER TABLE tracks ADD COLUMN has_title INTEGER NOT NULL DEFAULT 1;
+    UPDATE tracks SET modified_ns = NULL, size = NULL WHERE position IS NOT NULL;
+    CREATE TABLE found_problems (
+        kind TEXT NOT NULL,
+        path BLOB NOT NULL,
+        reason TEXT NOT NULL
+    );
+    CREATE TABLE ignored_problems (
+        problem_group TEXT NOT NULL,
+        subject BLOB NOT NULL,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (problem_group, subject, reason)
+    );
+",
 ];
+
+/// What the database holds: the track list, what the scanner found that the list cannot
+/// show again, and the problems the owner chose to ignore.
+#[derive(Debug, Default)]
+pub(crate) struct Stored {
+    pub tracks: Vec<Track>,
+    pub found: Found,
+    pub ignored: HashSet<Key>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -66,15 +92,15 @@ impl Database {
     /// and no error. A file that is not a usable database (corrupt, or from a newer Calando)
     /// is renamed, never deleted. Any other problem, such as a lock held too long by another
     /// copy or a full disk, is reported and the file left as it is.
-    pub fn load(&self) -> Result<Vec<Track>, String> {
+    pub(crate) fn load(&self) -> Result<Stored, String> {
         match std::fs::metadata(&self.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::default()),
             Err(e) => return Err(self.unavailable(e.to_string())),
             Ok(_) => {}
         }
         let result = self
             .open(OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .and_then(|db| read_tracks(&db).map_err(|e| self.problem(e)));
+            .and_then(|db| read_all(&db).map_err(|e| self.problem(e)));
         result.map_err(|problem| match problem {
             Problem::Unusable(problem) => match self.set_aside() {
                 Ok(name) => {
@@ -89,7 +115,7 @@ impl Database {
     /// Stores the track list, in one transaction. A track keeps its row, and so its id, for
     /// as long as its path is the same. Tracks no longer in the list keep their rows, marked
     /// as gone, so whatever later hangs off the id comes back with the file.
-    pub fn save(&self, tracks: &[Track]) -> Result<(), String> {
+    pub(crate) fn save(&self, tracks: &[Track], found: &Found) -> Result<(), String> {
         let saved = (|| {
             if let Some(folder) = self.path.parent() {
                 std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -97,11 +123,39 @@ impl Database {
             let mut db = self
                 .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
                 .map_err(Problem::into_message)?;
-            write_tracks(&mut db, tracks).map_err(|e| e.to_string())
+            write_tracks(&mut db, tracks, found).map_err(|e| e.to_string())
         })();
         saved.map_err(|e| {
             format!(
                 "Could not save the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// Marks one problem as ignored, or no longer ignored.
+    pub(crate) fn set_ignored(&self, key: &Key, ignored: bool) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            let sql = if ignored {
+                "INSERT OR IGNORE INTO ignored_problems (problem_group, subject, reason)
+                 VALUES (?, ?, ?)"
+            } else {
+                "DELETE FROM ignored_problems
+                 WHERE problem_group = ? AND subject = ? AND reason = ?"
+            };
+            db.execute(sql, params![key.group.name(), key.subject, key.reason])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the ignored problem in the library database {}: {e}",
                 self.path.display()
             )
         })
@@ -201,13 +255,65 @@ impl Problem {
     }
 }
 
+fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
+    let mut found = Found::default();
+    let mut rows = db.prepare("SELECT kind, path, reason FROM found_problems ORDER BY rowid")?;
+    let rows = rows.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            path_from_bytes(row.get(1)?),
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (kind, path, reason) = row?;
+        match kind.as_str() {
+            FAILED_FILE => found.failed.push(Failed { path, reason }),
+            FAILED_FOLDER => found.failed_folders.push(Failed { path, reason }),
+            ENCODING => found.encodings.push(scan::Problem {
+                folder: path,
+                reason,
+            }),
+            _ => {}
+        }
+    }
+    let mut ignored = HashSet::new();
+    let mut rows = db.prepare("SELECT problem_group, subject, reason FROM ignored_problems")?;
+    let rows = rows.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (group, subject, reason) = row?;
+        if let Some(group) = Group::from_name(&group) {
+            ignored.insert(Key {
+                group,
+                subject,
+                reason,
+            });
+        }
+    }
+    Ok(Stored {
+        tracks: read_tracks(db)?,
+        found,
+        ignored,
+    })
+}
+
+const FAILED_FILE: &str = "failed file";
+const FAILED_FOLDER: &str = "failed folder";
+const ENCODING: &str = "encoding";
+
 fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     let mut artists =
         db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
     let mut tracks = db.prepare(
         "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation,
                 modified_ns, size, embedded_art, folder_art_path, folder_art_hash,
-                folder_art_modified_ns, folder_art_size
+                folder_art_modified_ns, folder_art_size, has_title
          FROM tracks WHERE position IS NOT NULL ORDER BY position",
     )?;
     let rows = tracks.query_map([], |row| {
@@ -216,6 +322,7 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
             Track {
                 path: path_from_bytes(row.get(1)?),
                 title: row.get(2)?,
+                has_title: row.get(16)?,
                 artists: Vec::new(),
                 album: row.get(3)?,
                 album_artist: row.get(6)?,
@@ -260,13 +367,27 @@ fn stamp(modified_ns: Option<i64>, size: Option<i64>) -> Option<Stamp> {
 const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5,
     album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11,
     embedded_art = ?12, folder_art_path = ?13, folder_art_hash = ?14,
-    folder_art_modified_ns = ?15, folder_art_size = ?16";
+    folder_art_modified_ns = ?15, folder_art_size = ?16, has_title = ?17";
 
 /// Stores the list in three passes: tracks still at their path keep their row; a new path
 /// takes over a row whose file is gone when they are the only match for each other (a moved
 /// file keeps its modification time, size and length); other new paths get new rows.
-fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
+fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlite::Result<()> {
     let t = db.transaction()?;
+    t.execute("DELETE FROM found_problems", [])?;
+    {
+        let mut add =
+            t.prepare("INSERT INTO found_problems (kind, path, reason) VALUES (?, ?, ?)")?;
+        let failed = found
+            .failed
+            .iter()
+            .map(|f| (FAILED_FILE, &f.path, &f.reason));
+        let folders = (found.failed_folders.iter()).map(|f| (FAILED_FOLDER, &f.path, &f.reason));
+        let encodings = (found.encodings.iter()).map(|p| (ENCODING, &p.folder, &p.reason));
+        for (kind, path, reason) in failed.chain(folders).chain(encodings) {
+            add.execute(params![kind, path_bytes(path), reason])?;
+        }
+    }
     t.execute("UPDATE tracks SET position = NULL", [])?;
     let mut ids = vec![None; tracks.len()];
     {
@@ -313,7 +434,7 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
             }
         }
         let mut take_over = t.prepare(&format!(
-            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?17 RETURNING id"
+            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?18 RETURNING id"
         ))?;
         for (i, track) in tracks.iter().enumerate() {
             if let &[id] = candidates[i]
@@ -329,8 +450,8 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
             "INSERT INTO tracks (path, title, album, number, length_ns, album_artist, disc,
                                  compilation, modified_ns, size, position, embedded_art,
                                  folder_art_path, folder_art_hash, folder_art_modified_ns,
-                                 folder_art_size)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 folder_art_size, has_title)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING id",
         )?;
         let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
@@ -371,19 +492,20 @@ fn values(track: &Track, position: usize) -> Vec<Value> {
         art.map(|a| a.hash.clone()).into(),
         art.and_then(|a| a.stamp).map(|s| s.modified_ns).into(),
         art.and_then(|a| a.stamp).map(|s| s.size as i64).into(),
+        Value::Integer(track.has_title.into()),
     ]
 }
 
 // File names on Linux are bytes, not always valid UTF-8, so they are stored as they are.
 // Windows (later) replaces these two.
 #[cfg(unix)]
-fn path_bytes(path: &Path) -> &[u8] {
+pub(crate) fn path_bytes(path: &Path) -> &[u8] {
     use std::os::unix::ffi::OsStrExt;
     path.as_os_str().as_bytes()
 }
 
 #[cfg(unix)]
-fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     PathBuf::from(std::ffi::OsString::from_vec(bytes))
 }
@@ -406,6 +528,7 @@ mod tests {
         Track {
             path,
             title: "Title".to_string(),
+            has_title: true,
             artists: vec!["One".to_string(), "Two".to_string()],
             album: None,
             album_artist: Some("Album Artist".to_string()),
@@ -430,25 +553,59 @@ mod tests {
     }
 
     #[test]
+    fn found_problems_are_replaced_on_save_and_ignored_ones_kept_until_stopped() {
+        let database = temp_database();
+        let failed = |path: &str, reason: &str| Failed {
+            path: PathBuf::from(path),
+            reason: reason.to_string(),
+        };
+        let found = Found {
+            failed: vec![failed("/music/a.mp3", "File is empty")],
+            failed_folders: vec![failed("/music/locked", "No permission to open the folder")],
+            encodings: vec![scan::Problem {
+                folder: PathBuf::from("/music/old"),
+                reason: "Old text encoding, read as UTF-8".to_string(),
+            }],
+        };
+        database.save(&[], &found).unwrap();
+        let key = Key {
+            group: Group::Art,
+            subject: b"album\0x\0y".to_vec(),
+            reason: "No art".to_string(),
+        };
+        database.set_ignored(&key, true).unwrap();
+        database.set_ignored(&key, true).unwrap();
+        let stored = database.load().unwrap();
+        assert_eq!(stored.found, found);
+        assert_eq!(stored.ignored, HashSet::from([key.clone()]));
+
+        database.save(&[], &Found::default()).unwrap();
+        assert_eq!(database.load().unwrap().found, Found::default());
+        assert_eq!(database.load().unwrap().ignored.len(), 1);
+        database.set_ignored(&key, false).unwrap();
+        assert!(database.load().unwrap().ignored.is_empty());
+    }
+
+    #[test]
     fn a_file_name_that_is_not_utf8_comes_back_unchanged() {
         use std::os::unix::ffi::OsStringExt;
         let database = temp_database();
         let name = std::ffi::OsString::from_vec(b"/music/caf\xe9 \xff.flac".to_vec());
         let tracks = vec![track(PathBuf::from(name))];
-        database.save(&tracks).unwrap();
-        assert_eq!(database.load().unwrap(), tracks);
+        database.save(&tracks, &Found::default()).unwrap();
+        assert_eq!(database.load().unwrap().tracks, tracks);
     }
 
     #[test]
     fn save_refuses_a_database_with_a_newer_schema_version() {
         let database = temp_database();
         database
-            .save(&[track(PathBuf::from("/music/a.flac"))])
+            .save(&[track(PathBuf::from("/music/a.flac"))], &Found::default())
             .unwrap();
         let db = Connection::open(&database.path).unwrap();
         db.pragma_update(None, "user_version", 99).unwrap();
         drop(db);
-        let error = database.save(&[]).unwrap_err();
+        let error = database.save(&[], &Found::default()).unwrap_err();
         assert!(error.contains("newer Calando"), "{error}");
         let db = Connection::open(&database.path).unwrap();
         let count: i64 = db
@@ -461,14 +618,14 @@ mod tests {
     fn a_locked_database_is_reported_and_left_where_it_is() {
         let database = temp_database();
         database
-            .save(&[track(PathBuf::from("/music/a.flac"))])
+            .save(&[track(PathBuf::from("/music/a.flac"))], &Found::default())
             .unwrap();
         let other = Connection::open(&database.path).unwrap();
         other.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let error = database.load().unwrap_err();
         assert!(error.ends_with("it was left as it is"), "{error}");
         other.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(database.load().unwrap().len(), 1);
+        assert_eq!(database.load().unwrap().tracks.len(), 1);
     }
 
     #[test]
@@ -489,10 +646,11 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let tracks = database.load().unwrap();
+        let tracks = database.load().unwrap().tracks;
         let expected = Track {
             path: PathBuf::from("/music/a.flac"),
             title: "A".to_string(),
+            has_title: true,
             artists: vec!["Artist".to_string()],
             album: Some("Album".to_string()),
             album_artist: None,

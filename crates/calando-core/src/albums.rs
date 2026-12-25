@@ -167,11 +167,11 @@ fn is_various(artist: &str) -> bool {
     )
 }
 
-fn trimmed(text: &Option<String>) -> Option<&str> {
+pub(crate) fn trimmed(text: &Option<String>) -> Option<&str> {
     text.as_deref().map(str::trim).filter(|t| !t.is_empty())
 }
 
-fn fold_case(text: &str) -> String {
+pub(crate) fn fold_case(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
@@ -243,6 +243,7 @@ mod tests {
         Track {
             path: PathBuf::from(path),
             title: path.to_string(),
+            has_title: true,
             artists: vec![artist.to_string()],
             album: (!album.is_empty()).then(|| album.to_string()),
             album_artist: album_artist.map(str::to_string),

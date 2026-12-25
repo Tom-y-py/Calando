@@ -235,7 +235,9 @@ def build_file(f, art_cache):
     path = MESSY / f["path"]
     path.parent.mkdir(parents=True, exist_ok=True)
     kind = f.get("kind")
-    if kind == "text":
+    if kind == "folder":
+        path.mkdir(exist_ok=True)
+    elif kind == "text":
         path.write_text("Not music.\n")
     elif kind == "image":
         shutil.copyfile(art_cache.image(f["art"], path.suffix), path)
@@ -250,7 +252,8 @@ def build_file(f, art_cache):
         art = art_cache.image(f["art"]) if "art" in f else None
         TAGGERS[path.suffix.lower()](path, f, art)
     if f.get("mode") == "unreadable":
-        path.chmod(0)
+        # A folder keeps its search bit, so the files in it can still be checked by path.
+        path.chmod(0o300 if kind == "folder" else 0)
 
 
 # --- Reading back --------------------------------------------------------
@@ -318,6 +321,8 @@ def check_file(f):
         return ["missing"]
     if f.get("mode") == "unreadable":
         return [] if not os.access(path, os.R_OK) else ["still readable"]
+    if kind == "folder":
+        return [] if path.is_dir() else ["not a folder"]
     if kind in ("text", "image"):
         return [] if path.stat().st_size > 0 else ["empty"]
     if f.get("content") == "garbage":
@@ -360,6 +365,12 @@ def check_file(f):
 def remove_tree(folder):
     if not folder.exists():
         return
+    # Locked folders are opened first, top down, so their files can be reached.
+    for root, dirs, _ in os.walk(folder):
+        for d in dirs:
+            p = Path(root, d)
+            if not p.is_symlink():
+                p.chmod(0o755)
     for p in folder.rglob("*"):
         if not p.is_symlink() and p.is_file():
             p.chmod(0o644)

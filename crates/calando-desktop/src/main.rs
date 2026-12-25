@@ -118,6 +118,8 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_time_text(time_text(Duration::ZERO, length).into());
                     })
                 }
+                // The problems screen comes in milestone 5.
+                Event::ProblemsChanged(_) => continue,
                 Event::Playing => Box::new(|app| app.set_playing(true)),
                 Event::Paused => Box::new(|app| app.set_playing(false)),
                 Event::Stopped => Box::new(|app| {
