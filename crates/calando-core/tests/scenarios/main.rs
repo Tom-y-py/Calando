@@ -1,0 +1,39 @@
+use cucumber::World;
+
+use world::Calando;
+
+mod art;
+mod commands;
+mod config;
+mod grouping;
+mod library;
+mod playback;
+mod problems;
+mod rescan;
+mod scan;
+mod version;
+mod watch;
+mod world;
+
+fn main() {
+    let features = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/features");
+    // Scenarios that play sound need PipeWire, which the sandbox blocks: tools/audio-check.py
+    // runs them, one at a time so they do not disturb each other's timing.
+    let audio = std::env::var_os("CALANDO_AUDIO").is_some();
+    let cucumber = Calando::cucumber().fail_on_skipped();
+    let cucumber = if audio {
+        cucumber.max_concurrent_scenarios(1)
+    } else {
+        cucumber
+    };
+    futures::executor::block_on(cucumber.filter_run_and_exit(
+        features,
+        move |feature, rule, scenario| {
+            let tagged = |tags: &[String]| tags.iter().any(|t| t == "audio");
+            audio
+                || !(tagged(&feature.tags)
+                    || rule.is_some_and(|r| tagged(&r.tags))
+                    || tagged(&scenario.tags))
+        },
+    ));
+}

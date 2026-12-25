@@ -202,6 +202,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Goal:** `crates/calando-core/tests/scenarios.rs` (about 2,900 lines after step 2.5) is split into one file of step code per area (config, scan, playback, commands, library, grouping, rescan, watch, art, problems) plus a shared file for the test world and helpers, so a step's work reads only the part it touches. Added 2026-12-25 at the owner's request, after Bash output and whole-file reads filled a quarter of a session's context.
 - **Done when:** the same scenarios pass with the same counts (`tools/scenarios.sh` summary before and after), no feature file and no step text changes, `tools/check.sh` passes.
 - **Not in this step:** changing what any step checks.
+- **Done (2026-12-25):** `crates/calando-core/tests/scenarios/`: `main.rs` (runs cucumber), `world.rs` (the test world and shared helpers), and one file per area, plus `version.rs` for the version feature. Code moved unchanged; only `pub(crate)` and `use` lines were added where another file needs an item. Summary before and after: 138 scenarios, 772 steps, all passed; 210 step attributes in both. `tools/check.sh` passes, run outside the sandbox because a sandboxed command reset `test-data/messy/Misc/Locked Folder` from mode 0300 to 0755 (sandbox issue reported to the owner). Reviewed by a reviewer agent and `/code-review`: no findings; `Restart` stays in `library.rs`, where it was.
 
 ## Milestone 3: Playback in depth
 
