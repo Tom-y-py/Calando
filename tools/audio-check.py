@@ -43,7 +43,8 @@ def check_unchanged():
         path = SOUNDS / "seek" / f"noise-48000-{bits}.flac"
         expected = decode_exact(SOUNDS / "masters" / f"noise-48000-{bits}.wav", bits)
         # Only the 10 s 24-bit file is played to the end; the 90 s one from 80 s on.
-        args = [path] if bits == 24 else [path, "--seek", 80]
+        # Album, the default, must leave an untagged file untouched.
+        args = [path, "--levelling", "album"] + ([] if bits == 24 else ["--seek", 80])
         audio, player = record(args, seconds=30)
         result = compare_exact(audio, expected, bits)
         result["pass"] = result["pass"] and player.returncode == 0
@@ -142,6 +143,73 @@ def check_mono():
     return [("mono arrives sample for sample on both sides", result)]
 
 
+def level_db(audio, ref):
+    """How much louder the recording is than the source, in dB, over 5 s after the start."""
+    start = first_sound(audio)
+    if start is None:
+        return None
+    a = start + RATE // 2
+    lag, score = find_lag(audio[a:a + RATE // 2], ref)
+    n = min(5 * RATE, len(audio) - a, len(ref) - lag)
+    rec, src = audio[a:a + n].astype(np.float64), ref[lag:lag + n].astype(np.float64)
+    return 20 * np.log10(np.sqrt(np.mean(rec ** 2)) / np.sqrt(np.mean(src ** 2))), score
+
+
+LEVELS = [
+    # file, levelling, volume, expected dB
+    ("levels/rg-both.flac", "album", 100, -3.0),
+    ("levels/rg-both.flac", "track", 100, -6.0),
+    ("levels/rg-both.mp3", "album", 100, -3.0),
+    ("levels/rg-track-only.flac", "album", 100, -6.0),
+    ("levels/rg-loud.flac", "album", 100, 20 * np.log10(1 / 0.8)),
+    ("levels/r128.opus", "album", 100, -5.0),
+    ("seek/noise-48000-24.flac", "off", 50, 20 * np.log10(0.125)),
+    ("levels/rg-both.flac", "album", 50, -3.0 + 20 * np.log10(0.125)),
+]
+
+
+def check_levels():
+    results = []
+    for name, levelling, volume, want in LEVELS:
+        path = SOUNDS / name
+        audio, player = record([path, "--levelling", levelling, "--volume", volume], seconds=30)
+        measured = level_db(audio, decode(path))
+        if measured is None:
+            results.append((f"{name} {levelling} {volume}%", {"pass": False, "reason": "silence"}))
+            continue
+        got, score = measured
+        clipped = int(np.count_nonzero(np.abs(audio) > 1.0))
+        results.append((f"{name}, levelling {levelling}, volume {volume}%: {want:+.2f} dB", {
+            "pass": bool(abs(got - want) <= 0.1 and score > 0.99 and clipped == 0
+                         and player.returncode == 0),
+            "measured_db": round(float(got), 3), "match": round(score, 4), "clipped_samples": clipped}))
+    # Levelling off leaves a tagged file untouched.
+    path = SOUNDS / "levels" / "rg-both.flac"
+    audio, player = record([path, "--levelling", "off"], seconds=30)
+    result = compare_exact(audio, decode_exact(path, 24), 24)
+    result["pass"] = result["pass"] and player.returncode == 0
+    results.append(("rg-both.flac with levelling off arrives sample for sample", result))
+    return results
+
+
+def check_mute():
+    """Muted for the first 3 s, then unmuted: the sound comes back 3 s into the file, at full level."""
+    path = SOUNDS / "seek" / "noise-48000-24.flac"
+    ref = decode_exact(path, 24)
+    audio, player = record([path, "--mute-until", 3], seconds=30)
+    start = first_sound(audio)
+    if start is None:
+        return [("mute silences the sound, unmute brings it back", {"pass": False, "reason": "silence"})]
+    probe = start + RATE // 2
+    lag, score = find_lag(audio[probe:probe + RATE // 2], ref)
+    came_back = (lag - RATE // 2) / RATE
+    level = level_db(audio, ref)[0]
+    return [("mute silences the sound, unmute brings it back", {
+        "pass": bool(2.9 <= came_back <= 3.2 and score > 0.99 and abs(level) <= 0.01
+                     and player.returncode == 0),
+        "sound_came_back_at_s": round(came_back, 3), "level_after_db": round(float(level), 4)})]
+
+
 # AAC (.m4a) gets its gapless fix in step 3.6.
 GAPLESS = ["flac", "wav", "mp3-cbr320", "mp3-vbr-v2", "alac", "vorbis", "opus"]
 
@@ -185,7 +253,8 @@ def main():
         if scenarios.returncode != 0:
             print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
             failed += 1
-        for name, result in check_unchanged() + check_seek() + check_rates() + check_mono() + check_gapless():
+        for name, result in (check_unchanged() + check_seek() + check_rates() + check_mono() + check_levels()
+                             + check_mute() + check_gapless()):
             ok = result.pop("pass")
             failed += not ok
             print(("PASS" if ok else "FAIL") + f"  {name}  {result}")

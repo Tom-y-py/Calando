@@ -17,6 +17,7 @@ fn main() {
     let database = data.join("library.db");
     let config = || Config {
         music_folders: vec![folder.clone()],
+        ..Config::default()
     };
 
     let started = Instant::now();

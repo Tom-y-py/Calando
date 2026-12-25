@@ -11,6 +11,10 @@ mod art;
 pub mod config;
 pub mod control;
 mod convert;
+#[cfg(feature = "test-internals")]
+pub mod gain;
+#[cfg(not(feature = "test-internals"))]
+mod gain;
 
 // Front-ends use only `control` (commands and events) and `config`. The scenario tests and the
 // audio check's example player reach the internals through the `test-internals` feature.

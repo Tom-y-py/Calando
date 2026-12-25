@@ -75,6 +75,12 @@ fn no_music_folders(world: &mut Calando) {
     assert_eq!(world.music_folders(), [] as [PathBuf; 0]);
 }
 
+#[then(regex = r"^volume levelling is (off|track|album)$")]
+fn volume_levelling(world: &mut Calando, name: String) {
+    let config = world.config.as_ref().expect("config was read");
+    assert_eq!(config.volume_levelling.name(), name);
+}
+
 #[then("there are no warnings")]
 fn no_warnings(world: &mut Calando) {
     assert_eq!(world.warning_lines(), Vec::<String>::new());

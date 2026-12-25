@@ -41,6 +41,9 @@ pub(crate) struct Core {
     pub(crate) queues_seen: Vec<Arc<QueueView>>,
     /// How many views had come when the last queue command was sent.
     pub(crate) queue_mark: usize,
+    /// Every Volume changed event, as (percent, muted), and where the last command's begin.
+    pub(crate) volumes_seen: Vec<(u8, bool)>,
+    pub(crate) volume_mark: usize,
 }
 
 impl std::fmt::Debug for Core {
@@ -72,6 +75,7 @@ impl Core {
     ) -> Self {
         let config = Config {
             music_folders: folders.clone(),
+            ..Config::default()
         };
         let (handle, events) = core::start_with_database(
             config,
@@ -96,6 +100,8 @@ impl Core {
             checked: None,
             queues_seen: Vec::new(),
             queue_mark: 0,
+            volumes_seen: Vec::new(),
+            volume_mark: 0,
         }
     }
 
@@ -104,6 +110,7 @@ impl Core {
             Event::TrackListChanged(tracks) => self.tracks = tracks.clone(),
             Event::ProblemsChanged(problems) => self.problems_seen.push(problems.clone()),
             Event::QueueChanged(queue) => self.queues_seen.push(queue.clone()),
+            Event::VolumeChanged { volume, muted } => self.volumes_seen.push((*volume, *muted)),
             _ => {}
         }
     }

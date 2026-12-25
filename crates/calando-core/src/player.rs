@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -18,7 +18,9 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
+use crate::config::Levelling;
 use crate::convert::{Converter, OUT_CHANNELS};
+use crate::gain;
 
 /// Room for about 2.7 s at 48 kHz (the output is always stereo).
 const BUFFER_SAMPLES: usize = 1 << 18;
@@ -47,6 +49,9 @@ pub struct Player {
     sink: Sink,
     plays: u64,
     session: Option<Session>,
+    /// The factor the output multiplies by, as f32 bits; kept across plays.
+    volume: Arc<AtomicU32>,
+    levelling: Levelling,
 }
 
 impl Player {
@@ -55,7 +60,19 @@ impl Player {
             sink: Arc::new(sink),
             plays: 0,
             session: None,
+            volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            levelling: Levelling::Off,
         }
+    }
+
+    /// Takes effect at once, faded over one output block so it does not click.
+    pub fn set_volume(&mut self, factor: f32) {
+        self.volume.store(factor.to_bits(), Ordering::Release);
+    }
+
+    /// Takes effect from the next file opened.
+    pub fn set_levelling(&mut self, levelling: Levelling) {
+        self.levelling = levelling;
     }
 
     /// Starts a file and returns its play number. Events from earlier plays can still be on
@@ -65,7 +82,7 @@ impl Player {
         self.plays += 1;
         let (sink, play) = (self.sink.clone(), self.plays);
         let events: Events = Arc::new(move |event| sink(play, event));
-        match Session::start(path, events.clone()) {
+        match Session::start(path, events.clone(), self.volume.clone(), self.levelling) {
             Ok(session) => self.session = Some(session),
             Err(e) => events(PlayerEvent::Error(e)),
         }
@@ -119,6 +136,8 @@ enum Command {
 struct Shared {
     /// The output's sample rate; all frame counts here are at this rate.
     rate: u32,
+    levelling: Levelling,
+    volume: Arc<AtomicU32>,
     /// Frames the output has played.
     played: AtomicU64,
     /// `played` minus this is the position in the file, in frames.
@@ -162,11 +181,18 @@ struct Session {
 }
 
 impl Session {
-    fn start(path: &Path, events: Events) -> Result<Self, String> {
-        let file = OpenFile::open(path)?;
+    fn start(
+        path: &Path,
+        events: Events,
+        volume: Arc<AtomicU32>,
+        levelling: Levelling,
+    ) -> Result<Self, String> {
+        let file = OpenFile::open(path, levelling)?;
         let (device, rate) = output_device()?;
         let shared = Arc::new(Shared {
             rate,
+            levelling,
+            volume,
             played: AtomicU64::new(0),
             start: AtomicI64::new(0),
             end: AtomicU64::new(u64::MAX),
@@ -220,10 +246,12 @@ struct OpenFile {
     rate: u32,
     channels: usize,
     layout: Channels,
+    /// The ReplayGain factor its samples are multiplied by.
+    gain: f32,
 }
 
 impl OpenFile {
-    fn open(path: &Path) -> Result<Self, String> {
+    fn open(path: &Path, levelling: Levelling) -> Result<Self, String> {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let file = File::open(path).map_err(|e| fail(&e))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -260,6 +288,7 @@ impl OpenFile {
             .filter(|c| c.count() > 0)
             .ok_or_else(|| fail(&"unknown channels"))?;
         let channels = layout.count();
+        let header_gain = params.extra_data.as_deref().map_or(1.0, gain::opus_header);
         let decoder = codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| fail(&e))?;
@@ -272,6 +301,7 @@ impl OpenFile {
             rate,
             channels,
             layout,
+            gain: gain::level(path, levelling) * header_gain,
         })
     }
 
@@ -313,6 +343,8 @@ fn open_output(
     events: Events,
 ) -> Result<cpal::Stream, String> {
     let channels = OUT_CHANNELS;
+    // The factor last used; a change fades from it to the new one over one block.
+    let mut volume = f32::from_bits(shared.volume.load(Ordering::Acquire));
     let config = cpal::StreamConfig {
         channels: channels as cpal::ChannelCount,
         sample_rate: rate,
@@ -340,6 +372,20 @@ fn open_output(
                     data[..a.len()].copy_from_slice(a);
                     data[a.len()..a.len() + b.len()].copy_from_slice(b);
                     chunk.commit_all();
+                }
+                let target = f32::from_bits(shared.volume.load(Ordering::Acquire));
+                let frames = available / channels;
+                if frames > 0 && (target != 1.0 || volume != 1.0) {
+                    let step = (target - volume) / frames as f32;
+                    for (i, frame) in data[..available].chunks_exact_mut(channels).enumerate() {
+                        let g = if i + 1 == frames {
+                            target
+                        } else {
+                            volume + step * (i + 1) as f32
+                        };
+                        frame.iter_mut().for_each(|s| *s *= g);
+                    }
+                    volume = target;
                 }
                 data[available..].fill(0.0);
                 shared
@@ -413,6 +459,7 @@ fn decode(
     let mut ended = false;
     let mut taken_version = 0;
     let mut convert = file.converter(shared.rate);
+    let mut gains = Gains::new(file.gain);
     let mut converted: Vec<f32> = Vec::new();
     // What the converter held back has gone to the output: a file that follows needs a new one.
     let mut finished = false;
@@ -431,9 +478,10 @@ fn decode(
                 if let Some((_, path)) = gone_on {
                     give_back(&shared, path, taken_version);
                     decoding = playing.clone();
-                    match OpenFile::open(&playing) {
+                    match OpenFile::open(&playing, shared.levelling) {
                         Ok(opened) => {
                             convert = opened.converter(shared.rate);
+                            gains = Gains::new(opened.gain);
                             file = opened;
                         }
                         Err(e) => {
@@ -453,6 +501,7 @@ fn decode(
                         decoded_all = seeked.past_end;
                         ended = false;
                         convert.reset();
+                        gains = Gains::new(file.gain);
                         finished = false;
                         shared.end.store(u64::MAX, Ordering::Release);
                     }
@@ -487,7 +536,14 @@ fn decode(
                     let follows = !finished && convert.takes(opened.rate, &opened.layout);
                     let held = if follows { convert.held() } else { 0 };
                     if !follows && !finished {
-                        match finish(&mut convert, &mut converted, &mut producer, &shared) {
+                        match finish(
+                            &mut convert,
+                            &gains,
+                            pushed,
+                            &mut converted,
+                            &mut producer,
+                            &shared,
+                        ) {
                             Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
                             Pushed::Interrupted => {
                                 // The converter gave its end away; the seek starts it afresh.
@@ -498,8 +554,12 @@ fn decode(
                             Pushed::Quit => return,
                         }
                     }
-                    if !follows {
+                    if follows {
+                        gains.before = Some((pushed + held, gains.now));
+                        gains.now = opened.gain;
+                    } else {
                         convert = opened.converter(shared.rate);
+                        gains = Gains::new(opened.gain);
                     }
                     finished = false;
                     if ended {
@@ -517,7 +577,14 @@ fn decode(
                 }
                 if !ended {
                     if !finished {
-                        match finish(&mut convert, &mut converted, &mut producer, &shared) {
+                        match finish(
+                            &mut convert,
+                            &gains,
+                            pushed,
+                            &mut converted,
+                            &mut producer,
+                            &shared,
+                        ) {
                             Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
                             Pushed::Interrupted => {
                                 finished = true;
@@ -559,6 +626,7 @@ fn decode(
         skip_frames -= skip as u64;
         converted.clear();
         convert.convert(&samples[skip * channels..], &mut converted);
+        gains.apply(&mut converted, pushed);
         match push(&mut producer, &converted, &shared) {
             Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
             // The rest of this packet is dropped; the command that interrupted is a seek.
@@ -575,7 +643,7 @@ fn go_on(shared: &Shared) -> Option<(PathBuf, OpenFile, u64)> {
         let mut next = shared.next.lock().expect("next");
         (next.path.take()?, next.version)
     };
-    let opened = OpenFile::open(&path).ok()?;
+    let opened = OpenFile::open(&path, shared.levelling).ok()?;
     Some((path, opened, version))
 }
 
@@ -590,13 +658,51 @@ fn give_back(shared: &Shared, path: PathBuf, version: u64) {
 /// Sends the output what the converter still holds at the end of a file.
 fn finish(
     convert: &mut Converter,
+    gains: &Gains,
+    pushed: u64,
     converted: &mut Vec<f32>,
     producer: &mut Producer<f32>,
     shared: &Shared,
 ) -> Pushed {
     converted.clear();
     convert.finish(converted);
+    gains.apply(converted, pushed);
     push(producer, converted, shared)
+}
+
+/// The ReplayGain factor for the output: the file's, or before a frame where a file going on
+/// in the same converter starts, the one before it.
+struct Gains {
+    now: f32,
+    before: Option<(u64, f32)>,
+}
+
+impl Gains {
+    fn new(gain: f32) -> Self {
+        Self {
+            now: gain,
+            before: None,
+        }
+    }
+
+    /// Multiplies output samples whose first frame is number `at`.
+    fn apply(&self, samples: &mut [f32], at: u64) {
+        let split = match self.before {
+            Some((until, gain)) if until > at => {
+                let n = ((until - at) as usize * OUT_CHANNELS).min(samples.len());
+                scale(&mut samples[..n], gain);
+                n
+            }
+            _ => 0,
+        };
+        scale(&mut samples[split..], self.now);
+    }
+}
+
+fn scale(samples: &mut [f32], gain: f32) {
+    if gain != 1.0 {
+        samples.iter_mut().for_each(|s| *s *= gain);
+    }
 }
 
 /// Drops what the output holds and returns the frames played, where the file now ends.
@@ -706,5 +812,28 @@ fn watch(shared: Arc<Shared>, events: Events) {
             last_position = Instant::now();
             events(PlayerEvent::Position(shared.position()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gains_switch_at_the_boundary_frame() {
+        let gains = Gains {
+            now: 0.5,
+            before: Some((12, 2.0)),
+        };
+        // Frames 10 to 14 in stereo: 10 and 11 belong to the file before.
+        let mut samples = vec![1.0; 10];
+        gains.apply(&mut samples, 10);
+        assert_eq!(samples, [2.0, 2.0, 2.0, 2.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+        let mut later = vec![1.0; 4];
+        gains.apply(&mut later, 12);
+        assert_eq!(later, [0.5; 4]);
+        let mut all_before = vec![1.0; 4];
+        gains.apply(&mut all_before, 0);
+        assert_eq!(all_before, [2.0; 4]);
     }
 }

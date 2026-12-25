@@ -83,6 +83,13 @@ pub const SCHEMA: &[&str] = &[
         repeat TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE volume (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        percent INTEGER NOT NULL,
+        muted INTEGER NOT NULL
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -95,6 +102,8 @@ pub(crate) struct Stored {
     pub ignored: HashSet<Key>,
     pub queue: Queue,
     pub position: Duration,
+    /// Percent and muted, if a volume was ever set.
+    pub volume: Option<(u8, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +212,29 @@ impl Database {
         saved.map_err(|e| {
             format!(
                 "Could not save the queue in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    pub(crate) fn save_volume(&self, percent: u8, muted: bool) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            db.execute(
+                "INSERT OR REPLACE INTO volume (only_row, percent, muted) VALUES (1, ?, ?)",
+                params![percent, muted],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the volume in the library database {}: {e}",
                 self.path.display()
             )
         })
@@ -344,12 +376,19 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         }
     }
     let (queue, position) = read_queue(db)?;
+    let volume = db
+        .query_row("SELECT percent, muted FROM volume", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+        })
+        .optional()?
+        .map(|(percent, muted)| (percent.clamp(0, 100) as u8, muted));
     Ok(Stored {
         tracks: read_tracks(db)?,
         found,
         ignored,
         queue,
         position,
+        volume,
     })
 }
 

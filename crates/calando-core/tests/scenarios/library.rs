@@ -14,13 +14,14 @@ use crate::scan::messy_library;
 use crate::world::*;
 
 /// The current schema plus a test-only step, to check that an older database is upgraded.
-static TEST_SCHEMA_7: [&str; 7] = [
+static TEST_SCHEMA_8: [&str; 8] = [
     SCHEMA[0],
     SCHEMA[1],
     SCHEMA[2],
     SCHEMA[3],
     SCHEMA[4],
     SCHEMA[5],
+    SCHEMA[6],
     "ALTER TABLE tracks ADD COLUMN test_extra INTEGER",
 ];
 
@@ -139,9 +140,9 @@ fn restart_core(world: &mut Calando) {
     world.restart_core_with(|_| {});
 }
 
-#[when("the core is restarted with a test schema version 7 that adds a column")]
-fn restart_core_schema_7(world: &mut Calando) {
-    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_7);
+#[when("the core is restarted with a test schema version 8 that adds a column")]
+fn restart_core_schema_8(world: &mut Calando) {
+    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_8);
 }
 
 #[when(expr = "the file of {string} is deleted")]
@@ -184,6 +185,15 @@ fn no_track_called(world: &mut Calando, title: String) {
 #[then(expr = "no event arrives within {int} s")]
 fn no_event_within(world: &mut Calando, secs: u64) {
     let event = world.core().wait_for(Duration::from_secs(secs), |_| true);
+    assert_eq!(event, None);
+}
+
+/// The volume is reported at every start, before any library event.
+#[then(expr = "no event but Volume changed arrives within {int} s")]
+fn no_event_but_volume_within(world: &mut Calando, secs: u64) {
+    let event = world.core().wait_for(Duration::from_secs(secs), |e| {
+        !matches!(e, Event::VolumeChanged { .. })
+    });
     assert_eq!(event, None);
 }
 

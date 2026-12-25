@@ -9,8 +9,8 @@ Feature: Reading the config
   line and column point at the value that is wrong. Calando prints warnings to
   error output; the status strip and settings page show them from milestone 6.
 
-  Step 1.1 reads only music_folders. The other settings already designed
-  (theme, volume_levelling, [keys], [eq]) are known names, so they never give
+  Step 1.1 reads music_folders, step 3.4 volume_levelling. The other settings
+  already designed (theme, [keys], [eq]) are known names, so they never give
   an "unknown setting" warning; their values are checked when they are built.
 
   Rule: The config folder is $XDG_CONFIG_HOME/calando, else ~/.config/calando
@@ -214,3 +214,50 @@ Feature: Reading the config
         """
         ~/.config/calando/config.toml: cannot be read (permission denied). All settings use their defaults.
         """
+
+  Rule: volume_levelling is "off", "track" or "album"; album when unset or wrong
+
+    Scenario: Album is the default
+      Given XDG_CONFIG_HOME is not set
+      And "~/.config/calando/config.toml" contains:
+        """
+        music_folders = []
+        """
+      When Calando reads its config
+      Then volume levelling is album
+      And there are no warnings
+
+    Scenario Outline: Each value is read
+      Given XDG_CONFIG_HOME is not set
+      And "~/.config/calando/config.toml" contains:
+        """
+        volume_levelling = "<value>"
+        """
+      When Calando reads its config
+      Then volume levelling is <value>
+      And there are no warnings
+
+      Examples:
+        | value |
+        | off   |
+        | track |
+        | album |
+
+    Scenario Outline: A wrong value gives a warning and album
+      Given XDG_CONFIG_HOME is not set
+      And "~/.config/calando/config.toml" contains:
+        """
+        volume_levelling = <value>
+        """
+      When Calando reads its config
+      Then volume levelling is album
+      And the only warning is:
+        """
+        ~/.config/calando/config.toml:1:20: volume_levelling must be "off", "track" or "album"; "album" is used
+        """
+
+      Examples:
+        | value   |
+        | "loud"  |
+        | "Album" |
+        | 3       |

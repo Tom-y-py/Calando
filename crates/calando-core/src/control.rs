@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::albums;
 use crate::art;
 use crate::config::Config;
+use crate::gain;
 use crate::library::Database;
 use crate::player::{Player, PlayerEvent};
 use crate::problems::{self, Found, Key, Problem};
@@ -48,6 +49,10 @@ pub enum Command {
     /// Plays track `index` of a part, skipping the ones before it in that part.
     JumpTo(QueuePart, usize),
     SetRepeat(Repeat),
+    /// Percent, 0 to 100; more counts as 100.
+    SetVolume(u8),
+    /// Silences the sound and keeps the volume, or brings it back.
+    SetMute(bool),
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
@@ -67,6 +72,11 @@ pub enum Event {
     /// The number of the track now playing, in the latest track list.
     TrackChanged(usize),
     QueueChanged(Arc<QueueView>),
+    /// Sent at the start and after every change.
+    VolumeChanged {
+        volume: u8,
+        muted: bool,
+    },
     Playing,
     Paused,
     Stopped,
@@ -270,6 +280,12 @@ struct Core {
     /// The player's number for the current play; events from older plays are dropped.
     play: u64,
     state: State,
+    volume: u8,
+    muted: bool,
+    /// The volume changed since it was last stored.
+    volume_changed: bool,
+    /// A volume save failed and was reported; the next failures are not.
+    volume_unsaved: bool,
 }
 
 impl Core {
@@ -281,12 +297,13 @@ impl Core {
         input: Sender<Input>,
         events: Sender<Event>,
     ) -> Self {
-        let player = {
+        let mut player = {
             let input = input.clone();
             Player::new(move |play, event| {
                 let _ = input.send(Input::Player(play, event));
             })
         };
+        player.set_levelling(config.volume_levelling);
         Self {
             music_folders: config.music_folders,
             database,
@@ -311,6 +328,10 @@ impl Core {
             queue_unsaved: false,
             play: 0,
             state: State::Stopped,
+            volume: 100,
+            muted: false,
+            volume_changed: false,
+            volume_unsaved: false,
         }
     }
 
@@ -345,6 +366,7 @@ impl Core {
                     if self.queue != Queue::default() {
                         self.save_queue();
                     }
+                    self.store_volume();
                     if let Some((stop, scan)) = self.scan.take() {
                         stop.store(true, Ordering::Relaxed);
                         let _ = scan.join();
@@ -368,10 +390,43 @@ impl Core {
                 self.found = stored.found;
                 self.set_problems(problems);
                 self.restore_queue(stored.queue, stored.position);
+                if let Some((volume, muted)) = stored.volume {
+                    (self.volume, self.muted) = (volume, muted);
+                }
             }
             Err(message) => {
                 self.stored = false;
                 self.send(Event::Error(message));
+            }
+        }
+        self.apply_volume();
+    }
+
+    fn apply_volume(&mut self) {
+        let factor = if self.muted {
+            0.0
+        } else {
+            gain::volume(self.volume)
+        };
+        self.player.set_volume(factor);
+        self.send(Event::VolumeChanged {
+            volume: self.volume,
+            muted: self.muted,
+        });
+    }
+
+    /// Stored with the queue, not at every change: a dragged slider sends many changes, and
+    /// a save can wait seconds while a scan writes the database.
+    fn store_volume(&mut self) {
+        if !self.stored || !self.volume_changed {
+            return;
+        }
+        match self.database.save_volume(self.volume, self.muted) {
+            Ok(()) => (self.volume_changed, self.volume_unsaved) = (false, false),
+            Err(message) => {
+                if !std::mem::replace(&mut self.volume_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
             }
         }
     }
@@ -439,6 +494,7 @@ impl Core {
         if !self.stored {
             return;
         }
+        self.store_volume();
         let lists = (&self.queue.added, &self.queue.from);
         let changed = self
             .saved_lists
@@ -544,6 +600,16 @@ impl Core {
             Command::SetRepeat(repeat) => {
                 self.queue.repeat = repeat;
                 self.queue_changed();
+            }
+            Command::SetVolume(volume) => {
+                self.volume = volume.min(100);
+                self.volume_changed = true;
+                self.apply_volume();
+            }
+            Command::SetMute(muted) => {
+                self.muted = muted;
+                self.volume_changed = true;
+                self.apply_volume();
             }
             Command::Ignore(problem) => self.ignore(&problem, true),
             Command::StopIgnoring(problem) => self.ignore(&problem, false),

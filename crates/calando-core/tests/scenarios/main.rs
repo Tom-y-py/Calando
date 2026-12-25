@@ -13,6 +13,7 @@ mod queue;
 mod rescan;
 mod scan;
 mod version;
+mod volume;
 mod watch;
 mod world;
 

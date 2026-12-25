@@ -88,6 +88,27 @@ impl Env {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub music_folders: Vec<PathBuf>,
+    pub volume_levelling: Levelling,
+}
+
+/// Which ReplayGain values level the volume (`docs/design.md`, settings page).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Levelling {
+    Off,
+    Track,
+    /// Album values, or the track's when the file has none.
+    #[default]
+    Album,
+}
+
+impl Levelling {
+    pub fn name(self) -> &'static str {
+        match self {
+            Levelling::Off => "off",
+            Levelling::Track => "track",
+            Levelling::Album => "album",
+        }
+    }
 }
 
 /// A problem found while reading the config. Shown as "file:line:column: message",
@@ -166,12 +187,29 @@ impl Reader<'_> {
         for (key, value) in &table {
             match key.get_ref().as_ref() {
                 "music_folders" => config.music_folders = self.music_folders(value),
+                "volume_levelling" => config.volume_levelling = self.volume_levelling(value),
                 name if KNOWN_SETTINGS.contains(&name) => {}
                 name => self.warn(key.span(), format!("unknown setting \"{name}\"; ignored")),
             }
         }
         self.warnings.sort_by_key(|w| w.position);
         (config, self.warnings)
+    }
+
+    fn volume_levelling(&mut self, value: &Spanned<DeValue>) -> Levelling {
+        let all = [Levelling::Off, Levelling::Track, Levelling::Album];
+        let found = match value.get_ref() {
+            DeValue::String(name) => all.into_iter().find(|l| l.name() == name.as_ref()),
+            _ => None,
+        };
+        found.unwrap_or_else(|| {
+            self.warn(
+                value.span(),
+                "volume_levelling must be \"off\", \"track\" or \"album\"; \"album\" is used"
+                    .to_string(),
+            );
+            Levelling::default()
+        })
     }
 
     fn music_folders(&mut self, value: &Spanned<DeValue>) -> Vec<PathBuf> {

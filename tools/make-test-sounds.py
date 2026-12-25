@@ -168,6 +168,31 @@ def main():
         "master": str(masters[(48000, 16)][0].relative_to(OUT)),
     })
 
+    # ReplayGain test files: 10 s of the 48 kHz 24-bit master (peak 0.5) with gain tags.
+    levels_dir = OUT / "levels"
+    levels_dir.mkdir()
+    both = {"REPLAYGAIN_TRACK_GAIN": "-6.00 dB", "REPLAYGAIN_TRACK_PEAK": "0.500000",
+            "REPLAYGAIN_ALBUM_GAIN": "-3.00 dB", "REPLAYGAIN_ALBUM_PEAK": "0.500000"}
+    levels = {
+        "rg-both.flac": ("flac", both),
+        "rg-both.mp3": ("mp3-cbr320", both),
+        "rg-track-only.flac": ("flac", {"REPLAYGAIN_TRACK_GAIN": "-6.00 dB"}),
+        # +6 dB would take the 0.8 peak over full scale; the peak keeps it to +1.94 dB.
+        "rg-loud.flac": ("flac", {"REPLAYGAIN_TRACK_GAIN": "+6.00 dB", "REPLAYGAIN_TRACK_PEAK": "0.800000"}),
+        # R128: -2560/256 = -10 dB against -23 LUFS, which is -5 dB on the ReplayGain scale.
+        "r128.opus": ("opus", {"R128_TRACK_GAIN": "-2560"}),
+    }
+    for name, (encoding, tags) in levels.items():
+        dst = levels_dir / name
+        tag_args = [arg for key, value in tags.items() for arg in ("-metadata", f"{key}={value}")]
+        codec_args, _ = ENCODINGS[encoding]
+        ffmpeg("-i", masters[(48000, 24)][0], *codec_args, *tag_args, dst)
+        manifest.append({
+            "file": str(dst.relative_to(OUT)), "kind": "levels", "encoding": encoding,
+            "lossless": encoding in LOSSLESS, "sample_rate": 48000, "channels": 2,
+            "tags": tags, "master": str(masters[(48000, 24)][0].relative_to(OUT)),
+        })
+
     sweep_master = MASTERS / "sweep-44100-16.wav"
     make_sweep_master(sweep_master)
     gap_dir = OUT / "gapless"
