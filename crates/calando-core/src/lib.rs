@@ -4,6 +4,10 @@ pub mod albums;
 #[cfg(not(feature = "test-internals"))]
 #[allow(dead_code)]
 mod albums;
+#[cfg(feature = "test-internals")]
+pub mod art;
+#[cfg(not(feature = "test-internals"))]
+mod art;
 pub mod config;
 pub mod control;
 

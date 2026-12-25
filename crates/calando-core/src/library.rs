@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
 
-use crate::scan::{Stamp, Track};
+use crate::scan::{FolderArt, Stamp, Track};
 
 /// The steps that build the database, in order. Its schema version is how many have run,
 /// kept in SQLite's `user_version`. A new version only ever adds a step at the end.
@@ -36,6 +36,15 @@ pub const SCHEMA: &[&str] = &[
     ALTER TABLE tracks ADD COLUMN size INTEGER;
     ALTER TABLE tracks ADD COLUMN position INTEGER;
     UPDATE tracks SET position = id;
+",
+    // Stored tracks have no art yet: clearing their stamps makes the next scan read them again.
+    "
+    ALTER TABLE tracks ADD COLUMN embedded_art TEXT;
+    ALTER TABLE tracks ADD COLUMN folder_art_path BLOB;
+    ALTER TABLE tracks ADD COLUMN folder_art_hash TEXT;
+    ALTER TABLE tracks ADD COLUMN folder_art_modified_ns INTEGER;
+    ALTER TABLE tracks ADD COLUMN folder_art_size INTEGER;
+    UPDATE tracks SET modified_ns = NULL, size = NULL WHERE position IS NOT NULL;
 ",
 ];
 
@@ -197,7 +206,8 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
         db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
     let mut tracks = db.prepare(
         "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation,
-                modified_ns, size
+                modified_ns, size, embedded_art, folder_art_path, folder_art_hash,
+                folder_art_modified_ns, folder_art_size
          FROM tracks WHERE position IS NOT NULL ORDER BY position",
     )?;
     let rows = tracks.query_map([], |row| {
@@ -213,13 +223,16 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
                 disc: row.get(7)?,
                 compilation: row.get(8)?,
                 length: Duration::from_nanos(row.get::<_, i64>(5)? as u64),
-                stamp: match (
-                    row.get::<_, Option<i64>>(9)?,
-                    row.get::<_, Option<i64>>(10)?,
+                stamp: stamp(row.get(9)?, row.get(10)?),
+                embedded_art: row.get(11)?,
+                folder_art: match (
+                    row.get::<_, Option<Vec<u8>>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
                 ) {
-                    (Some(modified_ns), Some(size)) => Some(Stamp {
-                        modified_ns,
-                        size: size as u64,
+                    (Some(path), Some(hash)) => Some(FolderArt {
+                        path: path_from_bytes(path),
+                        stamp: stamp(row.get(14)?, row.get(15)?),
+                        hash,
                     }),
                     _ => None,
                 },
@@ -237,8 +250,17 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     Ok(list)
 }
 
+fn stamp(modified_ns: Option<i64>, size: Option<i64>) -> Option<Stamp> {
+    Some(Stamp {
+        modified_ns: modified_ns?,
+        size: size? as u64,
+    })
+}
+
 const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5,
-    album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11";
+    album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11,
+    embedded_art = ?12, folder_art_path = ?13, folder_art_hash = ?14,
+    folder_art_modified_ns = ?15, folder_art_size = ?16";
 
 /// Stores the list in three passes: tracks still at their path keep their row; a new path
 /// takes over a row whose file is gone when they are the only match for each other (a moved
@@ -291,7 +313,7 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
             }
         }
         let mut take_over = t.prepare(&format!(
-            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?12 RETURNING id"
+            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?17 RETURNING id"
         ))?;
         for (i, track) in tracks.iter().enumerate() {
             if let &[id] = candidates[i]
@@ -305,8 +327,10 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
 
         let mut insert = t.prepare(
             "INSERT INTO tracks (path, title, album, number, length_ns, album_artist, disc,
-                                 compilation, modified_ns, size, position)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 compilation, modified_ns, size, position, embedded_art,
+                                 folder_art_path, folder_art_hash, folder_art_modified_ns,
+                                 folder_art_size)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING id",
         )?;
         let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
@@ -328,6 +352,7 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
 
 /// A track's columns in the order of `TRACK_COLUMNS`, path first.
 fn values(track: &Track, position: usize) -> Vec<Value> {
+    let art = track.folder_art.as_ref();
     vec![
         Value::Blob(path_bytes(&track.path).to_vec()),
         Value::Text(track.title.clone()),
@@ -340,6 +365,12 @@ fn values(track: &Track, position: usize) -> Vec<Value> {
         track.stamp.map(|s| s.modified_ns).into(),
         track.stamp.map(|s| s.size as i64).into(),
         Value::Integer(position as i64),
+        track.embedded_art.clone().into(),
+        art.map(|a| Value::Blob(path_bytes(&a.path).to_vec()))
+            .unwrap_or(Value::Null),
+        art.map(|a| a.hash.clone()).into(),
+        art.and_then(|a| a.stamp).map(|s| s.modified_ns).into(),
+        art.and_then(|a| a.stamp).map(|s| s.size as i64).into(),
     ]
 }
 
@@ -385,6 +416,15 @@ mod tests {
             stamp: Some(Stamp {
                 modified_ns: 1_700_000_000_123_456_789,
                 size: 12345,
+            }),
+            embedded_art: Some("ab".repeat(32)),
+            folder_art: Some(FolderArt {
+                path: PathBuf::from("/music/x/cover.jpg"),
+                stamp: Some(Stamp {
+                    modified_ns: 1_700_000_000_000_000_001,
+                    size: 678,
+                }),
+                hash: "cd".repeat(32),
             }),
         }
     }
@@ -461,6 +501,8 @@ mod tests {
             compilation: false,
             length: Duration::from_nanos(5000),
             stamp: None,
+            embedded_art: None,
+            folder_art: None,
         };
         assert_eq!(tracks, [expected]);
         let db = Connection::open(&database.path).unwrap();

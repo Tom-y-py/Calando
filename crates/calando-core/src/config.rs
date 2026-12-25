@@ -20,6 +20,7 @@ pub struct Env {
     pub home: PathBuf,
     pub xdg_config_home: Option<OsString>,
     pub xdg_data_home: Option<OsString>,
+    pub xdg_cache_home: Option<OsString>,
 }
 
 impl Env {
@@ -28,6 +29,7 @@ impl Env {
             home: std::env::home_dir()?,
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
             xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
+            xdg_cache_home: std::env::var_os("XDG_CACHE_HOME"),
         })
     }
 
@@ -42,6 +44,11 @@ impl Env {
 
     pub fn library_database(&self) -> PathBuf {
         self.data_dir().join("library.db")
+    }
+
+    /// Album art thumbnails: safe to delete, rebuilt by the next scan.
+    pub fn art_cache(&self) -> PathBuf {
+        self.xdg_dir(&self.xdg_cache_home, ".cache").join("art")
     }
 
     fn xdg_dir(&self, set: &Option<OsString>, fallback: &str) -> PathBuf {

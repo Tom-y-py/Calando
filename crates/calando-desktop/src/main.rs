@@ -48,7 +48,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let no_folders = config.music_folders.is_empty();
 
     let app = AppWindow::new()?;
-    let (core, events) = control::start(config, env.library_database());
+    let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
 

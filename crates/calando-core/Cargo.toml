@@ -25,9 +25,11 @@ name = "play"
 required-features = ["test-internals"]
 
 [dependencies]
+blake3 = "1.8.9"
 chardetng = "1.0.0"
 cpal = "0.18"
 encoding_rs = "0.8.44"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.26.0"
 notify = { version = "9.0.1", default-features = false }
 rtrb = "0.4"

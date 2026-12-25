@@ -76,16 +76,18 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 | 2026-12-25 | step 2.3 | first run: full scan with files not in the disk cache; startup and rescan right after it, so cached | 12.1 s | 0.042 s | 0.11 s |
 | 2026-12-25 | step 2.3 | repeated, files in the disk cache | 0.59-0.60 s | 0.042-0.043 s | 0.10 s |
 | 2026-12-25 | step 2.4 | repeated, watching on (2,396 folders) | 0.68 s | 0.041-0.042 s | 0.14 s |
+| 2026-12-25 | step 2.5 | art on: pictures read and hashed, 1,449 album thumbnails made, files in the disk cache | 2.8-3.0 s | 0.051-0.052 s | 0.16 s |
 
 - The cold full scan cannot be repeated on purpose: emptying the disk cache needs root (`/proc/sys/vm/drop_caches`). 12.1 s is from the first run after the files had dropped out of the cache by themselves.
 - Only the 12.1 s full scan is a cold number. Startup and rescan were only measured with the disk cache warm; a rescan checks just each file's modification time and size (about 5 µs a file warm), but its cold time was not measured.
+- Step 2.5, art: the full scan now reads every embedded picture (a third of the big library's files embed a 600 px, 123 KB cover) and makes every thumbnail (`scan-times` starts with an empty art folder). First try, with SHA-256 and one thread: 12.7 s warm, of which 7.5 s thumbnails and about 3 s hashing (this CPU, an i7-9700F, has no SHA instructions: 263 MB/s). With BLAKE3 and thumbnails on half the cores (4): 2.8-3.0 s. A rescan with nothing changed also checks each folder image's stamp and that each thumbnail exists: 0.14 to 0.16 s. Real covers are often larger (1000-1500 px), so the first full scan of a real library will take longer; it happens once. The cold full scan with art was not measured: the first SHA-256 run took 37.5 s with some files out of the disk cache, which says little, and the cache cannot be emptied on purpose.
 - Step 2.4, watching on: the full scan took 0.08-0.09 s longer and the rescan 0.03-0.04 s longer. The cause was not checked. Most likely the timings now include setting up the watch on 2,396 folders: the core sets it up before it reads its first command, and `scan-times` starts its clock when it sends Scan. All numbers stay far inside the proposed targets.
 
 **Targets** (confirmed by the owner 2026-12-25; on this machine, per 20,000 tracks). He noted the 12.1 s cold full scan could be made faster later, with no rush:
 
 | What | Target | Measured | Why this number |
 |---|---|---|---|
-| Startup with the library stored, until the list shows | 0.5 s | 0.04 s | Feels instant; leaves room for the album and art data that later steps load at start |
-| Rescan with nothing changed (warm cache) | 1 s | 0.1 s | Runs at every start; must not be noticed |
-| Full scan, files in the disk cache | 5 s | 0.6 s | Generous headroom for real files, which are larger and have more tags |
+| Startup with the library stored, until the list shows | 0.5 s | 0.05 s (step 2.5) | Feels instant; leaves room for the album and art data that later steps load at start |
+| Rescan with nothing changed (warm cache) | 1 s | 0.16 s (step 2.5) | Runs at every start; must not be noticed |
+| Full scan, files in the disk cache | 5 s | 2.9 s (step 2.5, art included) | Generous headroom for real files, which are larger and have more tags |
 | Full scan, first time from disk | 60 s | 12.1 s | Happens once; the list fills in folder by folder meanwhile, so music can be played after the first folder |

@@ -5,6 +5,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::albums;
+use crate::art;
 use crate::config::Config;
 use crate::library::Database;
 use crate::player::{Player, PlayerEvent};
@@ -48,9 +50,19 @@ pub enum Event {
 
 /// Starts the core on its own thread. Commands go in through the handle; events come out of
 /// the receiver. Dropping the handle stops the core. The track list stored in `database` is
-/// sent at once, before any scan.
-pub fn start(config: Config, database: PathBuf) -> (CoreHandle, Receiver<Event>) {
-    start_with(config, Database::new(database), None, Watching::On)
+/// sent at once, before any scan. Album art thumbnails go in `art_cache`.
+pub fn start(
+    config: Config,
+    database: PathBuf,
+    art_cache: PathBuf,
+) -> (CoreHandle, Receiver<Event>) {
+    start_with(
+        config,
+        Database::new(database),
+        art_cache,
+        None,
+        Watching::On,
+    )
 }
 
 /// As `start`, with a database whose schema can be changed, for testing upgrades, a point
@@ -60,17 +72,20 @@ pub fn start(config: Config, database: PathBuf) -> (CoreHandle, Receiver<Event>)
 pub fn start_with_database(
     config: Config,
     database: Database,
+    art_cache: PathBuf,
     hold: Option<ScanHold>,
     watching: Watching,
 ) -> (CoreHandle, Receiver<Event>) {
-    start_with(config, database, hold, watching)
+    start_with(config, database, art_cache, hold, watching)
 }
 
-/// Makes a scan wait once `after` files are done, until `released` is set or the core quits.
+/// Makes a scan wait once `after` files are done, or before it makes thumbnails when
+/// `before_thumbnails` is set, until `released` is set or the core quits.
 #[cfg(feature = "test-internals")]
 #[derive(Debug, Clone)]
 pub struct ScanHold {
     pub after: usize,
+    pub before_thumbnails: bool,
     pub held: Arc<AtomicBool>,
     pub released: Arc<AtomicBool>,
     /// Makes the next scan to reach the hold panic there instead, as a broken tag library might.
@@ -84,6 +99,7 @@ enum ScanHold {}
 fn start_with(
     config: Config,
     database: Database,
+    art_cache: PathBuf,
     hold: Option<ScanHold>,
     watching: Watching,
 ) -> (CoreHandle, Receiver<Event>) {
@@ -92,7 +108,7 @@ fn start_with(
     let core = {
         let input = input.clone();
         std::thread::spawn(move || {
-            Core::new(config, database, hold, input, events).run(inputs, watching)
+            Core::new(config, database, art_cache, hold, input, events).run(inputs, watching)
         })
     };
     (
@@ -150,6 +166,7 @@ enum State {
 struct Core {
     music_folders: Vec<PathBuf>,
     database: Database,
+    art_cache: PathBuf,
     input: Sender<Input>,
     events: Sender<Event>,
     player: Player,
@@ -173,6 +190,7 @@ impl Core {
     fn new(
         config: Config,
         database: Database,
+        art_cache: PathBuf,
         hold: Option<ScanHold>,
         input: Sender<Input>,
         events: Sender<Event>,
@@ -186,6 +204,7 @@ impl Core {
         Self {
             music_folders: config.music_folders,
             database,
+            art_cache,
             input,
             events,
             player,
@@ -294,10 +313,11 @@ impl Core {
         self.scanning = true;
         let stop = Arc::new(AtomicBool::new(false));
         let stored = self.stored;
-        let (folders, known, database, input, events, hold) = (
+        let (folders, known, database, art_cache, input, events, hold) = (
             self.music_folders.clone(),
             self.tracks.clone(),
             self.database.clone(),
+            self.art_cache.clone(),
             self.input.clone(),
             self.events.clone(),
             self.hold.clone(),
@@ -348,6 +368,18 @@ impl Core {
                 };
                 let stored = saved.is_ok();
                 if let Err(message) = saved {
+                    let _ = events.send(Event::Error(message));
+                }
+                let arts: Vec<art::Art> = albums::group(&library.tracks)
+                    .into_iter()
+                    .filter_map(|album| album.art)
+                    .collect();
+                wait_before_thumbnails(hold.as_ref(), &stopped);
+                // Without every music folder, the albums of the missing one would look unused.
+                let made = art::make_thumbnails(&art_cache, &arts, unreachable.is_empty(), || {
+                    stopped.load(Ordering::Relaxed)
+                });
+                if let Err(message) = made {
                     let _ = events.send(Event::Error(message));
                 }
                 let _ = input.send(Input::Scanned(library, changed || sent_partial, stored));
@@ -461,7 +493,20 @@ impl Core {
 
 #[cfg(feature = "test-internals")]
 fn wait_at_hold(hold: Option<&ScanHold>, done: usize, stopped: &AtomicBool) {
-    if let Some(hold) = hold.filter(|h| h.after == done) {
+    hold_here(
+        hold.filter(|h| !h.before_thumbnails && h.after == done),
+        stopped,
+    );
+}
+
+#[cfg(feature = "test-internals")]
+fn wait_before_thumbnails(hold: Option<&ScanHold>, stopped: &AtomicBool) {
+    hold_here(hold.filter(|h| h.before_thumbnails), stopped);
+}
+
+#[cfg(feature = "test-internals")]
+fn hold_here(hold: Option<&ScanHold>, stopped: &AtomicBool) {
+    if let Some(hold) = hold {
         if hold.panic.swap(false, Ordering::Relaxed) {
             panic!("a test panic");
         }
@@ -474,3 +519,6 @@ fn wait_at_hold(hold: Option<&ScanHold>, done: usize, stopped: &AtomicBool) {
 
 #[cfg(not(feature = "test-internals"))]
 fn wait_at_hold(_: Option<&ScanHold>, _: usize, _: &AtomicBool) {}
+
+#[cfg(not(feature = "test-internals"))]
+fn wait_before_thumbnails(_: Option<&ScanHold>, _: &AtomicBool) {}

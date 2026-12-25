@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::art::{Art, Source};
 use crate::scan::Track;
 
 pub const VARIOUS_ARTISTS: &str = "Various artists";
@@ -15,6 +16,7 @@ pub struct Album {
     pub artist: String,
     pub compilation: bool,
     pub tracks: Vec<usize>,
+    pub art: Option<Art>,
 }
 
 /// The track's artists as shown: several joined with ", ", none as "Unknown artist".
@@ -64,10 +66,30 @@ pub fn group(tracks: &[Track]) -> Vec<Album> {
                 title: most_common(&album.titles),
                 artist: most_common(&album.artists),
                 compilation: album.compilation,
+                art: art(&album.tracks, tracks),
                 tracks: album.tracks,
             }
         })
         .collect()
+}
+
+/// Rule 10: the embedded art of the album's first track that has any, else the cover or
+/// folder image in the first track's folder. `album` is in track order.
+fn art(album: &[usize], tracks: &[Track]) -> Option<Art> {
+    let embedded = album.iter().find_map(|&n| {
+        let track = &tracks[n];
+        track.embedded_art.as_ref().map(|hash| Art {
+            hash: hash.clone(),
+            source: Source::Embedded(track.path.clone()),
+        })
+    });
+    embedded.or_else(|| {
+        let image = tracks[*album.first()?].folder_art.as_ref()?;
+        Some(Art {
+            hash: image.hash.clone(),
+            source: Source::Image(image.path.clone()),
+        })
+    })
 }
 
 /// The album artists, each once, in the spec's rule 14 order.
@@ -213,6 +235,7 @@ fn fold_accent(c: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::FolderArt;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -228,6 +251,8 @@ mod tests {
             compilation: false,
             length: Duration::from_secs(4),
             stamp: None,
+            embedded_art: None,
+            folder_art: None,
         }
     }
 
@@ -295,6 +320,52 @@ mod tests {
         assert_eq!(albums[1].artist, "Tape Hiss");
     }
 
+    fn with_art(mut track: Track, embedded: Option<&str>, image: Option<&str>) -> Track {
+        track.embedded_art = embedded.map(str::to_string);
+        track.folder_art = image.map(|hash| FolderArt {
+            path: track.path.with_file_name("cover.jpg"),
+            stamp: None,
+            hash: hash.to_string(),
+        });
+        track
+    }
+
+    #[test]
+    fn embedded_art_comes_from_the_first_track_that_has_any() {
+        let mut first = track("/m/a/1.flac", "A", "Album", None);
+        first.number = Some(1);
+        let mut second = track("/m/a/2.flac", "A", "Album", None);
+        second.number = Some(2);
+        // The track list holds the second track first, so album order is what counts.
+        let tracks = [
+            with_art(second, Some("second"), Some("image")),
+            with_art(first, None, Some("image")),
+        ];
+        let art = group(&tracks)[0].art.clone().expect("the album has art");
+        assert_eq!(art.hash, "second");
+        assert_eq!(art.source, Source::Embedded(PathBuf::from("/m/a/2.flac")));
+    }
+
+    #[test]
+    fn without_embedded_art_the_first_tracks_folder_image_is_used() {
+        let mut first = track("/m/a/CD1/1.flac", "A", "Album", None);
+        first.number = Some(1);
+        first.disc = Some(1);
+        let mut later = track("/m/a/CD2/1.flac", "A", "Album", None);
+        later.number = Some(1);
+        later.disc = Some(2);
+        let tracks = [
+            with_art(later, None, Some("cd2")),
+            with_art(first, None, Some("cd1")),
+        ];
+        let art = group(&tracks)[0].art.clone().expect("the album has art");
+        assert_eq!(art.hash, "cd1");
+        assert_eq!(
+            art.source,
+            Source::Image(PathBuf::from("/m/a/CD1/cover.jpg"))
+        );
+    }
+
     #[test]
     fn latin_names_outside_the_folding_table_still_sort_with_latin_names() {
         let album = |artist: &str| Album {
@@ -302,6 +373,7 @@ mod tests {
             artist: artist.to_string(),
             compilation: false,
             tracks: vec![],
+            art: None,
         };
         // Ở (U+1EDE) has a code point above Cyrillic, so only the Latin check puts it first.
         let sorted = album_artists(&[album("Беларусь"), album("Ở Đây"), album("Zed")]);

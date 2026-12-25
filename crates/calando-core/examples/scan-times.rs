@@ -20,7 +20,7 @@ fn main() {
     };
 
     let started = Instant::now();
-    let (core, events) = control::start(config(), database.clone());
+    let (core, events) = control::start(config(), database.clone(), data.join("art"));
     core.send(Command::Scan);
     let tracks = finished(&events);
     println!(
@@ -30,7 +30,7 @@ fn main() {
     drop(core);
 
     let started = Instant::now();
-    let (core, events) = control::start(config(), database.clone());
+    let (core, events) = control::start(config(), database.clone(), data.join("art"));
     let listed = loop {
         match events
             .recv_timeout(Duration::from_secs(60))

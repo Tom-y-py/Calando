@@ -12,10 +12,14 @@ use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::id3::v2::{Frame, Id3v2Tag};
 use lofty::iff::wav::WavFile;
 use lofty::mpeg::MpegFile;
+use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 
 const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "flac", "m4a", "ogg", "oga", "opus", "wav"];
+/// Rule 10 of the scanner spec: cover.* is used before folder.*, names compared ignoring case.
+const IMAGE_NAMES: [&str; 2] = ["cover", "folder"];
+const IMAGE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -31,6 +35,18 @@ pub struct Track {
     /// The file as it was when its tags were read; none for tracks stored before Calando
     /// kept it, or when the file's details could not be read.
     pub stamp: Option<Stamp>,
+    /// The hash (`art::hash`) of the file's embedded picture: its front cover, else its first picture.
+    pub embedded_art: Option<String>,
+    /// The cover or folder image in the track's folder.
+    pub folder_art: Option<FolderArt>,
+}
+
+/// An image file next to the audio files, as it was when it was hashed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderArt {
+    pub path: PathBuf,
+    pub stamp: Option<Stamp>,
+    pub hash: String,
 }
 
 /// A file whose modification time and size match its stamp is taken as unchanged.
@@ -107,7 +123,7 @@ pub fn rescan(
     // Known tracks still on disk, per folder, to stand in for folders not reached yet.
     let waiting: Vec<Vec<&Track>> = folders
         .iter()
-        .map(|(_, paths)| {
+        .map(|(_, paths, _)| {
             paths
                 .iter()
                 .filter_map(|p| known_paths.get(p.as_path()).copied())
@@ -115,7 +131,7 @@ pub fn rescan(
         })
         .collect();
 
-    let total = folders.iter().map(|(_, files)| files.len()).sum();
+    let total = folders.iter().map(|(_, files, _)| files.len()).sum();
     let mut library = Library::default();
     let mut done = 0;
     let mut last_partial: Option<Instant> = None;
@@ -126,8 +142,14 @@ pub fn rescan(
     }) {
         return None;
     }
-    for (index, (folder, paths)) in folders.into_iter().enumerate() {
+    for (index, (folder, paths, image)) in folders.into_iter().enumerate() {
         let stamps: Vec<Option<Stamp>> = paths.iter().map(|p| stamp(p)).collect();
+        let folder_art = if paths.is_empty() {
+            None
+        } else {
+            let known_art = waiting[index].iter().find_map(|t| t.folder_art.as_ref());
+            image.and_then(|image| folder_art(image, known_art))
+        };
         let removed =
             known_in_folder.get(folder.as_path()).copied().unwrap_or(0) > waiting[index].len();
         let mut reread = removed;
@@ -171,7 +193,10 @@ pub fn rescan(
                 None => {}
             }
             match (reread, known_paths.get(path.as_path())) {
-                (false, Some(track)) => library.tracks.push((*track).clone()),
+                (false, Some(track)) => library.tracks.push(Track {
+                    folder_art: folder_art.clone(),
+                    ..(*track).clone()
+                }),
                 _ => match read_file(&path, stamp) {
                     Ok(file) => files.push(file),
                     Err(reason) => library.failed.push(Failed { path, reason }),
@@ -187,7 +212,7 @@ pub fn rescan(
             }
         }
         if reread {
-            finish_folder(&folder, files, &mut library);
+            finish_folder(&folder, files, folder_art, &mut library);
             if last_partial.is_none_or(|t| t.elapsed() >= partial_every) {
                 last_partial = Some(Instant::now());
                 let mut list = library.tracks.clone();
@@ -199,6 +224,20 @@ pub fn rescan(
     Some(library)
 }
 
+/// The image's hash, taken from what is known when the file has the same path and stamp.
+fn folder_art(path: PathBuf, known: Option<&FolderArt>) -> Option<FolderArt> {
+    let stamp = stamp(&path);
+    if let Some(known) = known.filter(|k| k.path == path && stamp.is_some() && k.stamp == stamp) {
+        return Some(known.clone());
+    }
+    let bytes = crate::art::read_image(&path)?;
+    Some(FolderArt {
+        path,
+        stamp,
+        hash: crate::art::hash(&bytes),
+    })
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -208,11 +247,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Each folder with its audio files, in scan order: a folder's files, then its subfolders.
+/// Each folder with its audio files and its cover or folder image, in scan order: a folder's
+/// files, then its subfolders.
 fn find_audio(
     folder: &Path,
     scanned: &mut HashSet<PathBuf>,
-    found: &mut Vec<(PathBuf, Vec<PathBuf>)>,
+    found: &mut Vec<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
 ) {
     // Links are followed, so the same real folder can be reached twice, or in a loop.
     let Ok(real) = fs::canonicalize(folder) else {
@@ -233,14 +273,21 @@ fn find_audio(
 
     let mut files = Vec::new();
     let mut subfolders = Vec::new();
+    let mut images: Vec<(usize, PathBuf)> = Vec::new();
     for path in paths {
         if path.is_dir() {
             subfolders.push(path);
         } else if is_audio(&path) {
             files.push(path);
+        } else if let Some(rank) = image_rank(&path) {
+            images.push((rank, path));
         }
     }
-    found.push((folder.to_path_buf(), files));
+    let image = images
+        .into_iter()
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, path)| path);
+    found.push((folder.to_path_buf(), files, image));
     for subfolder in subfolders {
         find_audio(&subfolder, scanned, found);
     }
@@ -249,6 +296,16 @@ fn find_audio(
 fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+/// 0 for cover.*, 1 for folder.*; none for any other file.
+fn image_rank(path: &Path) -> Option<usize> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    IMAGE_NAMES.iter().position(|name| *name == stem)
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -299,6 +356,7 @@ struct Tags {
     number: Option<u32>,
     disc: Option<u32>,
     compilation: bool,
+    picture: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -307,6 +365,7 @@ struct FileRead {
     tags: Tags,
     length: Duration,
     stamp: Option<Stamp>,
+    embedded_art: Option<String>,
 }
 
 impl FileRead {
@@ -321,6 +380,24 @@ impl FileRead {
 }
 
 fn read_file(path: &Path, stamp: Option<Stamp>) -> Result<FileRead, String> {
+    // A broken picture must not lose the track: lofty fails the whole tag over one bad frame.
+    let (mut tags, length) = read_tags(path, true).or_else(|_| read_tags(path, false))?;
+    let embedded_art = tags.picture.take().map(|bytes| crate::art::hash(&bytes));
+    Ok(FileRead {
+        path: path.to_path_buf(),
+        tags,
+        length,
+        stamp,
+        embedded_art,
+    })
+}
+
+/// The bytes of the picture a scan hashed for this file, read again to make a thumbnail.
+pub fn embedded_art(path: &Path) -> Option<Vec<u8>> {
+    read_tags(path, true).ok()?.0.picture
+}
+
+fn read_tags(path: &Path, with_pictures: bool) -> Result<(Tags, Duration), String> {
     let file = File::open(path).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => "No permission to read the file".to_string(),
         _ => format!("Could not open the file: {e}"),
@@ -329,7 +406,7 @@ fn read_file(path: &Path, stamp: Option<Stamp>) -> Result<FileRead, String> {
         return Err("File is empty".to_string());
     }
     let invalid = |_| "Not a valid audio file".to_string();
-    let options = ParseOptions::new().read_cover_art(false);
+    let options = ParseOptions::new().read_cover_art(with_pictures);
     let probe = Probe::new(BufReader::new(file))
         .options(options)
         .guess_file_type()
@@ -381,16 +458,31 @@ fn read_file(path: &Path, stamp: Option<Stamp>) -> Result<FileRead, String> {
         }
         None => return Err("Not a valid audio file".to_string()),
     };
-    Ok(FileRead {
-        path: path.to_path_buf(),
-        tags,
-        length,
-        stamp,
-    })
+    Ok((tags, length))
+}
+
+/// The front cover, else the first picture; only JPEG and PNG count, as for image files, so a
+/// picture Calando cannot show never hides a cover.jpg.
+fn chosen_picture<'a>(pictures: impl Iterator<Item = &'a Picture> + Clone) -> Option<Vec<u8>> {
+    let mut all = pictures.filter(|p| is_jpeg_or_png(p.data()));
+    all.clone()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| all.next())
+        .map(|p| p.data().to_vec())
+}
+
+fn is_jpeg_or_png(data: &[u8]) -> bool {
+    data.starts_with(&[0xFF, 0xD8, 0xFF]) || data.starts_with(b"\x89PNG\r\n\x1a\n")
 }
 
 fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
-    let mut tags = Tags::default();
+    let mut tags = Tags {
+        picture: chosen_picture(tag.into_iter().filter_map(|frame| match frame {
+            Frame::Picture(frame) => Some(frame.picture.as_ref()),
+            _ => None,
+        })),
+        ..Tags::default()
+    };
     for frame in tag {
         let Frame::Text(frame) = frame else { continue };
         // ID3v2.4 separates several values with a zero byte.
@@ -425,8 +517,12 @@ fn leading_number(value: &str) -> Option<u32> {
 }
 
 fn generic_tags(file: &TaggedFile) -> Tags {
+    let picture = chosen_picture(file.tags().iter().flat_map(|tag| tag.pictures()));
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
-        return Tags::default();
+        return Tags {
+            picture,
+            ..Tags::default()
+        };
     };
     let unicode = |s: &str| Text::Unicode(s.to_string());
     Tags {
@@ -454,12 +550,18 @@ fn generic_tags(file: &TaggedFile) -> Tags {
         compilation: tag
             .get_string(ItemKey::FlagCompilation)
             .is_some_and(is_flag),
+        picture,
     }
 }
 
 /// Rule 12 of the scanner spec: the old tag text of one folder is judged together, so an album
 /// is never read in two encodings.
-fn finish_folder(folder: &Path, files: Vec<FileRead>, library: &mut Library) {
+fn finish_folder(
+    folder: &Path,
+    files: Vec<FileRead>,
+    folder_art: Option<FolderArt>,
+    library: &mut Library,
+) {
     let old: Vec<&[u8]> = files
         .iter()
         .flat_map(FileRead::texts)
@@ -500,6 +602,8 @@ fn finish_folder(folder: &Path, files: Vec<FileRead>, library: &mut Library) {
             compilation: file.tags.compilation,
             length: file.length,
             stamp: file.stamp,
+            embedded_art: file.embedded_art,
+            folder_art: folder_art.clone(),
             path: file.path,
         });
     }
@@ -559,6 +663,59 @@ mod tests {
     use lofty::config::WriteOptions;
     use lofty::id3::v2::{FrameId, TextInformationFrame};
     use lofty::tag::TagExt;
+
+    #[test]
+    fn a_picture_that_is_not_jpeg_or_png_is_passed_over() {
+        let webp = Picture::unchecked(b"RIFF\0\0\0\0WEBPVP8 ".to_vec())
+            .pic_type(PictureType::CoverFront)
+            .build();
+        let jpeg = Picture::unchecked(vec![0xFF, 0xD8, 0xFF, 0xE0])
+            .pic_type(PictureType::Other)
+            .build();
+        assert_eq!(chosen_picture([&webp].into_iter()), None);
+        assert_eq!(
+            chosen_picture([&webp, &jpeg].into_iter()),
+            Some(vec![0xFF, 0xD8, 0xFF, 0xE0])
+        );
+    }
+
+    /// An ID3v2.3 frame: id, size, no flags, data.
+    fn id3v23_frame(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut frame = id.to_vec();
+        frame.extend((data.len() as u32).to_be_bytes());
+        frame.extend([0, 0]);
+        frame.extend(data);
+        frame
+    }
+
+    #[test]
+    fn a_broken_picture_frame_keeps_the_rest_of_the_tags() {
+        let (folder, copy) = copy_of("Tape Hiss/Neon Rain/01 Neon Rain.mp3", "broken-picture");
+        let file = fs::read(&copy).unwrap();
+        assert_eq!(&file[..3], b"ID3");
+        let old_size = file[6..10]
+            .iter()
+            .fold(0usize, |size, &b| (size << 7) | usize::from(b));
+        let audio = &file[10 + old_size..];
+        // A picture frame whose MIME type never ends: lofty cannot parse it.
+        let mut frames = id3v23_frame(b"TIT2", b"\0Kept Title");
+        frames.extend(id3v23_frame(b"APIC", b"\0image/jpeg"));
+        let size = frames.len();
+        let mut tagged = b"ID3\x03\0\0".to_vec();
+        tagged.extend([21, 14, 7, 0].map(|shift| ((size >> shift) & 0x7F) as u8));
+        tagged.extend(frames);
+        tagged.extend(audio);
+        fs::write(&copy, tagged).unwrap();
+
+        let read = read_file(&copy, None);
+        let _ = fs::remove_dir_all(folder);
+        let read = read.expect("the file is still read");
+        assert_eq!(
+            read.tags.title.unwrap().decode(encoding_rs::UTF_8),
+            "Kept Title"
+        );
+        assert_eq!(read.embedded_art, None);
+    }
 
     /// Copies a messy-library file into a fresh folder of its own.
     fn copy_of(file: &str, name: &str) -> (PathBuf, PathBuf) {
