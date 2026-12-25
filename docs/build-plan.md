@@ -1,0 +1,270 @@
+# Calando: build plan for the first version
+
+Phase 2, step 10. Structure approved by the owner on 2026-12-25: a thin version first, then depth; detailed steps for milestones 0-2 only, the later milestones get their goal and "done when" now and their steps when we reach them.
+
+Inputs: `roadmap.md` (Phase 3 list), `docs/exploration.md` (scope, testing and measuring), `docs/design.md`, `docs/config-format.md`, `docs/install.md`, `docs/engine-spike.md`, `docs/toolkit-spike.md`, `docs/measurements.md`.
+
+## How every step works
+
+1. **Scenarios first.** The Given/When/Then scenarios for the step are written together in the chat and approved by the owner before any code. They then run as they are, with the `cucumber` crate. Small internal details are plain Rust tests with sentence-like names.
+2. **Build** until the step's tests pass.
+3. **Measure** when the step says so. Results go into `docs/measurements.md` with date and commit.
+4. **Hand check** when the step says so (things that need ears, hands or a real screen reader).
+5. **One commit** per step. A step that turns out too big is split before it is built, not halfway.
+
+Each step below has:
+
+- **Goal:** what the owner can do or see when it is done.
+- **Scenarios cover:** what the approved scenarios must check. The exact sentences are written in the step.
+- **Done when:** the tests and measurements that must pass.
+- **Not in this step:** what is left out, so a step does not quietly grow.
+
+Each milestone ends with a measurement row, the owner's hand check where listed, and a tick in `roadmap.md`.
+
+**New libraries** are listed per milestone. Each is approved by the owner before it is added, with one line on what it does and why it is needed. Already chosen: Symphonia and cpal (audio), Slint (window), `toml`, `toml_edit` and `serde` (config). `cargo-deny` and `cargo-audit` check every new library for known vulnerabilities, licences that clash with GPL-3.0, and unknown sources.
+
+## Rules that hold in every step
+
+From the earlier Phase 2 steps; listed here so no step forgets them.
+
+- Front-ends talk to the core only through commands (play, next) and events (track changed, scan progress), never its internals (`docs/exploration.md`, "Process model").
+- Music folders are only read, never written. No network code in version one.
+- Config folder from `XDG_CONFIG_HOME`, falling back to `~/.config`; the same rule for the cache (`XDG_CACHE_HOME`) and data (`XDG_DATA_HOME`) folders. Never a hard-coded path.
+- Linux-only parts (MPRIS, PipeWire details, inotify) stay in small, separate places, so Windows later replaces only those.
+- Test files are generated, never real music, and stay out of git (`test-data/`).
+- Memory targets (core rule 4): at most 100 MB while playing with a 20,000-track library, ideally about 50 MB. CPU under 2% of one core while playing with the window idle.
+
+## Milestones
+
+| # | Milestone | Roadmap item it covers |
+|---|---|---|
+| 0 | Groundwork: project layout, checks, test libraries | (preparation) |
+| 1 | Thin version: scan one folder, list tracks, play one | first slice of all items |
+| 2 | Library in depth | Core: library from watched folders, tags, database |
+| 3 | Playback in depth | Playback: lossless and compressed files, gapless |
+| 4 | Main screens | Album view, search, queue |
+| 5 | The other screens | Shuffle, playlists, plus home, artist page, history, problems view |
+| 6 | Settings, theme file, shortcuts, EQ, sleep timer | Settings, theme file, key shortcuts you can change |
+| 7 | MPRIS | MPRIS (media keys, panel controls) |
+| 8 | Local install and wrap-up | (finishing Phase 3) |
+
+## Milestone 0: Groundwork
+
+**Goal:** an empty but real project with all checks running, and the test libraries the scanner will be built against. `docs/exploration.md` asks for the messy library and the scanner tests before any scanner code.
+
+**New libraries:** `cucumber` (runs the Given/When/Then scenarios; used only by tests, not shipped in the app). Tools, not libraries: `cargo-deny`, `cargo-audit`.
+
+### Step 0.1: Project layout and checks
+
+- **Goal:** `cargo build` makes a `calando` program that prints its version. One command runs every check.
+- **Layout:** a Cargo workspace (one repository holding several Rust packages) at the repository root with two packages: `calando-core` (library, queue, playback; no window code) and `calando-desktop` (the Slint window; builds the `calando` program). Why two: the compiler then refuses any desktop code that reaches into core internals, which enforces the commands-and-events rule instead of trusting it. The spikes stay in `spikes/` as reference and are not part of the workspace.
+- **Checks:** `tools/check.sh` runs `cargo fmt --check`, `cargo clippy` (Rust's linter, which flags likely mistakes), `cargo test`, `cargo deny check` and `cargo audit`, and prints one PASS/FAIL line each.
+- **Decision in this step:** where the Cargo download cache lives. The spikes keep it inside the project (`CARGO_HOME=.cargo-home`, git-ignored) because the sandbox cannot write `~/.cargo`. The alternative is allowing `~/.cargo/registry` in the sandbox settings, which the owner would do.
+- **Done when:** `tools/check.sh` passes on the empty project.
+- **Not in this step:** any Calando feature.
+
+### Step 0.2: Test harness
+
+- **Goal:** the three kinds of automated test can run, each with one trivial example.
+- **What:** `cucumber` set up in `calando-core` with one scenario ("When I ask Calando for its version, Then it answers 0.1.0"). The AT-SPI helpers from `tools/toolkit-check.py` copied into a shared `tools/atspi.py` (find by role and name, press, read text, turn the desktop accessibility flag on and off again). The audio check helpers from `tools/engine-check.py` (temporary silent PipeWire sink, `pw-record`, sample compare) moved into a shared `tools/audio.py`.
+- **Done when:** the version scenario passes through `tools/check.sh`; `tools/atspi.py` and `tools/audio.py` import cleanly. The UI and audio helpers get their first real use in milestone 1.
+- **Not in this step:** UI or audio tests that check real behaviour.
+
+### Step 0.3: Messy library
+
+- **Goal:** a generated library with every kind of mess, plus a file saying what the scanner must conclude about it. The owner approves that file; it is the scanner's specification.
+- **What:** `tools/make-test-library.py --messy` writes `test-data/messy/` and `test-data/messy/expected.toml`. Cases (from `docs/exploration.md`, "Test files"): missing tags; tags in old encodings (ID3v1 in Latin-1 and Windows-1250, ID3v2.3 in UTF-16); a compilation; multiple artists on one track; a missing album artist; Japanese, Cyrillic and Arabic names; embedded art and `cover.jpg` that disagree; an album with only `folder.jpg`; an album with no art; a duplicate (the same song on its own album and on a compilation); a two-disc album; a broken file; an empty file; non-audio files mixed in (text, image, playlist); one file per format (FLAC, MP3, AAC, Vorbis, Opus, ALAC, WAV). Made with ffmpeg and mutagen, as the test sounds are.
+- **`expected.toml`** lists, per case, the albums and artists the scanner should show, the names it should display, and the problems it should report (failed, tags, art, duplicates).
+- **Done when:** the script checks its own output and prints PASS/FAIL (files exist, tags read back as written), and the owner has approved the case list and `expected.toml`.
+- **Not in this step:** scanner code.
+
+### Step 0.4: Big library
+
+- **Goal:** 20,000 small tagged files in about 1,700 albums, for memory and scan tests.
+- **What:** `tools/make-test-library.py --big` writes `test-data/big/`. A few seconds of silence per file (made once per format, then copied and retagged, so generating stays fast), mostly MP3 like the owner's collection, some FLAC; realistic spread of artists and album sizes; art on most albums as 600 px JPEGs, embedded or as `cover.jpg`.
+- **Done when:** the script runs, checks its output, and reports time taken and size on disk (expected well under 1 GB).
+- **Not in this step:** messy cases (step 0.3 covers them).
+
+## Milestone 1: Thin version
+
+**Goal:** scan one folder, show a plain track list, play the track you pick. Ugly on purpose: the point is something the owner can click and test, and proof that the core and the window work through commands and events only. Some of its code is replaced in milestones 2-4.
+
+**New libraries:** Symphonia, cpal, Slint, `toml`, `serde` (all chosen in Phase 2); a tag reader (chosen in step 1.2).
+
+### Step 1.1: Reading the config
+
+- **Goal:** Calando finds its config folder and reads the music folders from `config.toml`; it starts with built-in defaults when the file is missing.
+- **Scenarios cover:** no config file (defaults, no error); `XDG_CONFIG_HOME` set (that folder is used); a folder listed in `music_folders`; a bad value (warning, default used, still starts); a syntax error (warning with line and column, all defaults); an unknown setting name (warning).
+- **Done when:** scenarios pass. Warnings go to error output as `file:line:column: message` (`docs/design.md` section 15); the status strip and settings page come in milestone 6.
+- **Not in this step:** writing the config, themes, `[keys]`.
+
+### Step 1.2: Scanner, first cut
+
+- **Goal:** the core walks the music folders and builds an in-memory track list: title, artist, album, track number, length, file path. Failed files are listed by name.
+- **Decision in this step:** the tag reader. Candidates: Symphonia's own metadata reader (no new library) and `lofty` (a library made for reading tags). Both are run on the messy library's encoding cases; the one that reads them correctly wins. Why it matters: wrong characters in names are a top complaint about other players.
+- **Scenarios cover:** only audio files are picked up; the broken and empty files are listed as failed with a reason; a file with no tags shows its file name as the title; the old-encoding names read correctly; non-Latin names come through unchanged.
+- **Done when:** scenarios pass on `test-data/messy/`.
+- **Not in this step:** database, album grouping rules, art, watching for changes, keeping the window responsive during long scans.
+
+### Step 1.3: Playback in the core
+
+- **Goal:** the core plays a file: play, pause, resume, stop, seek, position updates. The engine code moves from `spikes/engine/` into `calando-core` and is cleaned up.
+- **Scenarios cover:** play starts sound within 0.5 s; pause and resume continue from the same position; a seek to 1:00 lands within 0.1 s; the end of a file reports "finished".
+- **Audio check:** a 48 kHz FLAC, 16 and 24 bit, recorded from PipeWire, matches the source sample for sample (as in the engine spike).
+- **Done when:** scenarios and the audio check pass.
+- **Not in this step:** gapless, queue, resampling between tracks of different rates, volume, ReplayGain (milestone 3).
+
+### Step 1.4: Commands and events
+
+- **Goal:** the core runs on its own threads. A front-end sends commands (scan, play this track, pause, next, seek) and receives events (scan progress, track list changed, track changed, position, playback error). Nothing else crosses between them.
+- **Why now:** this is the boundary a terminal version, and later a socket, will reuse. Getting it right before the window exists is cheaper than untangling it afterwards.
+- **Scenarios cover:** "When I send Play for track 3, Then a Track changed event names track 3"; position events arrive about once a second while playing and stop while paused; a scan sends progress events and a final count; a command for a track that does not exist gives an error event, not a crash.
+- **Done when:** scenarios pass, driving the core only through commands and events.
+- **Not in this step:** a socket or second process (`docs/exploration.md`: one app now).
+
+### Step 1.5: Thin window
+
+- **Goal:** a Slint window (software renderer) with the track list (title, artist, album), the playing track's title, Play/Pause, Next, and a seek bar. Next plays the next track in the list; there is no queue yet.
+- **UI check** (AT-SPI): find a track row by name and start it; read the playing title; Play/Pause; Next changes the title.
+- **Measure:** memory and CPU with the big library while playing, with `tools/toolkit-measure.py` adapted. This is the first baseline of the real app; it replaces the spike numbers and shows whether the spike's unexplained rise from 75 to 82 MB carries over.
+- **Hand check:** the owner points Calando at a copy of their real music folder (or the folder itself; it is only read) and plays a few tracks.
+- **Done when:** UI check passes, measurement recorded, hand check done.
+- **Not in this step:** the real layout, album view, art, theme file.
+
+## Milestone 2: Library in depth
+
+**Goal:** the library is right on messy files, survives a restart, follows file changes by itself, and never freezes the window.
+
+**New libraries:** `rusqlite` (SQLite database; its bundled option builds SQLite in, so nothing extra is needed on the system), `notify` (wraps inotify, the kernel feature that reports file changes), `image` (decodes and shrinks album art), a hash library for art file names (choice in step 2.5). Each approved when its step starts.
+
+### Step 2.1: Database
+
+- **Goal:** the library is stored in a SQLite database, so a restart shows it at once without scanning again.
+- **Decision in this step:** where the database lives. Proposal: `XDG_DATA_HOME/calando/library.db` (normally `~/.local/share/calando/`). Why there and not in the cache folder: it holds play counts, playlists and ignored problems, which must not be lost when a cache is cleared.
+- **Scenarios cover:** after a scan and a restart the same tracks show with no scan; the database records a schema version, and a newer Calando upgrades an older database without losing data; a missing or unreadable database file is rebuilt by scanning and reported in error output.
+- **Done when:** scenarios pass.
+- **Not in this step:** playlists, play history, app state (later milestones add their tables).
+
+### Step 2.2: Grouping rules for messy files
+
+- **Goal:** albums and artists come out as `expected.toml` says.
+- **Scenarios cover:** album artist used when present, then track artist, then "Unknown artist"; compilations show "Various artists" and each track keeps its own artist; multiple artists on one track; tracks of one album in different folders, and different albums with the same name by different artists, kept apart; disc numbers; sort by artist ignores a leading "The" (to be confirmed with the owner in the step).
+- **Done when:** the scanner's result on `test-data/messy/` matches `expected.toml` for every grouping case.
+- **Not in this step:** problems (step 2.6), art (step 2.5).
+
+### Step 2.3: Fast rescans that never freeze the window
+
+- **Goal:** a rescan reads only new or changed files; the library fills in while a scan runs, so the first albums can be played after a few seconds.
+- **Scenarios cover:** a rescan with nothing changed reads no tags (files compared by modification time and size); a changed file is read again; a removed file leaves the library, but its play counts and playlist entries stay in the database and come back if the file returns (`docs/design.md` section 13); scan progress events while it runs; a scan can be stopped when Calando quits.
+- **Measure:** full scan and rescan of the big library, startup with the big library already in the database. `docs/exploration.md` set these targets to be decided in Phase 3: the owner sets them here from the first numbers.
+- **Done when:** scenarios pass, times measured, targets written into `docs/measurements.md`.
+- **Not in this step:** watching for changes (step 2.4).
+
+### Step 2.4: Watching folders
+
+- **Goal:** new, changed, removed and renamed files show up by themselves, without a rescan. A manual rescan command stays as backup.
+- **Scenarios cover:** a file copied in appears within 2 s; a retagged file updates; a deleted file disappears; a renamed or moved file keeps its play count; a whole album folder copied in at once is picked up after the copy finishes, not half-read; a folder added to or removed from `music_folders` (after a restart, as for all config changes).
+- **Done when:** scenarios pass. The inotify watch limit (the kernel caps how many folders one user can watch) is checked against the big library and handled with a clear warning if hit.
+- **Not in this step:** live config reload.
+
+### Step 2.5: Album art and thumbnail cache
+
+- **Goal:** each album has the right art, and 160 px thumbnails are cached on disk as `docs/design.md` section 16 describes.
+- **Scenarios cover:** embedded art wins over `cover.jpg`, then `folder.jpg`; an album with no art is marked so; thumbnails are named after a hash of the art bytes plus the size, so changed art always gives a new file; albums with identical art share one file; thumbnails no album uses are deleted after a scan; deleting the cache folder by hand is safe (it is rebuilt).
+- **Done when:** scenarios pass; thumbnails are made in the background, never on the thread that answers commands.
+- **Not in this step:** showing art in the window, the in-memory budget (milestone 4).
+
+### Step 2.6: Problems data
+
+- **Goal:** the core knows the library's problems and sends an event when they change. The screen comes in milestone 5.
+- **Decision in this step:** what counts as a duplicate (`docs/design.md` section 9 left it to the scanner). Proposal: same artist and title, and lengths within 2 s. Why: it catches the same song on an album and a compilation without reading audio; matching the audio itself is slower and can come later.
+- **Scenarios cover:** the groups Failed, Tags and Art, and Duplicates, each matching `expected.toml`; Ignore hides one problem for good and is stored in the database; fixing a file (retagging it) makes its problem disappear without a rescan. The Missing group (playlist entries whose file is gone) comes with playlists in milestone 5.
+- **Done when:** scenarios pass. The thin window still works on the new core. The owner runs it against their real library and reports what looks wrong; that becomes new messy-library cases if needed.
+- **Not in this step:** the problems screen.
+
+## Milestone 3: Playback in depth
+
+**Goal:** playback is right for every format and situation: gapless, a real queue, any sample rate, volume and ReplayGain, and errors that never stop the music silently.
+
+**Covers:** gapless across all formats; the queue in the core (add, remove, move, play next; saved in the database with the playing position, so it survives a restart); repeat modes; Previous restarts the track after 3 s; resampling when tracks change sample rate or channel count; volume and mute; ReplayGain Off, Track or Album (Album falls back to track values); a broken or deleted file is skipped with a message; a lost audio device pauses playback, which resumes when a device comes back. The three known gaps in the spike engine code (`docs/engine-spike.md`) are fixed.
+
+**Open questions answered here:**
+
+- CPU over the 2% target (2.2-2.7% in the combined check). Likely fix: cpal's native PipeWire mode, which moves the 44.1 to 48 kHz conversion out of Calando. It needs extra build packages; the owner installs them.
+- AAC gapless: Symphonia leaves gaps in `.m4a` files. Decide with the owner whether `.m4a` matters in their collection before writing the fix (read the MP4 edit list or the `iTunSMPB` tag ourselves).
+
+**New libraries (expected):** a resampler such as `rubato`. Approved in the step.
+
+**Done when:** audio checks pass for every format in `test-data/sounds/` (gapless boundaries, sample-exact output at 100% volume with ReplayGain off, both sample rates); CPU while playing is under 2%, or the owner accepts the measured number with its reason; the owner's hand check with real headphones (unplug and plug, switch output, no dropouts at track changes).
+
+## Milestone 4: Main screens
+
+**Goal:** the real window as designed: window frame (sidebar, top bar, side panel, bottom bar, status strip, page history), Library with album grid and album detail, search, queue panel, now playing view. Keys, focus and screen-reader names as in `docs/design.md` sections 1-7, 12 and 14.
+
+**Covers:** search in the core (title, artist, album artist, album, genre, decade, file name for untagged files; recent searches stored locally); art in the window with the 16 MB in-memory budget and background loading (section 16); Back and Forward with keys and mouse side buttons; focus rules (starting focus per page, outline only after a key press).
+
+**Open questions answered here:**
+
+- Software or GPU renderer. Software stays the default (it won on memory); the GPU renderer is measured again on the real screens, and HiDPI scaling is tried.
+- Art took 55 MB in the spike against about 30 MB expected, and it is not known whether Slint frees an image's memory when it is dropped. Both are settled by the art memory test.
+- Mouse side buttons in tests are sent with XTest (`libXtst.so.6` through ctypes); AT-SPI cannot send buttons 8 and 9.
+
+**Done when:** an AT-SPI check per screen passes (roles, names and actions from section 14); art stays within its 16 MB budget after scrolling the whole big-library grid; the whole app stays at or under 100 MB while playing with the big library after scrolling; CPU target held with the window idle; the owner's hand check with the keyboard and with Orca.
+
+## Milestone 5: The other screens
+
+**Goal:** everything else in the first-version scope that has a screen.
+
+**Covers:** shuffle; playlists and playlist folders in the database, with `.m3u` import and export; play history, stored only locally; Home (recently played, recently added, most played); artist page (discography, top tracks from local play counts); the library problems view with its row menu and Ignore, plus the Missing group for playlist entries whose file is gone. Ratings, likes and play-count export are not in the first-version scope (`docs/exploration.md`), except that play counts feed Home and the artist page.
+
+**Done when:** scenarios for each feature pass; an AT-SPI check per screen passes; a playlist survives a track being renamed on disk; `.m3u` export and import of the same playlist gives the same tracks in the same order.
+
+## Milestone 6: Settings, theme file, shortcuts, EQ, sleep timer
+
+**Goal:** everything configurable is configurable, as `docs/design.md` sections 12, 13 and 15 and `docs/config-format.md` describe.
+
+**Covers:** first start screen (offer `~/Music`, or a folder picker); settings page (music folders, volume levelling, theme); writing `config.toml` with `toml_edit`, keeping the user's comments, and never writing a file that could not be read; app state (volume, window size, last tab, scroll position) in the database; built-in Dark and Light themes and user themes with a `base`; `[keys]` remapping and the `?` shortcut list; config and theme warnings in the status strip, the settings page and error output; the 10-band EQ with presets and no clipping, saved under `[eq]`; the sleep timer with its 10-second fade.
+
+**New libraries:** `toml_edit` (chosen in step 7 of Phase 2).
+
+**Done when:** scenarios pass, including a hand-edited `config.toml` keeping its comments after a change on the settings page, and a theme with a bad value still starting; an audio check shows the EQ at flat changes no samples and a boost never clips; an AT-SPI check for the settings page, EQ popup and sleep timer.
+
+## Milestone 7: MPRIS
+
+**Goal:** media keys, the Xfce panel controls and `playerctl` control Calando and show what is playing.
+
+**Covers:** play, pause, next, previous, seek, volume, shuffle and repeat over MPRIS; track metadata and art for the panel; position updates. Kept in its own small module (Linux only).
+
+**New libraries (expected):** an MPRIS or D-Bus library such as `mpris-server` or `zbus`. Approved in the step.
+
+**Done when:** scenarios drive Calando with `playerctl` and check its answers; the owner's hand check with real media keys and the Xfce panel.
+
+## Milestone 8: Local install and wrap-up
+
+**Goal:** the owner uses Calando as their everyday player, installed the Phase 3 way (`docs/install.md`).
+
+**Covers:** an install script that builds, copies the program to `~/.local/bin` and adds a menu entry and icon under `~/.local/share`, plus its uninstall; a full measurement run (memory, CPU, scan, rescan, startup) against every target; the manual checklist (headphones, media keys, Orca, mouse side buttons, real library); README updated; `roadmap.md` Phase 3 ticked.
+
+**Decided at this point, with the owner:** whether `spikes/` is deleted or kept, and the app ID (only needed for the menu entry and the later Flatpak).
+
+**Done when:** every check in `tools/check.sh` passes, every target in `docs/measurements.md` is met or explained, and the manual checklist is done.
+
+**Not in Phase 3:** Flatpak and the Flathub checks in `docs/install.md` ("To check when packaging"); they come with the first public release.
+
+## Where the open questions are answered
+
+| Open question (from Phase 2) | Milestone |
+|---|---|
+| Cargo cache location in the sandbox | 0 (step 0.1) |
+| Spike baseline rose from 75 to 82 MB, cause not found | 1 (step 1.5, first real baseline) |
+| Tag reader | 1 (step 1.2) |
+| Database location | 2 (step 2.1) |
+| Scan, rescan and startup targets | 2 (step 2.3) |
+| What counts as a duplicate | 2 (step 2.6) |
+| CPU over 2% while playing | 3 |
+| AAC gapless in `.m4a` | 3 |
+| Software or GPU renderer, HiDPI | 4 |
+| Art 55 MB against about 30 MB expected; does Slint free dropped images | 4 |
+| Mouse side buttons in automated tests (XTest) | 4 |
+| Wayland and a real screen reader (untested in the spike) | 4 (Orca), 8 (Wayland, if the owner wants it checked) |
+| Flathub checks | after Phase 3 (public release) |
