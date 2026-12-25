@@ -1,0 +1,13 @@
+[package]
+name = "calando-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "calando"
+path = "src/main.rs"
+
+[dependencies]
+calando-core = { path = "../calando-core" }
