@@ -109,6 +109,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Scenarios cover:** only audio files are picked up; the broken and empty files are listed as failed with a reason; a file with no tags shows its file name as the title; the old-encoding names read correctly, with one "Old text encoding, read as ..." problem per folder where the text differs from Latin-1; non-Latin names come through unchanged.
 - **Done when:** scenarios pass on `test-data/messy/`.
 - **Not in this step:** database, album grouping rules, art, watching for changes, keeping the window responsive during long scans.
+- **Done 2026-12-25:** trials in `docs/tag-reader-trial.md`: chardetng read all six old-encoding folders right, with no country hint (a Czech hint misread French and Spanish); lofty read 63/63 files right, Symphonia 58/63 (it loses old tag bytes and reads no tags from WAV). Owner chose lofty; `chardetng` and `encoding_rs` added with it. 11 scenarios in `crates/calando-core/tests/features/scan.feature`, all passing. `calando` scans its music folders and prints the count, failed files and encoding problems; the big library (20,000 tracks) scans in 0.5 s with a warm disk cache (first real timing in step 2.3).
 
 ### Step 1.3: Playback in the core
 
