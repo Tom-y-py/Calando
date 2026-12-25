@@ -196,6 +196,12 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Done when:** scenarios pass. The thin window still works on the new core. The owner runs it against their real library and reports what looks wrong; that becomes new messy-library cases if needed.
 - **Not in this step:** the problems screen.
 
+### Step 2.7: Split the scenario steps (housekeeping)
+
+- **Goal:** `crates/calando-core/tests/scenarios.rs` (about 2,900 lines after step 2.5) is split into one file of step code per area (config, scan, playback, commands, library, grouping, rescan, watch, art, problems) plus a shared file for the test world and helpers, so a step's work reads only the part it touches. Added 2026-12-25 at the owner's request, after Bash output and whole-file reads filled a quarter of a session's context.
+- **Done when:** the same scenarios pass with the same counts (`tools/scenarios.sh` summary before and after), no feature file and no step text changes, `tools/check.sh` passes.
+- **Not in this step:** changing what any step checks.
+
 ## Milestone 3: Playback in depth
 
 **Goal:** playback is right for every format and situation: gapless, a real queue, any sample rate, volume and ReplayGain, and errors that never stop the music silently.
