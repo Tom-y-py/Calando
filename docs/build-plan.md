@@ -84,6 +84,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Goal:** 20,000 small tagged files in about 1,700 albums, for memory and scan tests.
 - **What:** `tools/make-test-library.py --big` writes `test-data/big/`. A few seconds of silence per file (made once per format, then copied and retagged, so generating stays fast), mostly MP3 like the owner's collection, some FLAC; realistic spread of artists and album sizes; art on most albums as 600 px JPEGs, embedded or as `cover.jpg`.
 - **Done when:** the script runs, checks its output, and reports time taken and size on disk (expected well under 1 GB).
+- **Done 2026-12-25:** 20,000 tracks, 1,718 albums, 334 album artists, 86 compilations, 171 two-disc albums, 258 FLAC albums; art embedded in 716 albums, `cover.jpg` in 754, none in 248, every image different. Built in about 10 s, the same on every run (fixed seed); counts in `test-data/big/summary.json`. Size 1.4 GB, over the 1 GB estimate: embedded covers average 125 KB, realistic for real files, and are stored again in every track of their album. Kept that way so scan tests pay the real cost of reading embedded art.
 - **Not in this step:** messy cases (step 0.3 covers them).
 
 ## Milestone 1: Thin version

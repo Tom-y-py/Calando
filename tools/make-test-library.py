@@ -3,18 +3,23 @@
 
 --messy builds test-data/messy/ from crates/calando-core/tests/messy-library.toml,
 the scanner's specification, then reads every file back and prints PASS/FAIL.
-Needs ffmpeg and Python's mutagen.
+--big builds test-data/big/: 20,000 small tagged tracks in about 1,700 albums,
+the same on every run, for memory and scan tests; test-data/big/summary.json
+holds its counts. Needs ffmpeg and Python's mutagen.
 
-    python3 tools/make-test-library.py --messy
+    python3 tools/make-test-library.py --messy --big
 """
 
 import argparse
 import base64
+import json
 import os
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -383,13 +388,239 @@ def make_messy():
     return 1 if failures else 0
 
 
+# --- Big library ---------------------------------------------------------
+
+BIG = ROOT / "test-data" / "big"
+BIG_TRACKS = 20_000
+BIG_SEED = 0x5EED
+BIG_SECONDS = 3
+BIG_ART_SIZE = 600
+BIG_SAMPLE_CHECKS = 300
+
+FIRST = [
+    "Anna", "Marek", "Lena", "Oscar", "Ines", "Nadia", "Felix", "Rosa", "Hugo", "Clara",
+    "Viktor", "Mila", "Jonas", "Elena", "Pavel", "Sofia", "Leon", "Ida", "Emil", "Zoë",
+    "Jiří", "Søren", "Ana", "Mateo", "Yuki", "Amara", "Kofi", "Priya", "Lars", "Noor",
+]
+LAST = [
+    "Novak", "Berg", "Moreau", "Lind", "Costa", "Weiss", "Horvat", "Bianchi", "Dahl", "Král",
+    "Santos", "Fischer", "Varga", "Holm", "Rossi", "Brandt", "Sato", "Keller", "Ortiz", "Lowe",
+    "Ångström", "Kjær", "Müller", "Dvořák", "Okafor", "Mehta", "Nyström", "Haddad", "Silva", "Ward",
+]
+BAND_WORDS = [
+    "Quiet", "Northern", "Paper", "Velvet", "Low", "Glass", "Night", "Copper", "Slow", "Blue",
+    "Iron", "Hollow", "Silver", "Wild", "Electric", "Lunar", "Amber", "Static", "Cold", "Golden",
+]
+BAND_NOUNS = [
+    "Rooms", "Lights", "Boats", "Tide", "Harbour", "Shift", "Wire", "Rivers", "Hour", "Owls",
+    "Engines", "Gardens", "Signals", "Ghosts", "Pilots", "Foxes", "Machines", "Tapes", "Waves", "Kites",
+]
+OTHER_SCRIPTS = ["東京スカイライン", "星の音楽隊", "Мария Орлова", "Белый Шум", "夜行バス", "Северное Сияние"]
+WORDS = [
+    "Morning", "Echoes", "Silver", "Distant", "Summer", "Rain", "Neon", "Hollow", "Golden",
+    "Fields", "Midnight", "Light", "Shadows", "Ocean", "Winter", "Fire", "Paper", "Stars",
+    "Quiet", "Roads", "Velvet", "Dreams", "Glass", "City", "River", "Smoke", "Signal", "Home",
+]
+
+
+def big_artists(rng, count=350):
+    names = set(OTHER_SCRIPTS)
+    while len(names) < count:
+        if rng.random() < 0.4:
+            name = f"{rng.choice(['The ', ''])}{rng.choice(BAND_WORDS)} {rng.choice(BAND_NOUNS)}"
+        else:
+            name = f"{rng.choice(FIRST)} {rng.choice(LAST)}"
+        names.add(name)
+    return sorted(names)
+
+
+def phrase(rng, low=1, high=3):
+    return " ".join(rng.choice(WORDS) for _ in range(rng.randint(low, high)))
+
+
+def album_size(rng):
+    r = rng.random()
+    if r < 0.15:
+        return rng.randint(1, 5)
+    if r < 0.90:
+        return rng.randint(8, 16)
+    return rng.randint(17, 25)
+
+
+def plan_big(rng):
+    """The albums of the big library: plain data, the same on every run."""
+    artists = big_artists(rng)
+    albums, total = [], 0
+    while total < BIG_TRACKS:
+        size = min(album_size(rng), BIG_TRACKS - total)
+        compilation = rng.random() < 0.05
+        # Squaring skews the pick: a few artists get many albums, most get one or two.
+        artist = artists[int(len(artists) * rng.random() ** 2)]
+        two_discs = size >= 17
+        tracks = []
+        for i in range(size):
+            disc, number, per_disc = 1, i + 1, size
+            if two_discs:
+                half = (size + 1) // 2
+                disc, number = (1, i + 1) if i < half else (2, i + 1 - half)
+                per_disc = half if disc == 1 else size - half
+            tracks.append({
+                "title": phrase(rng),
+                "artist": rng.choice(artists) if compilation else artist,
+                "track": f"{number}/{per_disc}",
+                "disc": f"{disc}/2" if two_discs else None,
+            })
+        r = rng.random()
+        albums.append({
+            "id": len(albums),
+            "title": phrase(rng, 1, 4),
+            "album_artist": "Various Artists" if compilation else artist,
+            "year": rng.randint(1960, 2026),
+            "format": ".flac" if rng.random() < 0.15 else ".mp3",
+            "art": "embedded" if r < 0.425 else "cover" if r < 0.85 else "none",
+            "compilation": compilation,
+            "tracks": tracks,
+        })
+        total += size
+    return albums
+
+
+def safe_name(text):
+    return "".join("_" if c in '/\\:*?"<>|' else c for c in text).strip() or "_"
+
+
+def big_track_path(album, index):
+    track = album["tracks"][index]
+    folder = "Compilations" if album["compilation"] else safe_name(album["album_artist"])
+    album_folder = f"{safe_name(album['title'])} ({album['year']}) [{album['id']:04d}]"
+    sub = f"CD{track['disc'][0]}" if track["disc"] else ""
+    name = f"{index + 1:02d} {safe_name(track['title'])}{album['format']}"
+    return Path(folder) / album_folder / sub / name
+
+
+def make_big_art(folder, count):
+    """One distinct 600 px JPEG per album, from a moving test pattern with grain,
+    so no two albums share art and each costs a realistic amount to decode."""
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s={BIG_ART_SIZE}x{BIG_ART_SIZE}:r=25",
+           "-vf", "noise=alls=12:allf=t,hue=h=t*37", "-frames:v", str(count), "-qscale:v", "3",
+           str(folder / "%04d.jpg"))
+    return [folder / f"{i + 1:04d}.jpg" for i in range(count)]
+
+
+def make_big_bases(folder):
+    bases = {}
+    for ext, options in ((".mp3", ["-c:a", "libmp3lame", "-q:a", "6", "-id3v2_version", "0",
+                                   "-write_id3v1", "0"]),
+                         (".flac", ["-c:a", "flac"])):
+        path = folder / f"base{ext}"
+        ffmpeg("-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={BIG_SECONDS}", *options,
+               "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact", str(path))
+        bases[ext] = path
+    return bases
+
+
+def big_file_spec(album, track):
+    f = {"title": track["title"], "artist": track["artist"], "album": album["title"],
+         "album_artist": album["album_artist"], "track": track["track"]}
+    if track["disc"]:
+        f["disc"] = track["disc"]
+    if album["compilation"]:
+        f["compilation"] = True
+    return f
+
+
+def make_big():
+    started = time.monotonic()
+    rng = random.Random(BIG_SEED)
+    albums = plan_big(rng)
+    remove_tree(BIG)
+    BIG.mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        art = make_big_art(tmp, len(albums))
+        bases = make_big_bases(tmp)
+        for album in albums:
+            embedded = art[album["id"]] if album["art"] == "embedded" else None
+            for i, track in enumerate(album["tracks"]):
+                path = BIG / big_track_path(album, i)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(bases[album["format"]], path)
+                TAGGERS[album["format"]](path, big_file_spec(album, track), embedded)
+            if album["art"] == "cover":
+                cover_dir = (BIG / big_track_path(album, 0)).parent
+                shutil.copyfile(art[album["id"]], cover_dir / "cover.jpg")
+    seconds = time.monotonic() - started
+
+    summary = {
+        "albums": len(albums),
+        "tracks": sum(len(a["tracks"]) for a in albums),
+        "album_artists": len({a["album_artist"] for a in albums if not a["compilation"]}),
+        "compilations": sum(a["compilation"] for a in albums),
+        "flac_albums": sum(a["format"] == ".flac" for a in albums),
+        "art_embedded": sum(a["art"] == "embedded" for a in albums),
+        "art_cover_jpg": sum(a["art"] == "cover" for a in albums),
+        "art_none": sum(a["art"] == "none" for a in albums),
+        "two_disc_albums": sum(any(t["disc"] for t in a["tracks"]) for a in albums),
+        "seed": BIG_SEED,
+    }
+    (BIG / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return check_big(albums, summary, seconds)
+
+
+def check_big(albums, summary, seconds):
+    print("Checks")
+    failures = 0
+
+    def report(ok, text):
+        nonlocal failures
+        failures += not ok
+        print(f"  {'PASS' if ok else 'FAIL'}  {text}")
+
+    audio_files = [p for p in BIG.rglob("*") if p.suffix in (".mp3", ".flac")]
+    covers = list(BIG.rglob("cover.jpg"))
+    report(len(audio_files) == BIG_TRACKS, f"{len(audio_files)} audio files (want {BIG_TRACKS})")
+    report(len(covers) == summary["art_cover_jpg"],
+           f"{len(covers)} cover.jpg files (want {summary['art_cover_jpg']})")
+
+    rng = random.Random(1)
+    sample = [(a, i) for a in rng.sample(albums, BIG_SAMPLE_CHECKS) for i in [rng.randrange(len(a["tracks"]))]]
+    bad = []
+    for album, i in sample:
+        path = BIG / big_track_path(album, i)
+        f = big_file_spec(album, album["tracks"][i])
+        tags, pictures = read_tags(path, f)
+        want = {k: [str(v)] for k, v in f.items() if k != "compilation"}
+        got = {k: tags.get(k) for k in want}
+        if got != want or pictures != (album["art"] == "embedded"):
+            bad.append(f"{path.relative_to(BIG)}: tags {got}, {pictures} pictures")
+    report(not bad, f"tags and art read back on {len(sample)} sampled tracks")
+    for line in bad[:5]:
+        print(f"        {line}")
+
+    size = sum(p.stat().st_size for p in BIG.rglob("*") if p.is_file())
+    print(f"  size on disk {size / 1e6:.0f} MB")
+    print(f"  {summary['albums']} albums, {summary['album_artists']} album artists, "
+          f"{summary['compilations']} compilations, {summary['two_disc_albums']} two-disc, "
+          f"{summary['flac_albums']} FLAC; art: {summary['art_embedded']} embedded, "
+          f"{summary['art_cover_jpg']} cover.jpg, {summary['art_none']} none")
+    print(f"  built in {seconds:.0f} s")
+    print(f"{failures} failure(s)")
+    return 1 if failures else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--messy", action="store_true", help="build test-data/messy/")
+    parser.add_argument("--big", action="store_true", help="build test-data/big/ (20,000 tracks)")
     args = parser.parse_args()
-    if not args.messy:
-        parser.error("choose a library to build: --messy")
-    sys.exit(make_messy())
+    if not (args.messy or args.big):
+        parser.error("choose a library to build: --messy, --big or both")
+    failed = 0
+    if args.messy:
+        failed |= make_messy()
+    if args.big:
+        failed |= make_big()
+    sys.exit(failed)
 
 
 if __name__ == "__main__":
