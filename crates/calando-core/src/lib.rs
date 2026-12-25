@@ -10,6 +10,7 @@ pub mod art;
 mod art;
 pub mod config;
 pub mod control;
+mod convert;
 
 // Front-ends use only `control` (commands and events) and `config`. The scenario tests and the
 // audio check's example player reach the internals through the `test-internals` feature.

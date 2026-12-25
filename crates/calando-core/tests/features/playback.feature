@@ -67,3 +67,44 @@ Feature: Playback in the core
       Given "Misc/broken.mp3" from the messy library
       When I play it
       Then an error names the file, and no sound starts
+
+  Rule: Any sample rate and channel count
+
+    The audio output stays open at the device's own rate, in stereo, and
+    Calando converts each file to it, so a change of rate or channel count
+    between tracks does not stop the sound. The recordings in
+    tools/audio-check.py check the converted sound itself: no gap at a rate
+    change, sample for sample at the device's rate, mono on both sides.
+
+    Scenario Outline: The position counts in the file's own time
+      # Counted at the output's rate instead, 6 s of 44.1 kHz would show 6.53 s.
+      Given the test sound "<file>"
+      When I play it
+      Then sound starts within 0.5 s
+      And after 6 s the position is between 5.7 and 6.3 s
+
+      Examples:
+        | file                           |
+        | seek/noise-44100-16.flac       |
+        | seek/noise-96000-24.flac       |
+        | seek/noise-48000-16-mono.flac  |
+
+    Scenario: Seek in a resampled file lands where asked
+      Given the test sound "seek/noise-44100-16.flac"
+      And it has played for 1 s
+      When I seek to 1:00
+      Then the position is within 0.1 s of 1:00
+
+    Scenario Outline: A file with another rate or channel count follows without stopping
+      # Both 10 s long; the first is 48 kHz stereo.
+      Given the test sound "seek/noise-48000-24.flac"
+      And "<next>" is next
+      When I play it
+      And I seek to 0:08
+      Then it goes on to the next file within 3 s, without "finished"
+      And the position is within 0.2 s of 0:00
+
+      Examples:
+        | next                           |
+        | seek/noise-96000-24.flac       |
+        | seek/noise-48000-16-mono.flac  |

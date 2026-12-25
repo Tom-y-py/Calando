@@ -9,6 +9,7 @@ use crate::world::*;
 
 pub(crate) struct Playback {
     sound: PathBuf,
+    next: Option<PathBuf>,
     player: Player,
     events: Receiver<PlayerEvent>,
     started: Option<Instant>,
@@ -29,6 +30,7 @@ impl Playback {
         let (sender, events) = mpsc::channel();
         Self {
             sound,
+            next: None,
             player: Player::new(move |_, event| {
                 let _ = sender.send(event);
             }),
@@ -90,6 +92,10 @@ fn assert_near(got: Duration, want: f64, tolerance: f64) {
 
 #[given(expr = "the test sound {string}")]
 fn test_sound(world: &mut Calando, file: String) {
+    world.playback = Some(Playback::new(sound_path(&file)));
+}
+
+fn sound_path(file: &str) -> PathBuf {
     let path = PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../test-data/sounds"
@@ -100,7 +106,26 @@ fn test_sound(world: &mut Calando, file: String) {
         "{} is missing: run python3 tools/make-test-sounds.py",
         path.display()
     );
-    world.playback = Some(Playback::new(path));
+    path
+}
+
+#[given(expr = "{string} is next")]
+fn next_sound(world: &mut Calando, file: String) {
+    world.playback().next = Some(sound_path(&file));
+}
+
+#[then(expr = "it goes on to the next file within {int} s, without \"finished\"")]
+fn goes_on(world: &mut Calando, secs: u64) {
+    let playback = world.playback();
+    let next = playback.next.clone().expect("a next file was given");
+    let event = playback.wait_for(Duration::from_secs(secs), |e| {
+        matches!(
+            e,
+            PlayerEvent::Advanced(_) | PlayerEvent::Finished | PlayerEvent::Error(_)
+        )
+    });
+    assert_eq!(event, Some(PlayerEvent::Advanced(next)));
+    playback.seeked = Some(Instant::now());
 }
 
 #[given(expr = "{string} from the messy library")]
@@ -124,6 +149,8 @@ fn play_it(world: &mut Calando) {
     playback.started = Some(Instant::now());
     let sound = playback.sound.clone();
     playback.player.play(&sound);
+    let next = playback.next.clone();
+    playback.player.set_next(next);
 }
 
 #[given(expr = "it has played for {int} s")]

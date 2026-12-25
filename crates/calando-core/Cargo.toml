@@ -33,6 +33,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 lofty = "0.26.0"
 notify = { version = "9.0.1", default-features = false }
 rtrb = "0.4"
+rubato = "5.1.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 symphonia = { version = "0.6", features = ["all-formats", "all-codecs"] }
 # Opus through the system libopus (libopus-dev to build); Symphonia has no Opus decoder.

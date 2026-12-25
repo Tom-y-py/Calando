@@ -158,6 +158,16 @@ def main():
                 "samples": rate * seconds, "master": str(master.relative_to(OUT)),
             })
 
+    # The left channel of the 48 kHz 16-bit master, first 10 s.
+    mono = seek_dir / "noise-48000-16-mono.flac"
+    ffmpeg("-i", masters[(48000, 16)][0], "-t", str(HIRES_SECONDS), "-af", "pan=mono|c0=c0",
+           "-c:a", "flac", "-fflags", "+bitexact", mono)
+    manifest.append({
+        "file": str(mono.relative_to(OUT)), "kind": "mono", "encoding": "flac", "lossless": True,
+        "sample_rate": 48000, "bits": 16, "channels": 1, "samples": 48000 * HIRES_SECONDS,
+        "master": str(masters[(48000, 16)][0].relative_to(OUT)),
+    })
+
     sweep_master = MASTERS / "sweep-44100-16.wav"
     make_sweep_master(sweep_master)
     gap_dir = OUT / "gapless"

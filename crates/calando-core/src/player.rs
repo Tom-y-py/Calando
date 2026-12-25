@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
+use symphonia::core::audio::Channels;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
@@ -17,7 +18,9 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
-/// Room for about 1.4 s of 96 kHz stereo.
+use crate::convert::{Converter, OUT_CHANNELS};
+
+/// Room for about 2.7 s at 48 kHz (the output is always stereo).
 const BUFFER_SAMPLES: usize = 1 << 18;
 const POSITION_EVERY: Duration = Duration::from_secs(1);
 
@@ -81,9 +84,9 @@ impl Player {
         }
     }
 
-    /// The file to go on with, without a gap, when the current one ends. A file with another
-    /// sample rate or channel count, or one that cannot be opened, ends the play instead:
-    /// `Finished` comes, and the caller starts the next file itself.
+    /// The file to go on with, without a gap, when the current one ends. A file that cannot be
+    /// opened ends the play instead: `Finished` comes, and the caller starts the next file
+    /// itself.
     pub fn set_next(&mut self, path: Option<PathBuf>) {
         if let Some(session) = &self.session {
             let mut next = session.shared.next.lock().expect("next");
@@ -114,8 +117,9 @@ enum Command {
 
 /// State shared by the caller, the decoding thread, the output callback and the watcher.
 struct Shared {
+    /// The output's sample rate; all frame counts here are at this rate.
     rate: u32,
-    /// Frames of the file the output has played.
+    /// Frames the output has played.
     played: AtomicU64,
     /// `played` minus this is the position in the file, in frames.
     start: AtomicI64,
@@ -160,8 +164,9 @@ struct Session {
 impl Session {
     fn start(path: &Path, events: Events) -> Result<Self, String> {
         let file = OpenFile::open(path)?;
+        let (device, rate) = output_device()?;
         let shared = Arc::new(Shared {
-            rate: file.rate,
+            rate,
             played: AtomicU64::new(0),
             start: AtomicI64::new(0),
             end: AtomicU64::new(u64::MAX),
@@ -173,13 +178,7 @@ impl Session {
             boundary: Mutex::new(None),
         });
         let (producer, consumer) = RingBuffer::<f32>::new(BUFFER_SAMPLES);
-        let stream = open_output(
-            file.rate,
-            file.channels,
-            consumer,
-            shared.clone(),
-            events.clone(),
-        )?;
+        let stream = open_output(&device, rate, consumer, shared.clone(), events.clone())?;
         let (commands, received) = mpsc::channel();
         let path = path.to_path_buf();
         let decoder = {
@@ -220,6 +219,7 @@ struct OpenFile {
     time_base: Option<TimeBase>,
     rate: u32,
     channels: usize,
+    layout: Channels,
 }
 
 impl OpenFile {
@@ -250,11 +250,16 @@ impl OpenFile {
         let rate = params
             .sample_rate
             .ok_or_else(|| fail(&"unknown sample rate"))?;
-        let channels = params
+        // A broken header could claim gigahertz, which would make the resampler huge.
+        if !(1..=768_000).contains(&rate) {
+            return Err(fail(&format!("unsupported sample rate {rate} Hz")));
+        }
+        let layout = params
             .channels
-            .as_ref()
-            .map(|c| c.count())
+            .clone()
+            .filter(|c| c.count() > 0)
             .ok_or_else(|| fail(&"unknown channels"))?;
+        let channels = layout.count();
         let decoder = codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| fail(&e))?;
@@ -266,7 +271,12 @@ impl OpenFile {
             time_base,
             rate,
             channels,
+            layout,
         })
+    }
+
+    fn converter(&self, out_rate: u32) -> Converter {
+        Converter::new(self.rate, &self.layout, out_rate)
     }
 }
 
@@ -281,16 +291,28 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
+/// The default output and the sample rate it runs at, which every file is converted to.
+fn output_device() -> Result<(cpal::Device, u32), String> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or("no audio output device")?;
+    let config = device
+        .default_output_config()
+        .map_err(|e| format!("could not read the audio output's settings: {e}"))?;
+    match config.sample_rate() {
+        0 => Err("the audio output reports a sample rate of 0".to_string()),
+        rate => Ok((device, rate)),
+    }
+}
+
 fn open_output(
+    device: &cpal::Device,
     rate: u32,
-    channels: usize,
     mut consumer: Consumer<f32>,
     shared: Arc<Shared>,
     events: Events,
 ) -> Result<cpal::Stream, String> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or("no audio output device")?;
+    let channels = OUT_CHANNELS;
     let config = cpal::StreamConfig {
         channels: channels as cpal::ChannelCount,
         sample_rate: rate,
@@ -390,6 +412,10 @@ fn decode(
     let mut decoded_all = false;
     let mut ended = false;
     let mut taken_version = 0;
+    let mut convert = file.converter(shared.rate);
+    let mut converted: Vec<f32> = Vec::new();
+    // What the converter held back has gone to the output: a file that follows needs a new one.
+    let mut finished = false;
 
     loop {
         if playing != decoding && shared.boundary.lock().expect("boundary").is_none() {
@@ -403,18 +429,19 @@ fn decode(
                 let gone_on = shared.boundary.lock().expect("boundary").take();
                 let reopened = gone_on.is_some();
                 if let Some((_, path)) = gone_on {
-                    let mut next = shared.next.lock().expect("next");
-                    if next.version == taken_version {
-                        next.path = Some(path);
-                    }
-                    drop(next);
+                    give_back(&shared, path, taken_version);
                     decoding = playing.clone();
                     match OpenFile::open(&playing) {
-                        Ok(opened) => file = opened,
+                        Ok(opened) => {
+                            convert = opened.converter(shared.rate);
+                            file = opened;
+                        }
                         Err(e) => {
                             fail(&playing, &e);
                             pushed = end_here(&shared);
                             (decoded_all, ended) = (true, false);
+                            // The converter holds the file gone on with; nothing may follow in it.
+                            finished = true;
                             continue;
                         }
                     }
@@ -425,6 +452,8 @@ fn decode(
                         skip_frames = seeked.skip;
                         decoded_all = seeked.past_end;
                         ended = false;
+                        convert.reset();
+                        finished = false;
                         shared.end.store(u64::MAX, Ordering::Release);
                     }
                     // The buffer still holds the file gone on with: end the playing file here,
@@ -450,14 +479,35 @@ fn decode(
             // next file given after the end was marked still joins, unless the output is within
             // 0.1 s of the end, where the watcher may already be reporting Finished.
             let ahead = pushed.saturating_sub(shared.played.load(Ordering::Acquire));
-            let can_join = !ended || ahead > u64::from(file.rate) / 10;
+            let can_join = !ended || ahead > u64::from(shared.rate) / 10;
             if can_join && shared.boundary.lock().expect("boundary").is_none() {
-                if let Some((next, opened, version)) = go_on(&shared, &file) {
+                if let Some((next, opened, version)) = go_on(&shared) {
+                    // The same rate and channels go on in the same converter, so the sound is
+                    // resampled as one stream; the boundary is after what it still holds.
+                    let follows = !finished && convert.takes(opened.rate, &opened.layout);
+                    let held = if follows { convert.held() } else { 0 };
+                    if !follows && !finished {
+                        match finish(&mut convert, &mut converted, &mut producer, &shared) {
+                            Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
+                            Pushed::Interrupted => {
+                                // The converter gave its end away; the seek starts it afresh.
+                                finished = true;
+                                give_back(&shared, next, version);
+                                continue;
+                            }
+                            Pushed::Quit => return,
+                        }
+                    }
+                    if !follows {
+                        convert = opened.converter(shared.rate);
+                    }
+                    finished = false;
                     if ended {
                         shared.end.store(u64::MAX, Ordering::Release);
                         ended = false;
                     }
-                    *shared.boundary.lock().expect("boundary") = Some((pushed, next.clone()));
+                    *shared.boundary.lock().expect("boundary") =
+                        Some((pushed + held, next.clone()));
                     taken_version = version;
                     skip_frames = 0;
                     file = opened;
@@ -466,6 +516,17 @@ fn decode(
                     continue;
                 }
                 if !ended {
+                    if !finished {
+                        match finish(&mut convert, &mut converted, &mut producer, &shared) {
+                            Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
+                            Pushed::Interrupted => {
+                                finished = true;
+                                continue;
+                            }
+                            Pushed::Quit => return,
+                        }
+                        finished = true;
+                    }
                     shared.end.store(pushed, Ordering::Release);
                     ended = true;
                 }
@@ -496,9 +557,10 @@ fn decode(
         let frames = samples.len() / channels;
         let skip = (skip_frames as usize).min(frames);
         skip_frames -= skip as u64;
-        let out = &samples[skip * channels..];
-        match push(&mut producer, out, &shared) {
-            Pushed::All => pushed += (out.len() / channels) as u64,
+        converted.clear();
+        convert.convert(&samples[skip * channels..], &mut converted);
+        match push(&mut producer, &converted, &shared) {
+            Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
             // The rest of this packet is dropped; the command that interrupted is a seek.
             Pushed::Interrupted => {}
             Pushed::Quit => return,
@@ -506,16 +568,35 @@ fn decode(
     }
 }
 
-/// Opens the next file, if there is one and the output can play it as it is. Returns it with
-/// the version of the caller's choice it came from.
-fn go_on(shared: &Shared, current: &OpenFile) -> Option<(PathBuf, OpenFile, u64)> {
+/// Opens the next file, if there is one. Returns it with the version of the caller's choice
+/// it came from.
+fn go_on(shared: &Shared) -> Option<(PathBuf, OpenFile, u64)> {
     let (path, version) = {
         let mut next = shared.next.lock().expect("next");
         (next.path.take()?, next.version)
     };
     let opened = OpenFile::open(&path).ok()?;
-    (opened.rate == current.rate && opened.channels == current.channels)
-        .then_some((path, opened, version))
+    Some((path, opened, version))
+}
+
+/// Puts back a next file the decoder took, unless the caller has changed it since.
+fn give_back(shared: &Shared, path: PathBuf, version: u64) {
+    let mut next = shared.next.lock().expect("next");
+    if next.version == version {
+        next.path = Some(path);
+    }
+}
+
+/// Sends the output what the converter still holds at the end of a file.
+fn finish(
+    convert: &mut Converter,
+    converted: &mut Vec<f32>,
+    producer: &mut Producer<f32>,
+    shared: &Shared,
+) -> Pushed {
+    converted.clear();
+    convert.finish(converted);
+    push(producer, converted, shared)
 }
 
 /// Drops what the output holds and returns the frames played, where the file now ends.
@@ -567,9 +648,10 @@ fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<Seek
         });
     };
     let gap = (seeked.required_ts.get() - seeked.actual_ts.get()).max(0);
+    // Skipped before converting, so counted at the file's own rate.
     let skip = match file.time_base {
         Some(tb) => (tb.calc_time_saturating(Timestamp::new(gap)).as_secs_f64()
-            * f64::from(shared.rate))
+            * f64::from(file.rate))
         .round() as u64,
         None => gap as u64,
     };

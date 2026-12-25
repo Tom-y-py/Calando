@@ -60,11 +60,15 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-25 | step 1.5 | Calando, first run | 31.3 / 31.3 MB | 2.40% / 6% | 31.3 MB | 1.51% / 2% | 6.8 s | 0.07 s |
 | 2026-12-25 | step 1.5 | Calando, repeated | 31.2 / 31.2 MB | 2.35% / 6% | 31.4 MB | 1.55% / 3% | 0.6 s | 0.03 s |
+| 2026-12-25 | 59b7f5b | Before step 3.3: output at the file's rate, PipeWire converts to 48 kHz | 84.5 / 84.5 MB | 2.48% / 9% | 84.5 MB | 1.58% / 3% | 21.5 s | 0.06 s |
+| 2026-12-25 | step 3.3 | Output at 48 kHz, Calando resamples with rubato | 57.0 / 57.0 MB | 2.56% / 12% | 57.0 MB | 1.23% / 2% | 1.7 s | 0.06 s |
+| 2026-12-25 | step 3.3 | Same, repeated | 57.4 / 57.4 MB | 2.49% | | 1.23% | 1.7 s | |
 
 - Memory: 31 MB with 20,004 tracks, playing. Under the 50 MB ideal for now, but there is no art yet, which cost about 55 MB in the spike. The track list is read straight from the core's list, not copied into the window.
 - The spike's 75 to 82 MB rise cannot be compared here: those numbers were mostly art and the album grid, which the thin window does not have. It is looked at again when art comes in (step 2.5 and milestone 4).
 - CPU playing: 2.35-2.40%, still over the 2% target, as in the spike (2.2-2.7%). The test file is 44.1 kHz, so the conversion to 48 kHz is included. Left for milestone 3 (native PipeWire output), as planned.
 - CPU paused: about 1.5%. Pause keeps the output running and feeds it silence (step 1.3), so pausing saves only the decoding. Stopping or pausing the output stream itself is a milestone 3 item.
+- Step 3.3 (CPU question, `docs/build-plan.md`): resampling 44.1 to 48 kHz in Calando costs the same as PipeWire's conversion did (2.49-2.56% against 2.48%, within run-to-run noise), so playing is still over the 2% target. The other option in the plan, cpal's native PipeWire output, is not measured yet: it needs `libpipewire-0.3-dev` and `libclang-dev` installed. Since Calando now always sends 48 kHz, native PipeWire could only save the ALSA layer, not a conversion. Memory in the 59b7f5b row is not comparable: that run's scan took 21.5 s against 1.7 s (files partly out of the disk cache after builds), and the higher memory probably comes from that slower scan; neither was checked.
 - Scan done counts from start until the status line shows the count. The first run read the files from disk (6.8 s), the second from the disk cache (0.6 s; step 1.2 measured 0.5 s without the window).
 
 ## Scan, rescan and startup (step 2.3)

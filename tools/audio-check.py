@@ -85,6 +85,63 @@ def check_seek():
               "landed_seconds": round(landed, 4), "match": round(score, 4)})]
 
 
+def check_rates():
+    """44.1, 96 kHz, mono 48 kHz and 48 kHz files in one play, from 3 s before the end of the first.
+
+    The output runs at 48 kHz, so the first two are resampled in Calando. Each must start where
+    the one before ended (within a sample: the references come from another resampler), and the
+    two 48 kHz ones must arrive sample for sample, the mono one on both sides.
+    """
+    seek = SOUNDS / "seek"
+    files = [seek / "noise-44100-16.flac", seek / "noise-96000-24.flac",
+             seek / "noise-48000-16-mono.flac", seek / "noise-48000-24.flac"]
+    audio, player = record([*files, "--seek", 87], seconds=50)
+    first = decode(SOUNDS / "masters" / "noise-44100-16.wav", RATE)
+    second = decode(SOUNDS / "masters" / "noise-96000-24.wav", RATE)
+    left = decode_exact(SOUNDS / "masters" / "noise-48000-16.wav", 16)[:10 * RATE, :1]
+    third = np.repeat(left, 2, axis=1)
+    fourth = decode_exact(SOUNDS / "masters" / "noise-48000-24.wav", 24)
+    half = RATE // 2
+    lag1, s1 = find_lag(first[-half:], audio)
+    start2, s2 = find_lag(second[:half], audio)
+    start3, _ = find_lag(third[:half], audio)
+    start4, _ = find_lag(fourth[:half], audio)
+    end1 = lag1 + half
+    # The very end may be cut when the player exits, as in compare_exact.
+    exact3 = np.array_equal(audio[start3:start3 + len(third)], third)
+    tail = len(fourth) - RATE // 10
+    exact4 = np.array_equal(audio[start4:start4 + tail], fourth[:tail])
+    between = audio[end1 - RATE // 10:start4 + RATE // 10]
+    loud = np.abs(between).max(axis=1) > 1e-4
+    runs = np.diff(np.flatnonzero(np.concatenate(([True], loud, [True])))) - 1
+    gap = int(start2 - end1)
+    length2 = int(start3 - start2)
+    result = {
+        "pass": bool(abs(gap) <= 1 and abs(length2 - len(second)) <= 1
+                     and start4 - start3 == len(third) and exact3 and exact4
+                     and min(s1, s2) > 0.99 and runs.max() <= 2
+                     and player.returncode == 0 and player.stdout.count("Advanced") == 3),
+        "44.1_to_96_gap_samples": gap, "96_length_off_by": length2 - len(second),
+        "mono_length_off_by": int(start4 - start3 - len(third)),
+        "mono_exact": bool(exact3), "48_exact": bool(exact4),
+        "match_44.1": round(s1, 4), "match_96": round(s2, 4),
+        "longest_silence_samples": int(runs.max()),
+    }
+    if not result["pass"]:
+        result["player_exit"] = player.returncode
+        result["player_events"] = [line for line in player.stdout.splitlines() if "Position" not in line]
+    return [("44.1, 96, mono and 48 kHz play on without a gap", result)]
+
+
+def check_mono():
+    path = SOUNDS / "seek" / "noise-48000-16-mono.flac"
+    left = decode_exact(SOUNDS / "masters" / "noise-48000-16.wav", 16)[:10 * RATE, :1]
+    audio, player = record([path], seconds=30)
+    result = compare_exact(audio, np.repeat(left, 2, axis=1), 16)
+    result["pass"] = result["pass"] and player.returncode == 0
+    return [("mono arrives sample for sample on both sides", result)]
+
+
 # AAC (.m4a) gets its gapless fix in step 3.6.
 GAPLESS = ["flac", "wav", "mp3-cbr320", "mp3-vbr-v2", "alac", "vorbis", "opus"]
 
@@ -128,7 +185,7 @@ def main():
         if scenarios.returncode != 0:
             print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
             failed += 1
-        for name, result in check_unchanged() + check_seek() + check_gapless():
+        for name, result in check_unchanged() + check_seek() + check_rates() + check_mono() + check_gapless():
             ok = result.pop("pass")
             failed += not ok
             print(("PASS" if ok else "FAIL") + f"  {name}  {result}")
