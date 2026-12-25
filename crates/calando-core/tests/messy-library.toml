@@ -1,0 +1,1201 @@
+# Messy library: what tools/make-test-library.py generates into test-data/messy/,
+# and what Calando's scanner must conclude about it. This file is the scanner's
+# specification: the owner approves it, and the scanner tests check it as written.
+#
+# Approved by the owner on 2026-12-25 (build plan step 0.3). Change it only with
+# the owner's approval.
+#
+# All names are invented. Audio is a few seconds of quiet noise; art is a plain
+# coloured square, so "which art won" can be checked by colour.
+#
+# ---------------------------------------------------------------------------
+# Scanner rules (all decided 2026-12-25 unless noted)
+# ---------------------------------------------------------------------------
+#  1. Files: picked up by extension, case ignored: .mp3 .flac .m4a .ogg .oga
+#     .opus .wav. Anything else is ignored silently (not a problem). A file
+#     with an audio extension that cannot be read is Failed.
+#  2. Hidden files and folders (name starts with ".") are skipped. This also
+#     skips macOS "._song.mp3" leftovers found on USB drives.
+#  3. Symbolic links are followed, but each real folder is scanned once, so a
+#     link loop cannot hang the scan.
+#  4. Album artist: the album artist tag, else the track artist, else
+#     "Unknown artist". Compilations show "Various artists". (design 10)
+#  5. One album = same album title + same album artist, whatever folder the
+#     files are in. Spaces at the ends are trimmed and case is ignored when
+#     comparing; the most common spelling is shown.
+#  6. Compilation when any of: album artist is "Various Artists" (case
+#     ignored, also "VA" and "Various"); the compilation flag is set; or no
+#     album artist, same album title, same folder, and 3 or more different
+#     track artists.
+#  7. Multiple artists: a tag with several values (ID3v2.4, Vorbis comments,
+#     MP4) is shown joined with ", " and the track is listed under each artist.
+#     Text such as "feat." or "&" is never split, so "Salt & Pepper Duo" stays
+#     one artist.
+#  8. No title tag: the file name without extension. No album tag: "Unknown
+#     album", grouped by album artist. Missing tags are reported under Tags.
+#     "Unknown album" groups get no art problem.
+#  9. Track order: disc, then track number ("3" and "3/10" both mean 3);
+#     tracks without a number come after the numbered ones, by file name.
+# 10. Art: embedded art of the album's first track that has any, else
+#     cover.*, else folder.*, in the first track's folder. Names compared
+#     ignoring case; .jpg .jpeg .png. (embedded first: exploration)
+# 11. Duplicates: same track artist and title (case and end spaces ignored)
+#     and lengths within 2 s. (build plan step 2.6)
+# 12. Old tag text is detected automatically; there is no setting. It applies
+#     only to text marked Latin-1 (ID3v1, and ID3v2 text with encoding 0) that
+#     holds bytes above 127. Tags stored as Unicode are never touched.
+#     a. Valid UTF-8 is read as UTF-8.
+#     b. Otherwise the old tag text of all files in one folder is pooled and
+#        judged together by an encoding detector (chardetng, tried in step
+#        1.2), so an album is never read in two encodings.
+#     c. When the result differs from reading the bytes as Latin-1, the folder
+#        gets one Tags problem: "Old text encoding, read as <name>".
+# 13. When a file has both ID3v1 and ID3v2 tags, ID3v2 wins.
+# 14. Artist sort: a leading "The " is ignored; case and accents are ignored;
+#     Latin names first, then other scripts in Unicode order; "Various
+#     artists" and "Unknown artist" last.
+#
+# ---------------------------------------------------------------------------
+# File fields: path (under test-data/messy/), title, artist (text or list),
+# album, album_artist, track, disc, compilation, art ("red", "blue", ...),
+# seconds (default 4), codec (for .m4a: "aac" or "alac"), tag ("id3v2.4"
+# default for MP3; "id3v1", "id3v2.3-latin1", "id3v2.3-utf16", "id3v1+id3v2",
+# "none"), encode_as (the bytes really written into a tag marked Latin-1:
+# "windows-1250", "windows-1251", "windows-1252", "utf-8"), content
+# ("garbage", "empty"), mode ("unreadable"). Loose files use kind = "image",
+# "text" or "link".
+# ---------------------------------------------------------------------------
+
+# ===========================================================================
+[[case]]
+id = "clean-album"
+what = "A tidy album with album artist, numbers and embedded art. The baseline."
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/01 Neon Rain.mp3"
+title = "Neon Rain"
+artist = "Tape Hiss"
+album = "Neon Rain"
+album_artist = "Tape Hiss"
+track = "1/3"
+art = "red"
+seconds = 5
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/02 Static Bloom.mp3"
+title = "Static Bloom"
+artist = "Tape Hiss"
+album = "Neon Rain"
+album_artist = "Tape Hiss"
+track = "2/3"
+art = "red"
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/03 LOUD.MP3"
+title = "Loud"
+artist = "Tape Hiss"
+album = "Neon Rain"
+album_artist = "Tape Hiss"
+track = "3/3"
+art = "red"
+
+[[case.album]]
+title = "Neon Rain"
+artist = "Tape Hiss"
+art = "red"
+tracks = [
+  { disc = 1, n = 1, title = "Neon Rain", artist = "Tape Hiss" },
+  { disc = 1, n = 2, title = "Static Bloom", artist = "Tape Hiss" },
+  { disc = 1, n = 3, title = "Loud", artist = "Tape Hiss" },  # upper-case .MP3 still picked up
+]
+
+# ===========================================================================
+[[case]]
+id = "formats"
+what = "One album, one track per format. WAV carries an ID3 tag, as Picard writes it."
+
+[[case.file]]
+path = "Test Pattern/Formats/01 Flac.flac"
+title = "Flac"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "1"
+
+[[case.file]]
+path = "Test Pattern/Formats/02 Mp3.mp3"
+title = "Mp3"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "2"
+
+[[case.file]]
+path = "Test Pattern/Formats/03 Aac.m4a"
+title = "Aac"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "3"
+codec = "aac"
+
+[[case.file]]
+path = "Test Pattern/Formats/04 Alac.m4a"
+title = "Alac"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "4"
+codec = "alac"
+
+[[case.file]]
+path = "Test Pattern/Formats/05 Vorbis.ogg"
+title = "Vorbis"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "5"
+
+[[case.file]]
+path = "Test Pattern/Formats/06 Opus.opus"
+title = "Opus"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "6"
+
+[[case.file]]
+path = "Test Pattern/Formats/07 Wav.wav"
+title = "Wav"
+artist = "Test Pattern"
+album = "Formats"
+album_artist = "Test Pattern"
+track = "7"
+
+[[case.album]]
+title = "Formats"
+artist = "Test Pattern"
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "Flac", artist = "Test Pattern" },
+  { disc = 1, n = 2, title = "Mp3", artist = "Test Pattern" },
+  { disc = 1, n = 3, title = "Aac", artist = "Test Pattern" },
+  { disc = 1, n = 4, title = "Alac", artist = "Test Pattern" },
+  { disc = 1, n = 5, title = "Vorbis", artist = "Test Pattern" },
+  { disc = 1, n = 6, title = "Opus", artist = "Test Pattern" },
+  { disc = 1, n = 7, title = "Wav", artist = "Test Pattern" },
+]
+
+[[case.problem]]
+group = "art"
+album = "Formats"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "missing-album-artist"
+what = "No album artist tag: the track artist stands in."
+
+[[case.file]]
+path = "Harbour Lights/Low Tide/01 Undertow.flac"
+title = "Undertow"
+artist = "Harbour Lights"
+album = "Low Tide"
+track = "1"
+art = "green"
+
+[[case.file]]
+path = "Harbour Lights/Low Tide/02 Breakwater.flac"
+title = "Breakwater"
+artist = "Harbour Lights"
+album = "Low Tide"
+track = "2"
+art = "green"
+
+[[case.album]]
+title = "Low Tide"
+artist = "Harbour Lights"
+art = "green"
+tracks = [
+  { disc = 1, n = 1, title = "Undertow", artist = "Harbour Lights" },
+  { disc = 1, n = 2, title = "Breakwater", artist = "Harbour Lights" },
+]
+
+# ===========================================================================
+[[case]]
+id = "compilation-various"
+what = "Compilation tagged the usual way: album artist 'Various Artists'. Also holds the duplicate of 'Neon Rain'."
+
+[[case.file]]
+path = "Compilations/Night Drive/01 Neon Rain.mp3"
+title = "Neon Rain"
+artist = "Tape Hiss"
+album = "Night Drive"
+album_artist = "Various Artists"
+track = "1"
+seconds = 6  # 1 s longer than the album version: still a duplicate
+art = "purple"
+
+[[case.file]]
+path = "Compilations/Night Drive/02 Overpass.mp3"
+title = "Overpass"
+artist = "Night Ferry"
+album = "Night Drive"
+album_artist = "Various Artists"
+track = "2"
+art = "purple"
+
+[[case.file]]
+path = "Compilations/Night Drive/03 Sodium Lights.mp3"
+title = "Sodium Lights"
+artist = "Copper Kettle"
+album = "Night Drive"
+album_artist = "Various Artists"
+track = "3"
+art = "purple"
+
+[[case.album]]
+title = "Night Drive"
+artist = "Various artists"
+compilation = true
+art = "purple"
+tracks = [
+  { disc = 1, n = 1, title = "Neon Rain", artist = "Tape Hiss" },
+  { disc = 1, n = 2, title = "Overpass", artist = "Night Ferry" },
+  { disc = 1, n = 3, title = "Sodium Lights", artist = "Copper Kettle" },
+]
+
+# ===========================================================================
+[[case]]
+id = "compilation-flag"
+what = "Compilation marked only by the compilation flag; no album artist."
+
+[[case.file]]
+path = "Compilations/Rain Songs/01 Drizzle.flac"
+title = "Drizzle"
+artist = "Mira Sol"
+album = "Rain Songs"
+compilation = true
+track = "1"
+
+[[case.file]]
+path = "Compilations/Rain Songs/02 Monsoon.flac"
+title = "Monsoon"
+artist = "Harbour Lights"
+album = "Rain Songs"
+compilation = true
+track = "2"
+
+[[case.album]]
+title = "Rain Songs"
+artist = "Various artists"
+compilation = true
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "Drizzle", artist = "Mira Sol" },
+  { disc = 1, n = 2, title = "Monsoon", artist = "Harbour Lights" },
+]
+
+[[case.problem]]
+group = "art"
+album = "Rain Songs"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "compilation-guessed"
+what = "No album artist, no flag, one folder, four different artists: guessed as a compilation (rule 6)."
+
+[[case.file]]
+path = "Mixes/Summer Mix/01 Heatwave.mp3"
+title = "Heatwave"
+artist = "Mira Sol"
+album = "Summer Mix"
+track = "1"
+
+[[case.file]]
+path = "Mixes/Summer Mix/02 Lido.mp3"
+title = "Lido"
+artist = "Night Ferry"
+album = "Summer Mix"
+track = "2"
+
+[[case.file]]
+path = "Mixes/Summer Mix/03 Parasol.mp3"
+title = "Parasol"
+artist = "Copper Kettle"
+album = "Summer Mix"
+track = "3"
+
+[[case.file]]
+path = "Mixes/Summer Mix/04 Sunburn.mp3"
+title = "Sunburn"
+artist = "Slow Orbit"
+album = "Summer Mix"
+track = "4"
+
+[[case.album]]
+title = "Summer Mix"
+artist = "Various artists"
+compilation = true
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "Heatwave", artist = "Mira Sol" },
+  { disc = 1, n = 2, title = "Lido", artist = "Night Ferry" },
+  { disc = 1, n = 3, title = "Parasol", artist = "Copper Kettle" },
+  { disc = 1, n = 4, title = "Sunburn", artist = "Slow Orbit" },
+]
+
+[[case.problem]]
+group = "art"
+album = "Summer Mix"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "same-album-title"
+what = "Two different albums both called 'Greatest Hits'."
+
+[[case.file]]
+path = "Copper Kettle/Greatest Hits/01 Whistle.mp3"
+title = "Whistle"
+artist = "Copper Kettle"
+album = "Greatest Hits"
+album_artist = "Copper Kettle"
+track = "1"
+art = "orange"
+
+[[case.file]]
+path = "Night Ferry/Greatest Hits/01 Crossing.mp3"
+title = "Crossing"
+artist = "Night Ferry"
+album = "Greatest Hits"
+album_artist = "Night Ferry"
+track = "1"
+art = "navy"
+
+[[case.album]]
+title = "Greatest Hits"
+artist = "Copper Kettle"
+art = "orange"
+tracks = [{ disc = 1, n = 1, title = "Whistle", artist = "Copper Kettle" }]
+
+[[case.album]]
+title = "Greatest Hits"
+artist = "Night Ferry"
+art = "navy"
+tracks = [{ disc = 1, n = 1, title = "Crossing", artist = "Night Ferry" }]
+
+# ===========================================================================
+[[case]]
+id = "two-discs"
+what = "A two-disc album split into CD1 and CD2 folders."
+
+[[case.file]]
+path = "Slow Orbit/Long Way Round/CD1/01 Departure.flac"
+title = "Departure"
+artist = "Slow Orbit"
+album = "Long Way Round"
+album_artist = "Slow Orbit"
+track = "1/2"
+disc = "1/2"
+
+[[case.file]]
+path = "Slow Orbit/Long Way Round/CD1/02 Apogee.flac"
+title = "Apogee"
+artist = "Slow Orbit"
+album = "Long Way Round"
+album_artist = "Slow Orbit"
+track = "2/2"
+disc = "1/2"
+
+[[case.file]]
+path = "Slow Orbit/Long Way Round/CD2/01 Perigee.flac"
+title = "Perigee"
+artist = "Slow Orbit"
+album = "Long Way Round"
+album_artist = "Slow Orbit"
+track = "1/2"
+disc = "2/2"
+
+[[case.file]]
+path = "Slow Orbit/Long Way Round/CD2/02 Splashdown.flac"
+title = "Splashdown"
+artist = "Slow Orbit"
+album = "Long Way Round"
+album_artist = "Slow Orbit"
+track = "2/2"
+disc = "2/2"
+
+[[case.file]]
+path = "Slow Orbit/Long Way Round/CD1/cover.jpg"
+kind = "image"
+art = "teal"
+
+# Art comes from the first track's folder (CD1).
+[[case.album]]
+title = "Long Way Round"
+artist = "Slow Orbit"
+art = "teal"
+tracks = [
+  { disc = 1, n = 1, title = "Departure", artist = "Slow Orbit" },
+  { disc = 1, n = 2, title = "Apogee", artist = "Slow Orbit" },
+  { disc = 2, n = 1, title = "Perigee", artist = "Slow Orbit" },
+  { disc = 2, n = 2, title = "Splashdown", artist = "Slow Orbit" },
+]
+
+# ===========================================================================
+[[case]]
+id = "multiple-artists"
+what = "A track with two artist values, one with 'feat.' in the text, and a band with '&' in its name."
+
+[[case.file]]
+path = "Ana Reyes/Two Voices/01 Echo Chamber.flac"
+title = "Echo Chamber"
+artist = ["Ana Reyes", "Kito"]
+album = "Two Voices"
+album_artist = "Ana Reyes"
+track = "1"
+
+[[case.file]]
+path = "Ana Reyes/Two Voices/02 Lantern.flac"
+title = "Lantern"
+artist = "Ana Reyes feat. Mira Sol"
+album = "Two Voices"
+album_artist = "Ana Reyes"
+track = "2"
+
+[[case.file]]
+path = "Ana Reyes/Two Voices/03 Pepper Song.flac"
+title = "Pepper Song"
+artist = "Salt & Pepper Duo"
+album = "Two Voices"
+album_artist = "Ana Reyes"
+track = "3"
+
+[[case.album]]
+title = "Two Voices"
+artist = "Ana Reyes"
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "Echo Chamber", artist = "Ana Reyes, Kito" },
+  { disc = 1, n = 2, title = "Lantern", artist = "Ana Reyes feat. Mira Sol" },
+  { disc = 1, n = 3, title = "Pepper Song", artist = "Salt & Pepper Duo" },
+]
+
+# "Echo Chamber" is listed under both Ana Reyes and Kito. "Lantern" only under
+# the full text "Ana Reyes feat. Mira Sol"; "Salt & Pepper Duo" is one artist.
+[[case.track_artists]]
+title = "Echo Chamber"
+listed_under = ["Ana Reyes", "Kito"]
+
+[[case.track_artists]]
+title = "Lantern"
+listed_under = ["Ana Reyes feat. Mira Sol"]
+
+[[case.track_artists]]
+title = "Pepper Song"
+listed_under = ["Salt & Pepper Duo"]
+
+[[case.problem]]
+group = "art"
+album = "Two Voices"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "artist-spelling"
+what = "One album whose album artist is spelled three ways: trailing space, lower case."
+
+[[case.file]]
+path = "Paper Moths/Field Notes/01 Margin.mp3"
+title = "Margin"
+artist = "Paper Moths"
+album = "Field Notes"
+album_artist = "Paper Moths"
+track = "1"
+art = "yellow"
+
+[[case.file]]
+path = "Paper Moths/Field Notes/02 Footnote.mp3"
+title = "Footnote"
+artist = "Paper Moths"
+album = "Field Notes"
+album_artist = "Paper Moths "
+track = "2"
+art = "yellow"
+
+[[case.file]]
+path = "Paper Moths/Field Notes/03 Index.mp3"
+title = "Index"
+artist = "paper moths"
+album = "field notes"
+album_artist = "paper moths"
+track = "3"
+art = "yellow"
+
+[[case.album]]
+title = "Field Notes"
+artist = "Paper Moths"
+art = "yellow"
+tracks = [
+  { disc = 1, n = 1, title = "Margin", artist = "Paper Moths" },
+  { disc = 1, n = 2, title = "Footnote", artist = "Paper Moths" },
+  { disc = 1, n = 3, title = "Index", artist = "paper moths" },  # track artist shown as tagged
+]
+
+# ===========================================================================
+[[case]]
+id = "the-prefix"
+what = "An artist starting with 'The', for the sort rule."
+
+[[case.file]]
+path = "The Quiet Hours/Glass Harbour/01 Glass Harbour.opus"
+title = "Glass Harbour"
+artist = "The Quiet Hours"
+album = "Glass Harbour"
+album_artist = "The Quiet Hours"
+track = "1"
+
+[[case.file]]
+path = "The Quiet Hours/Glass Harbour/folder.jpg"
+kind = "image"
+art = "grey"
+
+[[case.album]]
+title = "Glass Harbour"
+artist = "The Quiet Hours"
+art = "grey"
+tracks = [{ disc = 1, n = 1, title = "Glass Harbour", artist = "The Quiet Hours" }]
+
+# ===========================================================================
+[[case]]
+id = "non-latin"
+what = "Japanese, Cyrillic and Arabic names, shown exactly as tagged."
+
+[[case.file]]
+path = "Hikari/夜明けの交差点/01 始発電車.flac"
+title = "始発電車"
+artist = "星野ひかり"
+album = "夜明けの交差点"
+album_artist = "星野ひかり"
+track = "1"
+
+[[case.file]]
+path = "Veter/Белые ночи/01 Северный ветер.ogg"
+title = "Северный ветер"
+artist = "Северный Ветер"
+album = "Белые ночи"
+album_artist = "Северный Ветер"
+track = "1"
+
+[[case.file]]
+path = "Waha/أغاني الصحراء/01 رمال.mp3"
+title = "رمال"
+artist = "فرقة الواحة"
+album = "أغاني الصحراء"
+album_artist = "فرقة الواحة"
+track = "1"
+
+[[case.album]]
+title = "夜明けの交差点"
+artist = "星野ひかり"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "始発電車", artist = "星野ひかり" }]
+
+[[case.album]]
+title = "Белые ночи"
+artist = "Северный Ветер"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Северный ветер", artist = "Северный Ветер" }]
+
+[[case.album]]
+title = "أغاني الصحراء"
+artist = "فرقة الواحة"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "رمال", artist = "فرقة الواحة" }]
+
+[[case.problem]]
+group = "art"
+album = "夜明けの交差点"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Белые ночи"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "أغاني الصحراء"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "old-encodings"
+what = "Old MP3 tags marked Latin-1 whose bytes are really something else, real Latin-1, correct UTF-16, and ID3v1 + ID3v2 that disagree. Rule 12."
+
+# Real Latin-1 (ID3v1 has no label; the standard says Latin-1). "à" and "ù"
+# would turn into "ŕ" and "ů" if wrongly read as Czech. No problem row.
+[[case.file]]
+path = "Old/Les Etoiles/01 La ou.mp3"
+tag = "id3v1"
+title = "Là où dansent les étoiles"
+artist = "Les Étoiles"
+album = "Été"
+track = "1"
+
+# Czech in Windows-1250, marked Latin-1.
+[[case.file]]
+path = "Old/Zabi Hlasy/01 Prilis.mp3"
+tag = "id3v2.3-latin1"
+encode_as = "windows-1250"
+title = "Příliš žluťoučký kůň"
+artist = "Žabí Hlasy"
+album = "Úpění"
+track = "1"
+
+# Same album, tag correctly stored as UTF-16: never touched.
+[[case.file]]
+path = "Old/Zabi Hlasy/02 Pel.mp3"
+tag = "id3v2.3-utf16"
+title = "Pěl ďábelské ódy"
+artist = "Žabí Hlasy"
+album = "Úpění"
+track = "2"
+
+# Czech in Windows-1250, a single short track alone in its folder: the hardest
+# case for the detector, little text to judge.
+[[case.file]]
+path = "Old/Jiri Kun/01 Reka.mp3"
+tag = "id3v2.3-latin1"
+encode_as = "windows-1250"
+title = "Řeka"
+artist = "Jiří Kůň"
+album = "Léto"
+track = "1"
+
+# Spanish in Windows-1252, with "ñ" and the "…" character (a control code in
+# Latin-1, so the text differs and gets a problem row).
+[[case.file]]
+path = "Old/Los Ninos/01 Manana.mp3"
+tag = "id3v2.3-latin1"
+encode_as = "windows-1252"
+title = "Mañana es otro día…"
+artist = "Los Niños del Mañana"
+album = "Corazón de León"
+track = "1"
+
+# Russian in Windows-1251.
+[[case.file]]
+path = "Old/Teply Veter/01 Vesna.mp3"
+tag = "id3v2.3-latin1"
+encode_as = "windows-1251"
+title = "Весна идёт"
+artist = "Тёплый Ветер"
+album = "Весна"
+track = "1"
+
+# UTF-8 bytes marked Latin-1 (some taggers write this).
+[[case.file]]
+path = "Old/Gruene Wiese/01 Oelbaum.mp3"
+tag = "id3v2.3-latin1"
+encode_as = "utf-8"
+title = "Ölbaum an der Straße"
+artist = "Grüne Wiese"
+album = "Sommer in Köln"
+track = "1"
+
+[[case.file]]
+path = "Old/Both Tags/01 Both.mp3"
+tag = "id3v1+id3v2"
+title = "Right Title"
+artist = "Night Ferry"
+album = "Both Tags"
+id3v1 = { title = "Wrong Title", artist = "Wrong Artist", album = "Wrong Album" }
+track = "1"
+
+[[case.album]]
+title = "Été"
+artist = "Les Étoiles"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Là où dansent les étoiles", artist = "Les Étoiles" }]
+
+# Both tracks join one album, whichever way their tags are stored.
+[[case.album]]
+title = "Úpění"
+artist = "Žabí Hlasy"
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "Příliš žluťoučký kůň", artist = "Žabí Hlasy" },
+  { disc = 1, n = 2, title = "Pěl ďábelské ódy", artist = "Žabí Hlasy" },
+]
+
+[[case.album]]
+title = "Léto"
+artist = "Jiří Kůň"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Řeka", artist = "Jiří Kůň" }]
+
+[[case.album]]
+title = "Corazón de León"
+artist = "Los Niños del Mañana"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Mañana es otro día…", artist = "Los Niños del Mañana" }]
+
+[[case.album]]
+title = "Весна"
+artist = "Тёплый Ветер"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Весна идёт", artist = "Тёплый Ветер" }]
+
+[[case.album]]
+title = "Sommer in Köln"
+artist = "Grüne Wiese"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Ölbaum an der Straße", artist = "Grüne Wiese" }]
+
+[[case.album]]
+title = "Both Tags"
+artist = "Night Ferry"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Right Title", artist = "Night Ferry" }]
+
+[[case.problem]]
+group = "tags"
+folder = "Old/Zabi Hlasy"
+reason = "Old text encoding, read as Central European (Windows-1250)"
+
+[[case.problem]]
+group = "tags"
+folder = "Old/Jiri Kun"
+reason = "Old text encoding, read as Central European (Windows-1250)"
+
+[[case.problem]]
+group = "tags"
+folder = "Old/Los Ninos"
+reason = "Old text encoding, read as Western European (Windows-1252)"
+
+[[case.problem]]
+group = "tags"
+folder = "Old/Teply Veter"
+reason = "Old text encoding, read as Cyrillic (Windows-1251)"
+
+[[case.problem]]
+group = "tags"
+folder = "Old/Gruene Wiese"
+reason = "Old text encoding, read as UTF-8"
+
+[[case.problem]]
+group = "art"
+album = "Été"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Úpění"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Léto"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Corazón de León"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Весна"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Sommer in Köln"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Both Tags"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "missing-tags"
+what = "Files with no tags at all, and files missing only the title or only the album."
+
+[[case.file]]
+path = "Unsorted/track01.mp3"
+tag = "none"
+
+[[case.file]]
+path = "Unsorted/Some Song.flac"
+tag = "none"
+
+[[case.file]]
+path = "Unsorted/04 - no title here.mp3"
+artist = "Mira Sol"
+album = "Heatwave"
+album_artist = "Mira Sol"
+track = "4"
+
+[[case.file]]
+path = "Unsorted/Loose Single.mp3"
+title = "Loose Single"
+artist = "Kito"
+
+[[case.album]]
+title = "Unknown album"
+artist = "Unknown artist"
+art = "none"
+tracks = [
+  { title = "Some Song", artist = "Unknown artist" },  # no numbers: by file name
+  { title = "track01", artist = "Unknown artist" },
+]
+
+[[case.album]]
+title = "Heatwave"
+artist = "Mira Sol"
+art = "none"
+tracks = [{ disc = 1, n = 4, title = "04 - no title here", artist = "Mira Sol" }]
+
+[[case.album]]
+title = "Unknown album"
+artist = "Kito"
+art = "none"
+tracks = [{ title = "Loose Single", artist = "Kito" }]
+
+[[case.problem]]
+group = "tags"
+file = "Unsorted/track01.mp3"
+reason = "No title, artist or album"
+
+[[case.problem]]
+group = "tags"
+file = "Unsorted/Some Song.flac"
+reason = "No title, artist or album"
+
+[[case.problem]]
+group = "tags"
+file = "Unsorted/04 - no title here.mp3"
+reason = "No title"
+
+[[case.problem]]
+group = "tags"
+file = "Unsorted/Loose Single.mp3"
+reason = "No album"
+
+# "Unknown album" groups get no art problem: they are not real albums, and
+# the tag problems already cover their files (rule 8).
+[[case.problem]]
+group = "art"
+album = "Heatwave"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+[[case]]
+id = "art-sources"
+what = "Which art wins: embedded over cover.jpg, cover over folder, upper-case Folder.JPG, a .png."
+
+[[case.file]]
+path = "Art/Embedded Wins/01 One.mp3"
+title = "One"
+artist = "Mira Sol"
+album = "Embedded Wins"
+album_artist = "Mira Sol"
+track = "1"
+art = "red"
+
+[[case.file]]
+path = "Art/Embedded Wins/cover.jpg"
+kind = "image"
+art = "blue"
+
+[[case.file]]
+path = "Art/Cover Wins/01 One.flac"
+title = "One"
+artist = "Kito"
+album = "Cover Wins"
+album_artist = "Kito"
+track = "1"
+
+[[case.file]]
+path = "Art/Cover Wins/cover.jpg"
+kind = "image"
+art = "green"
+
+[[case.file]]
+path = "Art/Cover Wins/folder.jpg"
+kind = "image"
+art = "blue"
+
+[[case.file]]
+path = "Art/Upper Case/01 One.ogg"
+title = "One"
+artist = "Night Ferry"
+album = "Upper Case"
+album_artist = "Night Ferry"
+track = "1"
+
+[[case.file]]
+path = "Art/Upper Case/Folder.JPG"
+kind = "image"
+art = "orange"
+
+[[case.file]]
+path = "Art/Png Cover/01 One.opus"
+title = "One"
+artist = "Copper Kettle"
+album = "Png Cover"
+album_artist = "Copper Kettle"
+track = "1"
+
+[[case.file]]
+path = "Art/Png Cover/cover.png"
+kind = "image"
+art = "pink"
+
+[[case.album]]
+title = "Embedded Wins"
+artist = "Mira Sol"
+art = "red"
+tracks = [{ disc = 1, n = 1, title = "One", artist = "Mira Sol" }]
+
+[[case.album]]
+title = "Cover Wins"
+artist = "Kito"
+art = "green"
+tracks = [{ disc = 1, n = 1, title = "One", artist = "Kito" }]
+
+[[case.album]]
+title = "Upper Case"
+artist = "Night Ferry"
+art = "orange"
+tracks = [{ disc = 1, n = 1, title = "One", artist = "Night Ferry" }]
+
+[[case.album]]
+title = "Png Cover"
+artist = "Copper Kettle"
+art = "pink"
+tracks = [{ disc = 1, n = 1, title = "One", artist = "Copper Kettle" }]
+
+# ===========================================================================
+[[case]]
+id = "duplicates"
+what = "The same song twice in one folder (MP3 and FLAC); near misses that are not duplicates."
+
+[[case.file]]
+path = "Kito/Signals/01 Beacon.mp3"
+title = "Beacon"
+artist = "Kito"
+album = "Signals"
+album_artist = "Kito"
+track = "1"
+art = "white"
+
+[[case.file]]
+path = "Kito/Signals/01 Beacon.flac"
+title = "Beacon"
+artist = "Kito"
+album = "Signals"
+album_artist = "Kito"
+track = "1"
+art = "white"
+
+# Same artist and title, 30 s longer (a live version): not a duplicate.
+[[case.file]]
+path = "Kito/Signals/02 Beacon (Live).mp3"
+title = "Beacon"
+artist = "Kito"
+album = "Signals"
+album_artist = "Kito"
+track = "2"
+seconds = 34
+art = "white"
+
+# Same title, different artist: not a duplicate.
+[[case.file]]
+path = "Kito/Signals/03 Overpass.mp3"
+title = "Overpass"
+artist = "Kito"
+album = "Signals"
+album_artist = "Kito"
+track = "3"
+art = "white"
+
+[[case.album]]
+title = "Signals"
+artist = "Kito"
+art = "white"
+tracks = [
+  { disc = 1, n = 1, title = "Beacon", artist = "Kito" },  # both copies are listed; order by file name
+  { disc = 1, n = 1, title = "Beacon", artist = "Kito" },
+  { disc = 1, n = 2, title = "Beacon", artist = "Kito" },
+  { disc = 1, n = 3, title = "Overpass", artist = "Kito" },
+]
+
+[[case.problem]]
+group = "duplicates"
+title = "Beacon"
+artist = "Kito"
+files = ["Kito/Signals/01 Beacon.flac", "Kito/Signals/01 Beacon.mp3"]
+
+# From clean-album and compilation-various.
+[[case.problem]]
+group = "duplicates"
+title = "Neon Rain"
+artist = "Tape Hiss"
+files = ["Compilations/Night Drive/01 Neon Rain.mp3", "Tape Hiss/Neon Rain/01 Neon Rain.mp3"]
+
+# ===========================================================================
+[[case]]
+id = "failed"
+what = "Files with an audio name that cannot be read."
+
+[[case.file]]
+path = "Misc/broken.mp3"
+content = "garbage"
+
+[[case.file]]
+path = "Rips/empty.flac"
+content = "empty"
+
+[[case.file]]
+path = "Misc/locked.ogg"
+title = "Locked"
+artist = "Kito"
+album = "Locked"
+mode = "unreadable"  # no read permission
+
+[[case.problem]]
+group = "failed"
+file = "Misc/broken.mp3"
+reason = "Not a valid audio file"
+
+[[case.problem]]
+group = "failed"
+file = "Rips/empty.flac"
+reason = "File is empty"
+
+[[case.problem]]
+group = "failed"
+file = "Misc/locked.ogg"
+reason = "No permission to read the file"
+
+# ===========================================================================
+[[case]]
+id = "ignored"
+what = "Files that are skipped silently: not audio, hidden, or a link loop."
+ignored = [
+  "Tape Hiss/Neon Rain/notes.txt",
+  "Tape Hiss/Neon Rain/back.jpg",
+  "Tape Hiss/Neon Rain/Neon Rain.m3u",
+  "Tape Hiss/Neon Rain/._01 Neon Rain.mp3",
+  ".Trash/deleted.mp3",
+]
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/notes.txt"
+kind = "text"
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/back.jpg"  # an image that is not named cover or folder
+kind = "image"
+art = "black"
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/Neon Rain.m3u"
+kind = "text"
+
+[[case.file]]
+path = "Tape Hiss/Neon Rain/._01 Neon Rain.mp3"  # macOS leftover: garbage with an audio name
+content = "garbage"
+
+[[case.file]]
+path = ".Trash/deleted.mp3"
+title = "Deleted"
+artist = "Kito"
+album = "Trash"
+
+[[case.file]]
+path = "Links/loop"  # a link to its own parent folder
+kind = "link"
+target = ".."
+
+# ===========================================================================
+[[case]]
+id = "track-order"
+what = "Track numbers as '3/10', one track without a number."
+
+[[case.file]]
+path = "Mira Sol/Out of Order/a.flac"
+title = "Third"
+artist = "Mira Sol"
+album = "Out of Order"
+album_artist = "Mira Sol"
+track = "3/10"
+
+[[case.file]]
+path = "Mira Sol/Out of Order/b.flac"
+title = "First"
+artist = "Mira Sol"
+album = "Out of Order"
+album_artist = "Mira Sol"
+track = "1/10"
+
+[[case.file]]
+path = "Mira Sol/Out of Order/c.flac"
+title = "No Number"
+artist = "Mira Sol"
+album = "Out of Order"
+album_artist = "Mira Sol"
+
+[[case.album]]
+title = "Out of Order"
+artist = "Mira Sol"
+art = "none"
+tracks = [
+  { disc = 1, n = 1, title = "First", artist = "Mira Sol" },
+  { disc = 1, n = 3, title = "Third", artist = "Mira Sol" },
+  { title = "No Number", artist = "Mira Sol" },
+]
+
+[[case.problem]]
+group = "art"
+album = "Out of Order"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
+# The whole library, after every case above.
+[library]
+albums = 31
+tracks = 60
+# Album artists in sort order (rule 14). Track-only artists (Kito in "Two
+# Voices", Salt & Pepper Duo) are listed under their own names too; this is the
+# album artist list on the Artists tab.
+artist_order = [
+  "Ana Reyes",
+  "Copper Kettle",
+  "Grüne Wiese",
+  "Harbour Lights",
+  "Jiří Kůň",
+  "Kito",
+  "Les Étoiles",
+  "Los Niños del Mañana",
+  "Mira Sol",
+  "Night Ferry",
+  "Paper Moths",
+  "The Quiet Hours",
+  "Slow Orbit",
+  "Tape Hiss",
+  "Test Pattern",
+  "Žabí Hlasy",
+  "Северный Ветер",
+  "Тёплый Ветер",
+  "فرقة الواحة",
+  "星野ひかり",
+  "Various artists",
+  "Unknown artist",
+]
