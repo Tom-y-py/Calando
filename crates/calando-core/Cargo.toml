@@ -35,4 +35,6 @@ notify = { version = "9.0.1", default-features = false }
 rtrb = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 symphonia = { version = "0.6", features = ["all-formats", "all-codecs"] }
+# Opus through the system libopus (libopus-dev to build); Symphonia has no Opus decoder.
+symphonia-adapter-libopus = { version = "0.3", default-features = false }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }

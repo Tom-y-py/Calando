@@ -94,6 +94,24 @@ impl Queue {
         self.current().map(Path::to_path_buf)
     }
 
+    /// What `advance(true)` would play, without moving on: the file the player goes on with
+    /// at the end of this one.
+    pub fn peek(&self) -> Option<&Path> {
+        if self.repeat == Repeat::One && self.playing.is_some() {
+            return self.current();
+        }
+        fn first(paths: &[PathBuf]) -> Option<&Path> {
+            paths.first().map(PathBuf::as_path)
+        }
+        first(&self.added)
+            .or_else(|| first(self.upcoming()))
+            .or_else(|| {
+                (self.repeat == Repeat::All)
+                    .then(|| first(&self.from))
+                    .flatten()
+            })
+    }
+
     /// `played` is how far the current track has played.
     pub fn previous(&mut self, played: Duration) -> Option<Previous> {
         let Some(playing) = self.playing.clone() else {
@@ -203,6 +221,28 @@ mod tests {
 
     fn paths(names: &str) -> Vec<PathBuf> {
         names.split(", ").map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn peek_names_what_the_end_of_the_track_plays() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            for added in ["", "X, Y"] {
+                for start in 0..3 {
+                    let mut q = Queue {
+                        repeat,
+                        ..Queue::default()
+                    };
+                    q.start("L".into(), paths("A, B, C"), start);
+                    if !added.is_empty() {
+                        q.add(paths(added));
+                    }
+                    for _ in 0..6 {
+                        let peeked = q.peek().map(Path::to_path_buf);
+                        assert_eq!(q.advance(true), peeked, "{repeat:?} {added:?} {start}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

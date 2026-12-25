@@ -8,6 +8,7 @@ test sounds (python3 tools/make-test-sounds.py), numpy, ffmpeg and pw-record.
     python3 tools/audio-check.py
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -17,7 +18,8 @@ import numpy as np
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audio import RATE, SINK, Recorder, VirtualOutputs, compare_exact, decode_exact, find_lag, first_sound  # noqa: E402
+from audio import (RATE, SINK, Recorder, VirtualOutputs, boundary_check, compare_exact, decode,  # noqa: E402
+                   decode_exact, find_lag, first_sound)
 
 ROOT = Path(__file__).resolve().parent.parent
 SOUNDS = ROOT / "test-data" / "sounds"
@@ -83,6 +85,33 @@ def check_seek():
               "landed_seconds": round(landed, 4), "match": round(score, 4)})]
 
 
+# AAC (.m4a) gets its gapless fix in step 3.6.
+GAPLESS = ["flac", "wav", "mp3-cbr320", "mp3-vbr-v2", "alac", "vorbis", "opus"]
+
+
+def check_gapless():
+    """Each of the three boundaries of every gapless album, from 2 s before it."""
+    manifest = json.loads((SOUNDS / "manifest.json").read_text())
+    ref = decode(SOUNDS / "masters" / "sweep-44100-16.wav", RATE)
+    results = []
+    for enc in GAPLESS:
+        tracks = sorted((e for e in manifest if e["kind"] == "gapless" and e["encoding"] == enc),
+                        key=lambda e: e["track"])
+        for k in range(3):
+            seek = tracks[k]["samples"] / 44100 - 2.0
+            args = [SOUNDS / e["file"] for e in tracks[k:]] + ["--seek", seek, "--for", 4.5]
+            audio, player = record(args, seconds=30)
+            boundary = round(tracks[k]["master_end_sample"] * RATE / 44100)
+            result = boundary_check(audio, ref, boundary, tolerance=1 if enc == "opus" else 0)
+            result["pass"] = result["pass"] and player.returncode == 0 and "Advanced" in player.stdout
+            if not result["pass"]:
+                result["player_exit"] = player.returncode
+                result["player_events"] = [line for line in player.stdout.splitlines() if "Position" not in line]
+                result["player_errors"] = player.stderr[-300:]
+            results.append((f"gapless {enc} {k + 1}->{k + 2}", result))
+    return results
+
+
 def main():
     build = subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "calando-core", "--example", "play",
                             "--features", "test-internals"],
@@ -99,7 +128,7 @@ def main():
         if scenarios.returncode != 0:
             print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
             failed += 1
-        for name, result in check_unchanged() + check_seek():
+        for name, result in check_unchanged() + check_seek() + check_gapless():
             ok = result.pop("pass")
             failed += not ok
             print(("PASS" if ok else "FAIL") + f"  {name}  {result}")

@@ -1,15 +1,16 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
-use symphonia::core::errors::Error as SymError;
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
@@ -24,6 +25,9 @@ const POSITION_EVERY: Duration = Duration::from_secs(1);
 pub enum PlayerEvent {
     /// The first sound of the file has been handed to the audio output.
     Started,
+    /// The next file, given with `set_next`, has started without a gap; positions now count
+    /// in it.
+    Advanced(PathBuf),
     Position(Duration),
     Finished,
     Error(String),
@@ -77,6 +81,17 @@ impl Player {
         }
     }
 
+    /// The file to go on with, without a gap, when the current one ends. A file with another
+    /// sample rate or channel count, or one that cannot be opened, ends the play instead:
+    /// `Finished` comes, and the caller starts the next file itself.
+    pub fn set_next(&mut self, path: Option<PathBuf>) {
+        if let Some(session) = &self.session {
+            let mut next = session.shared.next.lock().expect("next");
+            next.path = path;
+            next.version += 1;
+        }
+    }
+
     pub fn seek(&mut self, position: Duration) {
         if let Some(session) = &self.session {
             session.send(Command::Seek(position));
@@ -111,6 +126,19 @@ struct Shared {
     flush: AtomicBool,
     pending_commands: AtomicUsize,
     quit: AtomicBool,
+    /// The file to go on with when the current one is fully decoded.
+    next: Mutex<Next>,
+    /// A file the decoder has gone on with that the output has not reached: the `played`
+    /// count where it starts, and its path.
+    boundary: Mutex<Option<(u64, PathBuf)>>,
+}
+
+/// The file to go on with. `version` counts the caller's changes, so a file the decoder took
+/// and has to give back (after a seek) does not undo a change made since.
+#[derive(Default)]
+struct Next {
+    path: Option<PathBuf>,
+    version: u64,
 }
 
 impl Shared {
@@ -141,6 +169,8 @@ impl Session {
             flush: AtomicBool::new(false),
             pending_commands: AtomicUsize::new(0),
             quit: AtomicBool::new(false),
+            next: Mutex::new(Next::default()),
+            boundary: Mutex::new(None),
         });
         let (producer, consumer) = RingBuffer::<f32>::new(BUFFER_SAMPLES);
         let stream = open_output(
@@ -225,7 +255,7 @@ impl OpenFile {
             .as_ref()
             .map(|c| c.count())
             .ok_or_else(|| fail(&"unknown channels"))?;
-        let decoder = symphonia::default::get_codecs()
+        let decoder = codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| fail(&e))?;
         let (track_id, time_base) = (track.id, track.time_base);
@@ -238,6 +268,17 @@ impl OpenFile {
             channels,
         })
     }
+}
+
+/// Symphonia's own decoders, and libopus for Opus, which Symphonia lacks.
+fn codecs() -> &'static CodecRegistry {
+    static CODECS: OnceLock<CodecRegistry> = OnceLock::new();
+    CODECS.get_or_init(|| {
+        let mut codecs = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut codecs);
+        codecs.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        codecs
+    })
 }
 
 fn open_output(
@@ -336,26 +377,65 @@ fn decode(
     shared: Arc<Shared>,
     events: Events,
 ) {
-    let fail =
-        |e: &dyn std::fmt::Display| events(PlayerEvent::Error(format!("{}: {e}", path.display())));
-    let channels = file.channels;
+    let fail = |path: &Path, e: &dyn std::fmt::Display| {
+        events(PlayerEvent::Error(format!("{}: {e}", path.display())))
+    };
+    // The file being decoded and the one the output plays differ between going on with the
+    // next file and the output reaching it.
+    let mut decoding = path.clone();
+    let mut playing = path;
     let mut pushed: u64 = 0;
     let mut samples: Vec<f32> = Vec::new();
     let mut skip_frames: u64 = 0;
-    let mut finished_decoding = false;
+    let mut decoded_all = false;
+    let mut ended = false;
+    let mut taken_version = 0;
 
     loop {
+        if playing != decoding && shared.boundary.lock().expect("boundary").is_none() {
+            playing = decoding.clone();
+        }
         match commands.try_recv() {
             Ok(Command::Seek(position)) => {
                 shared.pending_commands.fetch_sub(1, Ordering::AcqRel);
+                // A seek is in the file the output plays. If the decoder has gone on with the
+                // next one, the playing file is opened again and the next one waits its turn.
+                let gone_on = shared.boundary.lock().expect("boundary").take();
+                let reopened = gone_on.is_some();
+                if let Some((_, path)) = gone_on {
+                    let mut next = shared.next.lock().expect("next");
+                    if next.version == taken_version {
+                        next.path = Some(path);
+                    }
+                    drop(next);
+                    decoding = playing.clone();
+                    match OpenFile::open(&playing) {
+                        Ok(opened) => file = opened,
+                        Err(e) => {
+                            fail(&playing, &e);
+                            pushed = end_here(&shared);
+                            (decoded_all, ended) = (true, false);
+                            continue;
+                        }
+                    }
+                }
                 match seek(&mut file, position, &shared) {
-                    Ok((played, skip)) => {
-                        pushed = played;
-                        skip_frames = skip;
-                        finished_decoding = false;
+                    Ok(seeked) => {
+                        pushed = seeked.played;
+                        skip_frames = seeked.skip;
+                        decoded_all = seeked.past_end;
+                        ended = false;
                         shared.end.store(u64::MAX, Ordering::Release);
                     }
-                    Err(e) => fail(&format!("seek: {e}")),
+                    // The buffer still holds the file gone on with: end the playing file here,
+                    // so what follows comes in order.
+                    Err(e) if reopened => {
+                        fail(&decoding, &format!("seek: {e}"));
+                        pushed = end_here(&shared);
+                        (decoded_all, ended) = (true, false);
+                        shared.end.store(u64::MAX, Ordering::Release);
+                    }
+                    Err(e) => fail(&decoding, &format!("seek: {e}")),
                 }
                 continue;
             }
@@ -365,7 +445,31 @@ fn decode(
         if shared.quit.load(Ordering::Acquire) {
             return;
         }
-        if finished_decoding {
+        if decoded_all {
+            // One file ahead at most: the next is opened once the output reached this one. A
+            // next file given after the end was marked still joins, unless the output is within
+            // 0.1 s of the end, where the watcher may already be reporting Finished.
+            let ahead = pushed.saturating_sub(shared.played.load(Ordering::Acquire));
+            let can_join = !ended || ahead > u64::from(file.rate) / 10;
+            if can_join && shared.boundary.lock().expect("boundary").is_none() {
+                if let Some((next, opened, version)) = go_on(&shared, &file) {
+                    if ended {
+                        shared.end.store(u64::MAX, Ordering::Release);
+                        ended = false;
+                    }
+                    *shared.boundary.lock().expect("boundary") = Some((pushed, next.clone()));
+                    taken_version = version;
+                    skip_frames = 0;
+                    file = opened;
+                    decoding = next;
+                    decoded_all = false;
+                    continue;
+                }
+                if !ended {
+                    shared.end.store(pushed, Ordering::Release);
+                    ended = true;
+                }
+            }
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
@@ -373,11 +477,10 @@ fn decode(
         let packet = match file.format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) | Err(SymError::ResetRequired) => {
-                shared.end.store(pushed, Ordering::Release);
-                finished_decoding = true;
+                decoded_all = true;
                 continue;
             }
-            Err(e) => return fail(&e),
+            Err(e) => return fail(&decoding, &e),
         };
         if packet.track_id != file.track_id {
             continue;
@@ -385,8 +488,9 @@ fn decode(
         let decoded = match file.decoder.decode(&packet) {
             Ok(d) => d,
             Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => continue,
-            Err(e) => return fail(&e),
+            Err(e) => return fail(&decoding, &e),
         };
+        let channels = file.channels;
         samples.resize(decoded.samples_interleaved(), 0.0);
         decoded.copy_to_slice_interleaved::<f32, _>(&mut samples[..]);
         let frames = samples.len() / channels;
@@ -402,20 +506,49 @@ fn decode(
     }
 }
 
-/// Seeks and has the output drop the old sound. Returns the frames played so far and how many
-/// decoded frames to skip so the sound starts exactly at `position`.
-fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<(u64, u64), String> {
+/// Opens the next file, if there is one and the output can play it as it is. Returns it with
+/// the version of the caller's choice it came from.
+fn go_on(shared: &Shared, current: &OpenFile) -> Option<(PathBuf, OpenFile, u64)> {
+    let (path, version) = {
+        let mut next = shared.next.lock().expect("next");
+        (next.path.take()?, next.version)
+    };
+    let opened = OpenFile::open(&path).ok()?;
+    (opened.rate == current.rate && opened.channels == current.channels)
+        .then_some((path, opened, version))
+}
+
+/// Drops what the output holds and returns the frames played, where the file now ends.
+fn end_here(shared: &Shared) -> u64 {
+    shared.flush.store(true, Ordering::Release);
+    while shared.flush.load(Ordering::Acquire) && !shared.quit.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shared.played.load(Ordering::Acquire)
+}
+
+struct Seeked {
+    /// Frames played so far.
+    played: u64,
+    /// Decoded frames to skip so the sound starts exactly at the position.
+    skip: u64,
+    /// The position is at or past the end of the file.
+    past_end: bool,
+}
+
+/// Seeks and has the output drop the old sound. A position past the end counts as the end,
+/// so the next file follows as if this one had played out.
+fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<Seeked, String> {
     let time = Time::try_from_secs_f64(position.as_secs_f64()).ok_or("position out of range")?;
-    let seeked = file
-        .format
-        .seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: Some(file.track_id),
-            },
-        )
-        .map_err(|e| e.to_string())?;
+    let to = SeekTo::Time {
+        time,
+        track_id: Some(file.track_id),
+    };
+    let seeked = match file.format.seek(SeekMode::Accurate, to) {
+        Ok(seeked) => Some(seeked),
+        Err(SymError::SeekError(SeekErrorKind::OutOfRange)) => None,
+        Err(e) => return Err(e.to_string()),
+    };
     file.decoder.reset();
     shared.flush.store(true, Ordering::Release);
     while shared.flush.load(Ordering::Acquire) && !shared.quit.load(Ordering::Acquire) {
@@ -426,6 +559,13 @@ fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<(u64
     shared
         .start
         .store(played as i64 - seek_frames, Ordering::Release);
+    let Some(seeked) = seeked else {
+        return Ok(Seeked {
+            played,
+            skip: 0,
+            past_end: true,
+        });
+    };
     let gap = (seeked.required_ts.get() - seeked.actual_ts.get()).max(0);
     let skip = match file.time_base {
         Some(tb) => (tb.calc_time_saturating(Timestamp::new(gap)).as_secs_f64()
@@ -433,7 +573,11 @@ fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<(u64
         .round() as u64,
         None => gap as u64,
     };
-    Ok((played, skip))
+    Ok(Seeked {
+        played,
+        skip,
+        past_end: false,
+    })
 }
 
 fn watch(shared: Arc<Shared>, events: Events) {
@@ -447,6 +591,23 @@ fn watch(shared: Arc<Shared>, events: Events) {
         if !started && played > 0 {
             started = true;
             events(PlayerEvent::Started);
+        }
+        let reached = {
+            let mut boundary = shared.boundary.lock().expect("boundary");
+            match &*boundary {
+                // Under the lock, so a seek that finds the boundary gone sets its own start
+                // after this one.
+                Some((at, _)) if played >= *at => {
+                    shared.start.store(*at as i64, Ordering::Release);
+                    boundary.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some((_, next)) = reached {
+            last_played = played;
+            last_position = Instant::now();
+            events(PlayerEvent::Advanced(next));
         }
         let at_end = played >= shared.end.load(Ordering::Acquire);
         if at_end && !finished {

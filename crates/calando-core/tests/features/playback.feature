@@ -1,8 +1,9 @@
 @audio
 Feature: Playback in the core
 
-  The core plays one file at a time: play, pause, resume, stop, seek, and
-  position updates. Queue, gapless and volume come in milestone 3.
+  The core's player: play, pause, resume, stop, seek, and position updates.
+  Going on to the next file without a gap is checked by recordings in
+  tools/audio-check.py; volume comes in step 3.4.
 
   These scenarios play real sound, so they run outside the sandbox through
   "python3 tools/audio-check.py", which sends the sound to a silent test
@@ -49,6 +50,18 @@ Feature: Playback in the core
       When I play it
       And I seek to 0:08
       Then "finished" arrives within 3 s
+
+    Scenario: A seek past the end reports "finished"
+      # 10 s long
+      Given the test sound "seek/noise-48000-24.flac"
+      When I play it
+      And I seek to 9:00
+      Then "finished" arrives within 2 s
+
+    Scenario: An Opus file plays
+      Given the test sound "seek/noise-48000-16.opus"
+      When I play it
+      Then sound starts within 0.5 s
 
     Scenario: A file that cannot be played gives an error
       Given "Misc/broken.mp3" from the messy library

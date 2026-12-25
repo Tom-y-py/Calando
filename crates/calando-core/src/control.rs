@@ -403,7 +403,10 @@ impl Core {
         self.queue.current().and_then(|p| self.number_of(p))
     }
 
-    fn send_queue(&self) {
+    /// Sends the queue, and tells the player what to go on with at the end of the track.
+    fn send_queue(&mut self) {
+        self.player
+            .set_next(self.queue.peek().map(Path::to_path_buf));
         let numbers = |paths: &[PathBuf]| paths.iter().filter_map(|p| self.number_of(p)).collect();
         self.send(Event::QueueChanged(Arc::new(QueueView {
             playing: self.playing_number(),
@@ -768,6 +771,14 @@ impl Core {
         self.store_queue();
     }
 
+    fn stop_at_end(&mut self) {
+        self.player.stop();
+        self.loaded = false;
+        self.position = Duration::ZERO;
+        self.set_state(State::Stopped);
+        self.queue_changed();
+    }
+
     fn seek(&mut self, position: Duration) {
         if self.queue.current().is_none() {
             return;
@@ -799,15 +810,21 @@ impl Core {
                 self.position = position;
                 self.send(Event::Position(position));
             }
-            PlayerEvent::Finished => match self.queue.advance(true) {
-                Some(path) => self.play(&path),
-                None => {
-                    self.player.stop();
-                    self.loaded = false;
+            PlayerEvent::Advanced(path) => match self.queue.advance(true) {
+                Some(next) if next == path => {
+                    if let Some(number) = self.number_of(&path) {
+                        self.send(Event::TrackChanged(number));
+                    }
                     self.position = Duration::ZERO;
-                    self.set_state(State::Stopped);
                     self.queue_changed();
                 }
+                // The queue changed after the player had gone on: play what it says now.
+                Some(next) => self.play(&next),
+                None => self.stop_at_end(),
+            },
+            PlayerEvent::Finished => match self.queue.advance(true) {
+                Some(path) => self.play(&path),
+                None => self.stop_at_end(),
             },
             PlayerEvent::Error(message) => {
                 self.send(Event::Error(message));

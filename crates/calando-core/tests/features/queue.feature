@@ -285,6 +285,15 @@ Feature: The queue
       And I send Previous
       Then within 2 s a Track changed event names "Static Bloom"
 
+    Scenario: A seek just after the player went on to the next file stays in the playing track
+      # Near the end, Neon Rain is decoded to its end and Static Bloom is already being read.
+      When I send Play for "Neon Rain"
+      And I send Seek to 0:03
+      And I wait 1 s
+      And I send Seek to 0:01
+      Then within 1.5 s a position event says between 1 and 2.5 s
+      And no Track changed event arrives within 2 s
+
     Scenario: The playing track and its position come back after a restart, paused
       When I send Play for "Neon Rain"
       And I wait 3 s
