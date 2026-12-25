@@ -29,6 +29,7 @@ chardetng = "1.0.0"
 cpal = "0.18"
 encoding_rs = "0.8.44"
 lofty = "0.26.0"
+notify = { version = "9.0.1", default-features = false }
 rtrb = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 symphonia = { version = "0.6", features = ["all-formats", "all-codecs"] }

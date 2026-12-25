@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
 
 use crate::scan::{Stamp, Track};
 
@@ -235,42 +237,86 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     Ok(list)
 }
 
+const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5,
+    album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11";
+
+/// Stores the list in three passes: tracks still at their path keep their row; a new path
+/// takes over a row whose file is gone when they are the only match for each other (a moved
+/// file keeps its modification time, size and length); other new paths get new rows.
 fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
     let t = db.transaction()?;
     t.execute("UPDATE tracks SET position = NULL", [])?;
+    let mut ids = vec![None; tracks.len()];
     {
-        let mut track_row = t.prepare(
+        let mut update = t.prepare(&format!(
+            "UPDATE tracks SET {TRACK_COLUMNS} WHERE path = ?1 RETURNING id"
+        ))?;
+        for (i, track) in tracks.iter().enumerate() {
+            ids[i] = update
+                .query_row(params_from_iter(values(track, i)), |row| {
+                    row.get::<_, i64>(0)
+                })
+                .optional()?;
+        }
+
+        // Rows whose file is gone, by what a moved file keeps: modification time, size, length.
+        let mut gone: HashMap<(i64, i64, i64), Vec<i64>> = HashMap::new();
+        {
+            let mut rows = t.prepare(
+                "SELECT id, modified_ns, size, length_ns FROM tracks
+                 WHERE position IS NULL AND modified_ns IS NOT NULL AND size IS NOT NULL",
+            )?;
+            let found = rows.query_map([], |row| {
+                Ok(((row.get(1)?, row.get(2)?, row.get(3)?), row.get(0)?))
+            })?;
+            for row in found {
+                let (key, id) = row?;
+                gone.entry(key).or_default().push(id);
+            }
+        }
+        let mut candidates: Vec<&[i64]> = vec![&[]; tracks.len()];
+        let mut claims: HashMap<i64, usize> = HashMap::new();
+        for (i, track) in tracks.iter().enumerate() {
+            let (None, Some(stamp)) = (ids[i], track.stamp) else {
+                continue;
+            };
+            let key = (
+                stamp.modified_ns,
+                stamp.size as i64,
+                track.length.as_nanos() as i64,
+            );
+            candidates[i] = gone.get(&key).map_or(&[], Vec::as_slice);
+            for &id in candidates[i] {
+                *claims.entry(id).or_default() += 1;
+            }
+        }
+        let mut take_over = t.prepare(&format!(
+            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?12 RETURNING id"
+        ))?;
+        for (i, track) in tracks.iter().enumerate() {
+            if let &[id] = candidates[i]
+                && claims[&id] == 1
+            {
+                let mut row = values(track, i);
+                row.push(Value::Integer(id));
+                ids[i] = Some(take_over.query_row(params_from_iter(row), |row| row.get(0))?);
+            }
+        }
+
+        let mut insert = t.prepare(
             "INSERT INTO tracks (path, title, album, number, length_ns, album_artist, disc,
                                  compilation, modified_ns, size, position)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (path) DO UPDATE SET
-                 title = excluded.title, album = excluded.album, number = excluded.number,
-                 length_ns = excluded.length_ns, album_artist = excluded.album_artist,
-                 disc = excluded.disc, compilation = excluded.compilation,
-                 modified_ns = excluded.modified_ns, size = excluded.size,
-                 position = excluded.position
              RETURNING id",
         )?;
         let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
         let mut artist_row =
             t.prepare("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?;
         for (i, track) in tracks.iter().enumerate() {
-            let id: i64 = track_row.query_row(
-                params![
-                    path_bytes(&track.path),
-                    track.title,
-                    track.album,
-                    track.number,
-                    track.length.as_nanos() as i64,
-                    track.album_artist,
-                    track.disc,
-                    track.compilation,
-                    track.stamp.map(|s| s.modified_ns),
-                    track.stamp.map(|s| s.size as i64),
-                    i as i64,
-                ],
-                |row| row.get(0),
-            )?;
+            let id = match ids[i] {
+                Some(id) => id,
+                None => insert.query_row(params_from_iter(values(track, i)), |row| row.get(0))?,
+            };
             clear_artists.execute([id])?;
             for (position, name) in track.artists.iter().enumerate() {
                 artist_row.execute(params![id, position as i64, name])?;
@@ -278,6 +324,23 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
         }
     }
     t.commit()
+}
+
+/// A track's columns in the order of `TRACK_COLUMNS`, path first.
+fn values(track: &Track, position: usize) -> Vec<Value> {
+    vec![
+        Value::Blob(path_bytes(&track.path).to_vec()),
+        Value::Text(track.title.clone()),
+        track.album.clone().into(),
+        track.number.into(),
+        Value::Integer(track.length.as_nanos() as i64),
+        track.album_artist.clone().into(),
+        track.disc.into(),
+        Value::Integer(track.compilation.into()),
+        track.stamp.map(|s| s.modified_ns).into(),
+        track.stamp.map(|s| s.size as i64).into(),
+        Value::Integer(position as i64),
+    ]
 }
 
 // File names on Linux are bytes, not always valid UTF-8, so they are stored as they are.

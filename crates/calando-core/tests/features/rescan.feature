@@ -155,6 +155,16 @@ Feature: Fast rescans
       And no Scan finished event arrived
       And after 3 s the library database holds no tracks
 
+  Rule: A scan that fails unexpectedly does not stop later scans
+
+    Scenario: A scan stops with an unexpected error, and the next Scan works
+      Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
+      And the next scan will fail unexpectedly after 1 files
+      When I send Scan
+      Then an error event starts with "The scan stopped because of an unexpected error"
+      When I send Scan again
+      Then within 2 s the list has 3 tracks
+
   Rule: A database from before fast rescans is upgraded
 
     Scenario: A database from schema version 2 reads every file once

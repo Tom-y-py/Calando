@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::library::Database;
 use crate::player::{Player, PlayerEvent};
 use crate::scan::{self, Library, Progress, Track};
+use crate::watch::{self, Watch, Watching};
 
 /// Scan progress is sent at most this often, plus once at the start and once at the end.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
@@ -49,18 +50,20 @@ pub enum Event {
 /// the receiver. Dropping the handle stops the core. The track list stored in `database` is
 /// sent at once, before any scan.
 pub fn start(config: Config, database: PathBuf) -> (CoreHandle, Receiver<Event>) {
-    start_with(config, Database::new(database), None)
+    start_with(config, Database::new(database), None, Watching::On)
 }
 
-/// As `start`, with a database whose schema can be changed, for testing upgrades, and a
-/// point where scans wait, for testing what happens during a scan.
+/// As `start`, with a database whose schema can be changed, for testing upgrades, a point
+/// where scans wait, for testing what happens during a scan, and watching of the music
+/// folders on or off.
 #[cfg(feature = "test-internals")]
 pub fn start_with_database(
     config: Config,
     database: Database,
     hold: Option<ScanHold>,
+    watching: Watching,
 ) -> (CoreHandle, Receiver<Event>) {
-    start_with(config, database, hold)
+    start_with(config, database, hold, watching)
 }
 
 /// Makes a scan wait once `after` files are done, until `released` is set or the core quits.
@@ -70,6 +73,8 @@ pub struct ScanHold {
     pub after: usize,
     pub held: Arc<AtomicBool>,
     pub released: Arc<AtomicBool>,
+    /// Makes the next scan to reach the hold panic there instead, as a broken tag library might.
+    pub panic: Arc<AtomicBool>,
 }
 
 #[cfg(not(feature = "test-internals"))]
@@ -80,12 +85,15 @@ fn start_with(
     config: Config,
     database: Database,
     hold: Option<ScanHold>,
+    watching: Watching,
 ) -> (CoreHandle, Receiver<Event>) {
     let (input, inputs) = mpsc::channel();
     let (events, received) = mpsc::channel();
     let core = {
         let input = input.clone();
-        std::thread::spawn(move || Core::new(config, database, hold, input, events).run(inputs))
+        std::thread::spawn(move || {
+            Core::new(config, database, hold, input, events).run(inputs, watching)
+        })
     };
     (
         CoreHandle {
@@ -122,6 +130,10 @@ enum Input {
     Player(u64, PlayerEvent),
     /// The list so far, while a scan runs.
     Partial(Vec<Track>),
+    /// Something changed in the music folders.
+    Changed,
+    /// The scan thread panicked, with this reason.
+    ScanFailed(String),
     /// A finished scan; whether its list must be sent (it differs from the list before the
     /// scan, or a partial list was sent); and whether the database now holds it.
     Scanned(Library, bool, bool),
@@ -149,6 +161,8 @@ struct Core {
     /// The running scan, with the flag that stops it.
     scan: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     scanning: bool,
+    /// A scan was asked for while one ran; one more runs after it, however often it was asked.
+    scan_again: bool,
     current: Option<usize>,
     /// The player's number for the current play; events from older plays are dropped.
     play: u64,
@@ -180,20 +194,36 @@ impl Core {
             hold,
             scan: None,
             scanning: false,
+            scan_again: false,
             current: None,
             play: 0,
             state: State::Stopped,
         }
     }
 
-    fn run(mut self, inputs: Receiver<Input>) {
+    fn run(mut self, inputs: Receiver<Input>, watching: Watching) {
         self.load();
+        let _watch: Watch = {
+            let (input, events) = (self.input.clone(), self.events.clone());
+            watch::start(
+                &self.music_folders,
+                watching,
+                move || {
+                    let _ = input.send(Input::Changed);
+                },
+                move |message| {
+                    let _ = events.send(Event::Error(message));
+                },
+            )
+        };
         for input in inputs {
             match input {
                 Input::Command(command) => self.command(command),
                 Input::Player(play, event) if play == self.play => self.player_event(event),
                 Input::Player(..) => {}
                 Input::Partial(tracks) => self.set_tracks(tracks),
+                Input::Changed => self.scan(),
+                Input::ScanFailed(reason) => self.scan_failed(reason),
                 Input::Scanned(library, send_list, stored) => {
                     self.stored = stored;
                     self.scanned(library, send_list);
@@ -258,7 +288,7 @@ impl Core {
 
     fn scan(&mut self) {
         if self.scanning {
-            self.send(Event::Error("A scan is already running".to_string()));
+            self.scan_again = true;
             return;
         }
         self.scanning = true;
@@ -274,48 +304,62 @@ impl Core {
         );
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut last_sent: Option<Instant> = None;
-            let mut sent_partial = false;
-            let progress = |progress: Progress| {
-                let due = last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY);
-                if due || progress.done == progress.total {
-                    last_sent = Some(Instant::now());
-                    let _ = events.send(Event::ScanProgress(progress));
+            let failed = input.clone();
+            // A panic in a tag library on a strange file must not leave the core thinking a
+            // scan still runs, which would quietly stop every later scan.
+            let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let mut last_sent: Option<Instant> = None;
+                let mut sent_partial = false;
+                let progress = |progress: Progress| {
+                    let due = last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY);
+                    if due || progress.done == progress.total {
+                        last_sent = Some(Instant::now());
+                        let _ = events.send(Event::ScanProgress(progress));
+                    }
+                    wait_at_hold(hold.as_ref(), progress.done, &stopped);
+                    !stopped.load(Ordering::Relaxed)
+                };
+                let partial = |tracks| {
+                    sent_partial = true;
+                    let _ = input.send(Input::Partial(tracks));
+                };
+                let Some(library) =
+                    scan::rescan(&folders, &known, PARTIAL_EVERY, progress, partial)
+                else {
+                    return;
+                };
+                let changed = library.tracks != *known;
+                // A folder that is missing or unmounted would otherwise wipe its tracks from the
+                // stored library; the list in memory still shows what the scan found.
+                let unreachable: Vec<String> = folders
+                    .iter()
+                    .filter(|folder| std::fs::read_dir(folder).is_err())
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                let saved = if !unreachable.is_empty() {
+                    Err(format!(
+                        "Could not open the music folder {}; the stored library was kept as it was",
+                        unreachable.join(", ")
+                    ))
+                } else if changed || !stored {
+                    database.save(&library.tracks)
+                } else {
+                    Ok(())
+                };
+                let stored = saved.is_ok();
+                if let Err(message) = saved {
+                    let _ = events.send(Event::Error(message));
                 }
-                wait_at_hold(hold.as_ref(), progress.done, &stopped);
-                !stopped.load(Ordering::Relaxed)
-            };
-            let partial = |tracks| {
-                sent_partial = true;
-                let _ = input.send(Input::Partial(tracks));
-            };
-            let Some(library) = scan::rescan(&folders, &known, PARTIAL_EVERY, progress, partial)
-            else {
-                return;
-            };
-            let changed = library.tracks != *known;
-            // A folder that is missing or unmounted would otherwise wipe its tracks from the
-            // stored library; the list in memory still shows what the scan found.
-            let unreachable: Vec<String> = folders
-                .iter()
-                .filter(|folder| std::fs::read_dir(folder).is_err())
-                .map(|folder| folder.display().to_string())
-                .collect();
-            let saved = if !unreachable.is_empty() {
-                Err(format!(
-                    "Could not open the music folder {}; the stored library was kept as it was",
-                    unreachable.join(", ")
-                ))
-            } else if changed || !stored {
-                database.save(&library.tracks)
-            } else {
-                Ok(())
-            };
-            let stored = saved.is_ok();
-            if let Err(message) = saved {
-                let _ = events.send(Event::Error(message));
+                let _ = input.send(Input::Scanned(library, changed || sent_partial, stored));
+            }));
+            if let Err(panic) = scanned {
+                let reason = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                let _ = failed.send(Input::ScanFailed(reason));
             }
-            let _ = input.send(Input::Scanned(library, changed || sent_partial, stored));
         });
         self.scan = Some((stop, thread));
     }
@@ -333,6 +377,22 @@ impl Core {
             tracks: self.tracks.len(),
             failed,
         });
+        if std::mem::take(&mut self.scan_again) {
+            self.scan();
+        }
+    }
+
+    fn scan_failed(&mut self, reason: String) {
+        self.scanning = false;
+        if let Some((_, scan)) = self.scan.take() {
+            let _ = scan.join();
+        }
+        self.send(Event::Error(format!(
+            "The scan stopped because of an unexpected error ({reason}); the stored library was kept as it was"
+        )));
+        if std::mem::take(&mut self.scan_again) {
+            self.scan();
+        }
     }
 
     fn set_tracks(&mut self, tracks: Vec<Track>) {
@@ -402,6 +462,9 @@ impl Core {
 #[cfg(feature = "test-internals")]
 fn wait_at_hold(hold: Option<&ScanHold>, done: usize, stopped: &AtomicBool) {
     if let Some(hold) = hold.filter(|h| h.after == done) {
+        if hold.panic.swap(false, Ordering::Relaxed) {
+            panic!("a test panic");
+        }
         hold.held.store(true, Ordering::Relaxed);
         while !hold.released.load(Ordering::Relaxed) && !stopped.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(5));

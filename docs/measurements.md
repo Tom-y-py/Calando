@@ -75,9 +75,11 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 |---|---|---|---|---|---|
 | 2026-12-25 | step 2.3 | first run: full scan with files not in the disk cache; startup and rescan right after it, so cached | 12.1 s | 0.042 s | 0.11 s |
 | 2026-12-25 | step 2.3 | repeated, files in the disk cache | 0.59-0.60 s | 0.042-0.043 s | 0.10 s |
+| 2026-12-25 | step 2.4 | repeated, watching on (2,396 folders) | 0.68 s | 0.041-0.042 s | 0.14 s |
 
 - The cold full scan cannot be repeated on purpose: emptying the disk cache needs root (`/proc/sys/vm/drop_caches`). 12.1 s is from the first run after the files had dropped out of the cache by themselves.
 - Only the 12.1 s full scan is a cold number. Startup and rescan were only measured with the disk cache warm; a rescan checks just each file's modification time and size (about 5 µs a file warm), but its cold time was not measured.
+- Step 2.4, watching on: the full scan took 0.08-0.09 s longer and the rescan 0.03-0.04 s longer. The cause was not checked. Most likely the timings now include setting up the watch on 2,396 folders: the core sets it up before it reads its first command, and `scan-times` starts its clock when it sends Scan. All numbers stay far inside the proposed targets.
 
 **Proposed targets** (for the owner to confirm; on this machine, per 20,000 tracks):
 

@@ -21,6 +21,10 @@ mod player;
 pub mod scan;
 #[cfg(not(feature = "test-internals"))]
 mod scan;
+#[cfg(feature = "test-internals")]
+pub mod watch;
+#[cfg(not(feature = "test-internals"))]
+mod watch;
 
 pub use scan::{Progress, Track};
 
