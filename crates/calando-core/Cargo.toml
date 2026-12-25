@@ -5,13 +5,22 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Opens the player and scanner modules to the tests and the audio check; never for front-ends.
+test-internals = []
+
 [dev-dependencies]
+calando-core = { path = ".", features = ["test-internals"] }
 cucumber = "0.23.0"
 futures = "0.3.34"
 
 [[test]]
 name = "scenarios"
 harness = false
+
+[[example]]
+name = "play"
+required-features = ["test-internals"]
 
 [dependencies]
 chardetng = "1.0.0"

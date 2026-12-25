@@ -46,16 +46,55 @@ pub struct Library {
     pub problems: Vec<Problem>,
 }
 
-pub fn scan(music_folders: &[PathBuf]) -> Library {
-    let mut library = Library::default();
+/// How far a scan has got: audio files read so far, of all found, and how many failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+}
+
+/// Finds the audio files first, so progress can be shown as "done of total", then reads them.
+/// `progress` is called once before the first file and after each file.
+pub fn scan(music_folders: &[PathBuf], mut progress: impl FnMut(Progress)) -> Library {
+    let mut folders = Vec::new();
     let mut scanned = HashSet::new();
     for folder in music_folders {
-        scan_folder(folder, &mut scanned, &mut library);
+        find_audio(folder, &mut scanned, &mut folders);
+    }
+    let total = folders.iter().map(|(_, files)| files.len()).sum();
+    let mut library = Library::default();
+    let mut done = 0;
+    progress(Progress {
+        done,
+        total,
+        failed: 0,
+    });
+    for (folder, paths) in folders {
+        let mut files = Vec::new();
+        for path in paths {
+            match read_file(&path) {
+                Ok(file) => files.push(file),
+                Err(reason) => library.failed.push(Failed { path, reason }),
+            }
+            done += 1;
+            progress(Progress {
+                done,
+                total,
+                failed: library.failed.len(),
+            });
+        }
+        finish_folder(&folder, files, &mut library);
     }
     library
 }
 
-fn scan_folder(folder: &Path, scanned: &mut HashSet<PathBuf>, library: &mut Library) {
+/// Each folder with its audio files, in scan order: a folder's files, then its subfolders.
+fn find_audio(
+    folder: &Path,
+    scanned: &mut HashSet<PathBuf>,
+    found: &mut Vec<(PathBuf, Vec<PathBuf>)>,
+) {
     // Links are followed, so the same real folder can be reached twice, or in a loop.
     let Ok(real) = fs::canonicalize(folder) else {
         return;
@@ -79,15 +118,12 @@ fn scan_folder(folder: &Path, scanned: &mut HashSet<PathBuf>, library: &mut Libr
         if path.is_dir() {
             subfolders.push(path);
         } else if is_audio(&path) {
-            match read_file(&path) {
-                Ok(file) => files.push(file),
-                Err(reason) => library.failed.push(Failed { path, reason }),
-            }
+            files.push(path);
         }
     }
-    finish_folder(folder, files, library);
+    found.push((folder.to_path_buf(), files));
     for subfolder in subfolders {
-        scan_folder(&subfolder, scanned, library);
+        find_audio(&subfolder, scanned, found);
     }
 }
 

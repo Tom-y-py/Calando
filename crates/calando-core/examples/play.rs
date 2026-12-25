@@ -25,7 +25,9 @@ fn main() {
     let file = file.expect("usage: play FILE [--seek SECONDS]");
 
     let (sender, events) = mpsc::channel();
-    let mut player = Player::new(sender);
+    let mut player = Player::new(move |_, event| {
+        let _ = sender.send(event);
+    });
     player.play(&file);
     for event in events {
         println!("{event:?}");

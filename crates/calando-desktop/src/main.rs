@@ -1,5 +1,5 @@
 use calando_core::config::{self, Env};
-use calando_core::scan;
+use calando_core::control::{self, Command, Event};
 
 fn main() {
     println!("Calando {}", calando_core::VERSION);
@@ -14,16 +14,16 @@ fn main() {
     for folder in &config.music_folders {
         println!("Music folder: {}", folder.display());
     }
-    let library = scan::scan(&config.music_folders);
-    println!(
-        "Scanned {} tracks, {} failed",
-        library.tracks.len(),
-        library.failed.len()
-    );
-    for failed in &library.failed {
-        eprintln!("{}: {}", failed.path.display(), failed.reason);
-    }
-    for problem in &library.problems {
-        eprintln!("{}: {}", problem.folder.display(), problem.reason);
+    let (core, events) = control::start(config);
+    core.send(Command::Scan);
+    for event in events {
+        match event {
+            Event::ScanFinished { tracks, failed } => {
+                println!("Scanned {tracks} tracks, {failed} failed");
+                break;
+            }
+            Event::Error(message) => eprintln!("calando: {message}"),
+            _ => {}
+        }
     }
 }

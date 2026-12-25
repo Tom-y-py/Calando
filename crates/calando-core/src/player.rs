@@ -18,7 +18,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 /// Room for about 1.4 s of 96 kHz stereo.
 const BUFFER_SAMPLES: usize = 1 << 18;
-const POSITION_EVERY: Duration = Duration::from_millis(500);
+const POSITION_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
@@ -29,29 +29,40 @@ pub enum PlayerEvent {
     Error(String),
 }
 
-/// Plays one file at a time. Results and errors arrive as events on the channel given to
-/// `new`.
+/// Receives the player's events, with the number of the play they belong to.
+type Sink = Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>;
+
+/// What a session's threads call to report an event; the play number is already filled in.
+type Events = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
+
+/// Plays one file at a time. Results and errors go to the sink given to `new`.
 pub struct Player {
-    events: Sender<PlayerEvent>,
+    sink: Sink,
+    plays: u64,
     session: Option<Session>,
 }
 
 impl Player {
-    pub fn new(events: Sender<PlayerEvent>) -> Self {
+    pub fn new(sink: impl Fn(u64, PlayerEvent) + Send + Sync + 'static) -> Self {
         Self {
-            events,
+            sink: Arc::new(sink),
+            plays: 0,
             session: None,
         }
     }
 
-    pub fn play(&mut self, path: &Path) {
+    /// Starts a file and returns its play number. Events from earlier plays can still be on
+    /// their way after this returns; the number tells them apart.
+    pub fn play(&mut self, path: &Path) -> u64 {
         self.stop();
-        match Session::start(path, self.events.clone()) {
+        self.plays += 1;
+        let (sink, play) = (self.sink.clone(), self.plays);
+        let events: Events = Arc::new(move |event| sink(play, event));
+        match Session::start(path, events.clone()) {
             Ok(session) => self.session = Some(session),
-            Err(e) => {
-                let _ = self.events.send(PlayerEvent::Error(e));
-            }
+            Err(e) => events(PlayerEvent::Error(e)),
         }
+        play
     }
 
     pub fn pause(&mut self) {
@@ -119,7 +130,7 @@ struct Session {
 }
 
 impl Session {
-    fn start(path: &Path, events: Sender<PlayerEvent>) -> Result<Self, String> {
+    fn start(path: &Path, events: Events) -> Result<Self, String> {
         let file = OpenFile::open(path)?;
         let shared = Arc::new(Shared {
             rate: file.rate,
@@ -234,7 +245,7 @@ fn open_output(
     channels: usize,
     mut consumer: Consumer<f32>,
     shared: Arc<Shared>,
-    events: Sender<PlayerEvent>,
+    events: Events,
 ) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
         .default_output_device()
@@ -273,7 +284,7 @@ fn open_output(
                     .fetch_add((available / channels) as u64, Ordering::AcqRel);
             },
             move |err| {
-                let _ = events.send(PlayerEvent::Error(format!("audio output: {err}")));
+                events(PlayerEvent::Error(format!("audio output: {err}")));
             },
             None,
         )
@@ -323,11 +334,10 @@ fn decode(
     mut producer: Producer<f32>,
     commands: Receiver<Command>,
     shared: Arc<Shared>,
-    events: Sender<PlayerEvent>,
+    events: Events,
 ) {
-    let fail = |e: &dyn std::fmt::Display| {
-        let _ = events.send(PlayerEvent::Error(format!("{}: {e}", path.display())));
-    };
+    let fail =
+        |e: &dyn std::fmt::Display| events(PlayerEvent::Error(format!("{}: {e}", path.display())));
     let channels = file.channels;
     let mut pushed: u64 = 0;
     let mut samples: Vec<f32> = Vec::new();
@@ -426,7 +436,7 @@ fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<(u64
     Ok((played, skip))
 }
 
-fn watch(shared: Arc<Shared>, events: Sender<PlayerEvent>) {
+fn watch(shared: Arc<Shared>, events: Events) {
     let mut started = false;
     let mut finished = false;
     let mut last_played = 0;
@@ -436,21 +446,22 @@ fn watch(shared: Arc<Shared>, events: Sender<PlayerEvent>) {
         let played = shared.played.load(Ordering::Acquire);
         if !started && played > 0 {
             started = true;
-            let _ = events.send(PlayerEvent::Started);
+            events(PlayerEvent::Started);
         }
         let at_end = played >= shared.end.load(Ordering::Acquire);
         if at_end && !finished {
-            let _ = events.send(PlayerEvent::Position(shared.position()));
-            let _ = events.send(PlayerEvent::Finished);
+            events(PlayerEvent::Position(shared.position()));
+            events(PlayerEvent::Finished);
         }
         finished = at_end;
         if at_end {
             continue;
         }
-        if played != last_played && last_position.elapsed() >= POSITION_EVERY {
+        let paused = shared.paused.load(Ordering::Acquire);
+        if played != last_played && !paused && last_position.elapsed() >= POSITION_EVERY {
             last_played = played;
             last_position = Instant::now();
-            let _ = events.send(PlayerEvent::Position(shared.position()));
+            events(PlayerEvent::Position(shared.position()));
         }
     }
 }

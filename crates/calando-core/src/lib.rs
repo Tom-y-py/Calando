@@ -1,5 +1,17 @@
 pub mod config;
+pub mod control;
+
+// Front-ends use only `control` (commands and events) and `config`. The scenario tests and the
+// audio check's example player reach the internals through the `test-internals` feature.
+#[cfg(feature = "test-internals")]
 pub mod player;
+#[cfg(not(feature = "test-internals"))]
+mod player;
+#[cfg(feature = "test-internals")]
 pub mod scan;
+#[cfg(not(feature = "test-internals"))]
+mod scan;
+
+pub use scan::{Progress, Track};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

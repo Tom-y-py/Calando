@@ -84,7 +84,8 @@ def check_seek():
 
 
 def main():
-    build = subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "calando-core", "--example", "play"],
+    build = subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "calando-core", "--example", "play",
+                            "--features", "test-internals"],
                            cwd=ROOT, env=ENV)
     if build.returncode != 0:
         return 1
@@ -93,7 +94,8 @@ def main():
         scenarios = subprocess.run(
             ["cargo", "test", "--quiet", "-p", "calando-core", "--test", "scenarios", "--", "--tags", "@audio"],
             cwd=ROOT, env={**ENV, "CALANDO_AUDIO": "1"}, capture_output=True, text=True)
-        print(("PASS" if scenarios.returncode == 0 else "FAIL") + "  audio scenarios")
+        summary = next((line.strip() for line in scenarios.stdout.splitlines() if " scenarios (" in line), "")
+        print(("PASS" if scenarios.returncode == 0 else "FAIL") + f"  audio scenarios  {summary}")
         if scenarios.returncode != 0:
             print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
             failed += 1

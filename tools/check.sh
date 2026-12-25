@@ -27,6 +27,8 @@ run() {
 run "format" cargo fmt --all --check
 run "clippy" cargo clippy --workspace --all-targets --quiet -- -D warnings
 run "tests" cargo test --workspace --quiet
+# Without test targets the test-internals feature is off: fails if the desktop reaches into the core.
+run "boundary" cargo clippy --quiet -p calando-core -p calando-desktop -- -D warnings
 run "deny" cargo deny --log-level error check
 run "audit" cargo audit --quiet
 
