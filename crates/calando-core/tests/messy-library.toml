@@ -447,7 +447,7 @@ tracks = [
 # ===========================================================================
 [[case]]
 id = "multiple-artists"
-what = "A track with two artist values, one with 'feat.' in the text, and a band with '&' in its name."
+what = "Tracks with two artist values (FLAC, MP3 ID3v2.4, MP4), one with 'feat.' in the text, and a band with '&' in its name."
 
 [[case.file]]
 path = "Ana Reyes/Two Voices/01 Echo Chamber.flac"
@@ -473,6 +473,26 @@ album = "Two Voices"
 album_artist = "Ana Reyes"
 track = "3"
 
+# Two values in an ID3v2.4 TPE1 frame (separated by a zero byte). Added
+# 2026-12-25 with the owner's approval, after step 1.2.
+[[case.file]]
+path = "Ana Reyes/Two Voices/04 Night Bus.mp3"
+title = "Night Bus"
+artist = ["Ana Reyes", "Kito"]
+album = "Two Voices"
+album_artist = "Ana Reyes"
+track = "4"
+
+# Two MP4 artist values. Added 2026-12-25 with the owner's approval.
+[[case.file]]
+path = "Ana Reyes/Two Voices/05 Last Tram.m4a"
+title = "Last Tram"
+artist = ["Ana Reyes", "Kito"]
+album = "Two Voices"
+album_artist = "Ana Reyes"
+track = "5"
+codec = "aac"
+
 [[case.album]]
 title = "Two Voices"
 artist = "Ana Reyes"
@@ -481,6 +501,8 @@ tracks = [
   { disc = 1, n = 1, title = "Echo Chamber", artist = "Ana Reyes, Kito" },
   { disc = 1, n = 2, title = "Lantern", artist = "Ana Reyes feat. Mira Sol" },
   { disc = 1, n = 3, title = "Pepper Song", artist = "Salt & Pepper Duo" },
+  { disc = 1, n = 4, title = "Night Bus", artist = "Ana Reyes, Kito" },
+  { disc = 1, n = 5, title = "Last Tram", artist = "Ana Reyes, Kito" },
 ]
 
 # "Echo Chamber" is listed under both Ana Reyes and Kito. "Lantern" only under
@@ -496,6 +518,14 @@ listed_under = ["Ana Reyes feat. Mira Sol"]
 [[case.track_artists]]
 title = "Pepper Song"
 listed_under = ["Salt & Pepper Duo"]
+
+[[case.track_artists]]
+title = "Night Bus"
+listed_under = ["Ana Reyes", "Kito"]
+
+[[case.track_artists]]
+title = "Last Tram"
+listed_under = ["Ana Reyes", "Kito"]
 
 [[case.problem]]
 group = "art"
@@ -1171,7 +1201,7 @@ reason = "No embedded art, no cover or folder image"
 # The whole library, after every case above.
 [library]
 albums = 31
-tracks = 60
+tracks = 62
 # Album artists in sort order (rule 14). Track-only artists (Kito in "Two
 # Voices", Salt & Pepper Duo) are listed under their own names too; this is the
 # album artist list on the Artists tab.

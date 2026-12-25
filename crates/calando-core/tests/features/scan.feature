@@ -18,7 +18,7 @@ Feature: Scanning the music folders
   Rule: Only audio files are picked up
 
     Scenario: The whole library
-      Then it finds 60 tracks and 3 failed files
+      Then it finds 62 tracks and 3 failed files
 
     Scenario: Audio files are found by extension, whatever the case
       Then these files are tracks:
@@ -53,7 +53,7 @@ Feature: Scanning the music folders
 
   Rule: A track is read with its title, artist, album, number and length
 
-    Scenario: Every format, track numbers like "3/10", several artists
+    Scenario: Every format, track numbers like "3/10", several artists in FLAC, MP3 and MP4
       Then these tracks read:
         | file                                     | title        | artist          | album        | number | length |
         | Tape Hiss/Neon Rain/01 Neon Rain.mp3     | Neon Rain    | Tape Hiss       | Neon Rain    | 1      | 5 s    |
@@ -67,6 +67,8 @@ Feature: Scanning the music folders
         | Mira Sol/Out of Order/a.flac             | Third        | Mira Sol        | Out of Order | 3      | 4 s    |
         | Mira Sol/Out of Order/c.flac             | No Number    | Mira Sol        | Out of Order |        | 4 s    |
         | Ana Reyes/Two Voices/01 Echo Chamber.flac | Echo Chamber | Ana Reyes, Kito | Two Voices   | 1      | 4 s    |
+        | Ana Reyes/Two Voices/04 Night Bus.mp3     | Night Bus    | Ana Reyes, Kito | Two Voices   | 4      | 4 s    |
+        | Ana Reyes/Two Voices/05 Last Tram.m4a     | Last Tram    | Ana Reyes, Kito | Two Voices   | 5      | 4 s    |
 
   Rule: A file without a title tag shows its file name as the title
 

@@ -76,7 +76,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **What:** `tools/make-test-library.py --messy` writes `test-data/messy/` from `crates/calando-core/tests/messy-library.toml`. Cases (from `docs/exploration.md`, "Test files"): missing tags; tags in old encodings (ID3v1 in Latin-1 and Windows-1250, ID3v2.3 in UTF-16); a compilation; multiple artists on one track; a missing album artist; Japanese, Cyrillic and Arabic names; embedded art and `cover.jpg` that disagree; an album with only `folder.jpg`; an album with no art; a duplicate (the same song on its own album and on a compilation); a two-disc album; a broken file; an empty file; non-audio files mixed in (text, image, playlist); one file per format (FLAC, MP3, AAC, Vorbis, Opus, ALAC, WAV). Made with ffmpeg and mutagen, as the test sounds are.
 - **`messy-library.toml`** (the scanner's specification; in git, unlike `test-data/`) lists the scanner rules, then per case the files to generate and the albums and artists the scanner should show, the names it should display, and the problems it should report (failed, tags, art, duplicates).
 - **Done when:** the script checks its own output and prints PASS/FAIL (files exist, tags read back as written), and the owner has approved the case list and `messy-library.toml`.
-- **Done 2026-12-25:** 19 cases, 31 albums, 60 playable tracks; all rules approved, including the compilation guess (rule 6) and automatic detection of old tag encodings with no setting (rule 12).
+- **Done 2026-12-25:** 19 cases, 31 albums, 60 playable tracks (62 since step 1.2 added MP3 and MP4 tracks with two artist values, approved by the owner); all rules approved, including the compilation guess (rule 6) and automatic detection of old tag encodings with no setting (rule 12).
 - **Not in this step:** scanner code.
 
 ### Step 0.4: Big library
@@ -183,7 +183,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 
 - **Goal:** the core knows the library's problems and sends an event when they change. The screen comes in milestone 5.
 - **Decision in this step:** what counts as a duplicate (`docs/design.md` section 9 left it to the scanner). Proposal: same artist and title, and lengths within 2 s. Why: it catches the same song on an album and a compilation without reading audio; matching the audio itself is slower and can come later.
-- **Scenarios cover:** the groups Failed, Tags and Art, and Duplicates, each matching `messy-library.toml`; Ignore hides one problem for good and is stored in the database; fixing a file (retagging it) makes its problem disappear without a rescan. The Missing group (playlist entries whose file is gone) comes with playlists in milestone 5.
+- **Scenarios cover:** the groups Failed, Tags and Art, and Duplicates, each matching `messy-library.toml`; a music folder or subfolder that cannot be opened is listed under Failed with its reason (agreed 2026-12-25; the step 1.2 scanner skips it without a word, so a new messy-library case comes with this step); Ignore hides one problem for good and is stored in the database; fixing a file (retagging it) makes its problem disappear without a rescan. The Missing group (playlist entries whose file is gone) comes with playlists in milestone 5.
 - **Done when:** scenarios pass. The thin window still works on the new core. The owner runs it against their real library and reports what looks wrong; that becomes new messy-library cases if needed.
 - **Not in this step:** the problems screen.
 
