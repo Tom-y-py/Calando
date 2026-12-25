@@ -81,7 +81,7 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 - Only the 12.1 s full scan is a cold number. Startup and rescan were only measured with the disk cache warm; a rescan checks just each file's modification time and size (about 5 µs a file warm), but its cold time was not measured.
 - Step 2.4, watching on: the full scan took 0.08-0.09 s longer and the rescan 0.03-0.04 s longer. The cause was not checked. Most likely the timings now include setting up the watch on 2,396 folders: the core sets it up before it reads its first command, and `scan-times` starts its clock when it sends Scan. All numbers stay far inside the proposed targets.
 
-**Proposed targets** (for the owner to confirm; on this machine, per 20,000 tracks):
+**Targets** (confirmed by the owner 2026-12-25; on this machine, per 20,000 tracks). He noted the 12.1 s cold full scan could be made faster later, with no rush:
 
 | What | Target | Measured | Why this number |
 |---|---|---|---|
