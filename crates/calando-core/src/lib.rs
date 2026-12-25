@@ -1,3 +1,9 @@
+#[cfg(feature = "test-internals")]
+pub mod albums;
+// Nothing in the app reads albums until the album view (milestone 4); the tests reach it.
+#[cfg(not(feature = "test-internals"))]
+#[allow(dead_code)]
+mod albums;
 pub mod config;
 pub mod control;
 

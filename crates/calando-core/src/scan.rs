@@ -23,7 +23,10 @@ pub struct Track {
     pub title: String,
     pub artists: Vec<String>,
     pub album: Option<String>,
+    pub album_artist: Option<String>,
     pub number: Option<u32>,
+    pub disc: Option<u32>,
+    pub compilation: bool,
     pub length: Duration,
 }
 
@@ -176,7 +179,10 @@ struct Tags {
     title: Option<Text>,
     artists: Vec<Text>,
     album: Option<Text>,
+    album_artist: Option<Text>,
     number: Option<u32>,
+    disc: Option<u32>,
+    compilation: bool,
 }
 
 #[derive(Debug)]
@@ -193,6 +199,7 @@ impl FileRead {
             .iter()
             .chain(&self.tags.artists)
             .chain(&self.tags.album)
+            .chain(&self.tags.album_artist)
     }
 }
 
@@ -231,6 +238,7 @@ fn read_file(path: &Path) -> Result<FileRead, String> {
                     artists: latin1(&id3v1.artist).into_iter().collect(),
                     album: latin1(&id3v1.album),
                     number: id3v1.track(),
+                    ..Tags::default()
                 }
             } else {
                 generic_tags(&TaggedFile::from(mpeg))
@@ -277,17 +285,25 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
             "TIT2" => tags.title = values.next(),
             "TPE1" => tags.artists = values.collect(),
             "TALB" => tags.album = values.next(),
-            "TRCK" => {
-                tags.number = frame
-                    .value
-                    .split('/')
-                    .next()
-                    .and_then(|n| n.trim().parse().ok())
-            }
+            "TPE2" => tags.album_artist = values.next(),
+            "TRCK" => tags.number = leading_number(&frame.value),
+            "TPOS" => tags.disc = leading_number(&frame.value),
+            "TCMP" => tags.compilation = is_flag(&frame.value),
             _ => {}
         }
     }
     tags
+}
+
+/// Taggers write a set flag as "1" or "true", sometimes with a trailing zero byte.
+fn is_flag(value: &str) -> bool {
+    let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// "3" and "3/10" both mean 3.
+fn leading_number(value: &str) -> Option<u32> {
+    value.split('/').next().and_then(|n| n.trim().parse().ok())
 }
 
 fn generic_tags(file: &TaggedFile) -> Tags {
@@ -311,7 +327,15 @@ fn generic_tags(file: &TaggedFile) -> Tags {
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(unicode),
+        album_artist: tag
+            .get_string(ItemKey::AlbumArtist)
+            .filter(|s| !s.is_empty())
+            .map(unicode),
         number: tag.track(),
+        disc: tag.disk(),
+        compilation: tag
+            .get_string(ItemKey::FlagCompilation)
+            .is_some_and(is_flag),
     }
 }
 
@@ -352,7 +376,10 @@ fn finish_folder(folder: &Path, files: Vec<FileRead>, library: &mut Library) {
                 .map(|a| a.decode(encoding))
                 .collect(),
             album: file.tags.album.as_ref().map(|a| a.decode(encoding)),
+            album_artist: file.tags.album_artist.as_ref().map(|a| a.decode(encoding)),
             number: file.tags.number,
+            disc: file.tags.disc,
+            compilation: file.tags.compilation,
             length: file.length,
             path: file.path,
         });
@@ -405,4 +432,87 @@ fn encoding_name(encoding: &'static Encoding) -> String {
         None => name.to_string(),
     };
     format!("{region} ({label})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lofty::config::WriteOptions;
+    use lofty::id3::v2::{FrameId, TextInformationFrame};
+    use lofty::tag::TagExt;
+
+    /// Copies a messy-library file into a fresh folder of its own.
+    fn copy_of(file: &str, name: &str) -> (PathBuf, PathBuf) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-data/messy")
+            .join(file);
+        assert!(
+            source.is_file(),
+            "run python3 tools/make-test-library.py --messy"
+        );
+        let folder = std::env::temp_dir().join(format!("calando-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let copy = folder.join(source.file_name().unwrap());
+        fs::copy(&source, &copy).unwrap();
+        (folder, copy)
+    }
+
+    #[test]
+    fn an_mp3_disc_number_and_compilation_flag_are_read() {
+        let (folder, copy) = copy_of("Tape Hiss/Neon Rain/01 Neon Rain.mp3", "tpos");
+        let mut reader = BufReader::new(File::open(&copy).unwrap());
+        let mpeg = MpegFile::read_from(&mut reader, ParseOptions::new()).unwrap();
+        let mut tag = mpeg.id3v2().unwrap().clone();
+        for (id, value) in [("TPOS", "2/2"), ("TCMP", "1")] {
+            tag.insert(Frame::Text(TextInformationFrame::new(
+                FrameId::Valid(id.into()),
+                TextEncoding::UTF8,
+                value.to_string(),
+            )));
+        }
+        tag.save_to_path(&copy, WriteOptions::default()).unwrap();
+
+        let library = scan(std::slice::from_ref(&folder), |_| {});
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(library.tracks[0].disc, Some(2));
+        assert!(library.tracks[0].compilation);
+    }
+
+    #[test]
+    fn a_flag_counts_as_set_when_written_as_1_or_true() {
+        for value in ["1", "true", "TRUE", " 1\0"] {
+            assert!(is_flag(value), "{value:?}");
+        }
+        for value in ["0", "false", "", "yes"] {
+            assert!(!is_flag(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn an_album_artist_in_an_old_encoding_is_read_with_its_folders_encoding() {
+        let (folder, copy) = copy_of("Old/Zabi Hlasy/01 Prilis.mp3", "tpe2");
+
+        let mut reader = BufReader::new(File::open(&copy).unwrap());
+        let mpeg = MpegFile::read_from(&mut reader, ParseOptions::new()).unwrap();
+        let mut tag = mpeg.id3v2().unwrap().clone();
+        // The title's bytes: "Žabí Hlasy" reads the same in Windows-1250 and -1252, "Příliš" not.
+        let Some(Frame::Text(title)) = tag.get(&FrameId::Valid("TIT2".into())).cloned() else {
+            panic!("the file has a TIT2 frame");
+        };
+        assert_eq!(title.encoding, TextEncoding::Latin1);
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid("TPE2".into()),
+            TextEncoding::Latin1,
+            title.value.clone(),
+        )));
+        tag.save_to_path(&copy, WriteOptions::default()).unwrap();
+
+        let library = scan(std::slice::from_ref(&folder), |_| {});
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(
+            library.tracks[0].album_artist.as_deref(),
+            Some("Příliš žluťoučký kůň")
+        );
+    }
 }

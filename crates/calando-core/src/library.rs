@@ -7,7 +7,8 @@ use crate::scan::Track;
 
 /// The steps that build the database, in order. Its schema version is how many have run,
 /// kept in SQLite's `user_version`. A new version only ever adds a step at the end.
-pub const SCHEMA: &[&str] = &["
+pub const SCHEMA: &[&str] = &[
+    "
     CREATE TABLE tracks (
         id INTEGER PRIMARY KEY,
         path BLOB NOT NULL UNIQUE,
@@ -22,7 +23,13 @@ pub const SCHEMA: &[&str] = &["
         name TEXT NOT NULL,
         PRIMARY KEY (track_id, position)
     );
-"];
+",
+    "
+    ALTER TABLE tracks ADD COLUMN album_artist TEXT;
+    ALTER TABLE tracks ADD COLUMN disc INTEGER;
+    ALTER TABLE tracks ADD COLUMN compilation INTEGER NOT NULL DEFAULT 0;
+",
+];
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -178,8 +185,10 @@ impl Problem {
 fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     let mut artists =
         db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
-    let mut tracks =
-        db.prepare("SELECT id, path, title, album, number, length_ns FROM tracks ORDER BY id")?;
+    let mut tracks = db.prepare(
+        "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation
+         FROM tracks ORDER BY id",
+    )?;
     let rows = tracks.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -188,7 +197,10 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
                 title: row.get(2)?,
                 artists: Vec::new(),
                 album: row.get(3)?,
+                album_artist: row.get(6)?,
                 number: row.get(4)?,
+                disc: row.get(7)?,
+                compilation: row.get(8)?,
                 length: Duration::from_nanos(row.get::<_, i64>(5)? as u64),
             },
         ))
@@ -209,7 +221,8 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
     t.execute_batch("DELETE FROM track_artists; DELETE FROM tracks;")?;
     {
         let mut track_row = t.prepare(
-            "INSERT INTO tracks (id, path, title, album, number, length_ns) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tracks (id, path, title, album, number, length_ns, album_artist, disc, compilation)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         let mut artist_row =
             t.prepare("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?;
@@ -222,6 +235,9 @@ fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
                 track.album,
                 track.number,
                 track.length.as_nanos() as i64,
+                track.album_artist,
+                track.disc,
+                track.compilation,
             ])?;
             for (position, name) in track.artists.iter().enumerate() {
                 artist_row.execute(params![id, position as i64, name])?;
@@ -265,7 +281,10 @@ mod tests {
             title: "Title".to_string(),
             artists: vec!["One".to_string(), "Two".to_string()],
             album: None,
+            album_artist: Some("Album Artist".to_string()),
             number: Some(3),
+            disc: Some(2),
+            compilation: true,
             length: Duration::from_nanos(4_000_000_123),
         }
     }
@@ -310,6 +329,44 @@ mod tests {
         assert!(error.ends_with("it was left as it is"), "{error}");
         other.execute_batch("ROLLBACK").unwrap();
         assert_eq!(database.load().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_version_1_database_is_upgraded_with_its_tracks_kept() {
+        let database = temp_database();
+        let old = Database {
+            path: database.path.clone(),
+            schema: &SCHEMA[..1],
+        };
+        let db = old
+            .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+            .ok()
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO tracks (id, path, title, album, number, length_ns)
+                 VALUES (1, CAST('/music/a.flac' AS BLOB), 'A', 'Album', 1, 5000);
+             INSERT INTO track_artists VALUES (1, 0, 'Artist');",
+        )
+        .unwrap();
+        drop(db);
+        let tracks = database.load().unwrap();
+        let expected = Track {
+            path: PathBuf::from("/music/a.flac"),
+            title: "A".to_string(),
+            artists: vec!["Artist".to_string()],
+            album: Some("Album".to_string()),
+            album_artist: None,
+            number: Some(1),
+            disc: None,
+            compilation: false,
+            length: Duration::from_nanos(5000),
+        };
+        assert_eq!(tracks, [expected]);
+        let db = Connection::open(&database.path).unwrap();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
     }
 
     #[test]

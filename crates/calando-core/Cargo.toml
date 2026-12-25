@@ -13,6 +13,8 @@ test-internals = []
 calando-core = { path = ".", features = ["test-internals"] }
 cucumber = "0.23.0"
 futures = "0.3.34"
+# The full parser, to read the scanner spec (messy-library.toml) in the scenarios.
+toml = "1.2.3"
 
 [[test]]
 name = "scenarios"
