@@ -34,3 +34,4 @@ Calando is one program that links only a few common libraries (ALSA, libopus, fo
 - Whether Flathub accepts access to `~/.config/calando` and read-only home access for a music player.
 - Whether inotify works on folders granted through the folder picker.
 - `flatpak-builder` is not installed yet (the owner installs it).
+- Whether the Freedesktop SDK has the PipeWire headers and libclang that the native PipeWire output needs to build (step 3.3).
