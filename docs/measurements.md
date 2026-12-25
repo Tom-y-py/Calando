@@ -51,3 +51,18 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 - The same spike without the engine code measured 75 MB at ca5b772 and 82 MB now, in two runs. Cause not found. Possibly the bigger program (35 MB, was 31 MB) or a change on the machine; not checked by measuring the old build again.
 - CPU: over the 2% target while playing with the window idle, on both files. The engine adds about 1.7% (48 kHz) to 2.2% (44.1 kHz) on top of the UI's 0.6%, close to what the engine used alone. The extra on 44.1 kHz is the conversion to 48 kHz inside Calando's process (see `docs/engine-spike.md`, finding 5).
 - Startup 0.1 s, where ca5b772 measured 1.8 s with the same renderer. Not explained; the window-shown check may fire earlier now.
+
+## The real app (step 1.5)
+
+`python3 tools/toolkit-measure.py --app calando`: the thin window (Slint, software renderer, no art) with music folders `test-data/sounds/gapless/flac` (four 30 s tracks, 44.1 kHz 16-bit FLAC, listed first) and the big library, 20,004 tracks in all. It waits for the scan, presses Play over AT-SPI, samples 60 s playing (one track change in that time), presses Pause and samples 60 s paused. Window idle throughout, sound to a temporary silent PipeWire output, desktop accessibility flag on (needed to press the buttons).
+
+| Date | Commit | What | PSS playing peak / steady | CPU playing avg / max | PSS paused | CPU paused avg / max | Scan done | Startup |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-25 | step 1.5 | Calando, first run | 31.3 / 31.3 MB | 2.40% / 6% | 31.3 MB | 1.51% / 2% | 6.8 s | 0.07 s |
+| 2026-12-25 | step 1.5 | Calando, repeated | 31.2 / 31.2 MB | 2.35% / 6% | 31.4 MB | 1.55% / 3% | 0.6 s | 0.03 s |
+
+- Memory: 31 MB with 20,004 tracks, playing. Under the 50 MB ideal for now, but there is no art yet, which cost about 55 MB in the spike. The track list is read straight from the core's list, not copied into the window.
+- The spike's 75 to 82 MB rise cannot be compared here: those numbers were mostly art and the album grid, which the thin window does not have. It is looked at again when art comes in (step 2.5 and milestone 4).
+- CPU playing: 2.35-2.40%, still over the 2% target, as in the spike (2.2-2.7%). The test file is 44.1 kHz, so the conversion to 48 kHz is included. Left for milestone 3 (native PipeWire output), as planned.
+- CPU paused: about 1.5%. Pause keeps the output running and feeds it silence (step 1.3), so pausing saves only the decoding. Stopping or pausing the output stream itself is a milestone 3 item.
+- Scan done counts from start until the status line shows the count. The first run read the files from disk (6.8 s), the second from the disk cache (0.6 s; step 1.2 measured 0.5 s without the window).
