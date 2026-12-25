@@ -219,6 +219,44 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 
 **Done when:** audio checks pass for every format in `test-data/sounds/` (gapless boundaries, sample-exact output at 100% volume with ReplayGain off, both sample rates); CPU while playing is under 2%, or the owner accepts the measured number with its reason; the owner's hand check with real headphones (unplug and plug, switch output, no dropouts at track changes).
 
+Steps approved by the owner 2026-12-25, with `rubato` and `symphonia-adapter-libopus`. The milestone 2 review loop (reviewer agents, report afterwards) carries on. The owner has no `.m4a` files but wants broad format support, so step 3.6 stays.
+
+### Step 3.1: Queue in the core
+
+- **Goal:** the core owns the queue as in `docs/design.md` section 6: "Next in queue" (added by hand, plays first) and "Next from" (the rest of what was started, with its name). Auto-advance, Next and Previous follow the queue instead of the track list.
+- **Scenarios cover:** playing a track from a list fills "Next from" with the rest of that list; Add to queue puts tracks in "Next in queue", which play before "Next from"; remove, move up and down, Clear (empties only the hand-added part), jump to a queued track; repeat Off, All and One; Previous restarts the current track after 3 s and goes back before that; Next at the end with repeat off does nothing; the queue, the current track and its position come back after a restart; a Queue changed event carries the whole queue after each change.
+- **Done when:** scenarios pass; the thin window still plays and Next works.
+- **Not in this step:** shuffle and history (milestone 5); gapless (3.2).
+
+### Step 3.2: Gapless
+
+- **Goal:** the player keeps one output open and starts decoding the next queued track before the current one ends, so there is no gap or click between tracks. Opus files play (`symphonia-adapter-libopus`). Two spike gaps are fixed: a seek past the end reports "finished", and a seek just after the decoder moved on lands in the track that is playing.
+- **Audio check:** every boundary in `test-data/sounds/gapless` (FLAC, MP3 CBR and VBR, Vorbis, Opus, ALAC, WAV) recorded from PipeWire, without gaps, as in the engine spike. AAC is checked in 3.6.
+- **Done when:** scenarios and the audio check pass.
+
+### Step 3.3: Sample rates and channels
+
+- **Goal:** a track with a different sample rate or channel count than the one before plays on (the third spike gap), resampled with `rubato` where needed; mono plays on both speakers. The CPU question is settled here: measure cpal's native PipeWire mode against our own resampling and keep the cheaper one that passes the checks.
+- **Audio check:** the 44.1, 48 and 96 kHz masters in one queue play through without stopping; at the device's own rate the output is sample-exact.
+- **Done when:** checks pass; CPU while playing is measured in `docs/measurements.md` and is under 2%, or the owner accepts the number with its reason.
+
+### Step 3.4: Volume, mute, ReplayGain
+
+- **Goal:** volume and mute (stored in the database, `docs/config-format.md`); volume levelling Off, Track or Album from `config.toml`, Album by default and falling back to track values.
+- **Audio check:** at 100% volume with levelling off the output is sample-exact; a track with a ReplayGain tag plays at the expected level, within 0.1 dB.
+- **Done when:** scenarios and the audio check pass.
+
+### Step 3.5: Errors and devices
+
+- **Goal:** a file that cannot be played (deleted while queued, broken halfway) is skipped, and an error event names it for the status strip; playback never stops silently. A lost audio device pauses playback, which resumes when a device comes back.
+- **Done when:** scenarios pass; the owner's hand check with real headphones: unplug and plug, switch output, no dropouts at track changes.
+
+### Step 3.6: AAC gapless
+
+- **Goal:** `.m4a` (AAC) tracks are gapless: Calando reads the encoder delay and padding from the MP4 edit list or the `iTunSMPB` tag, which Symphonia ignores.
+- **Audio check:** the AAC boundaries in `test-data/sounds/gapless` pass.
+- **Done when:** the audio check passes; milestone 3's "done when" above is met.
+
 ## Milestone 4: Main screens
 
 **Goal:** the real window as designed: window frame (sidebar, top bar, side panel, bottom bar, status strip, page history), Library with album grid and album detail, search, queue panel, now playing view. Keys, focus and screen-reader names as in `docs/design.md` sections 1-7, 12 and 14.
