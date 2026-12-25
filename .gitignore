@@ -1,3 +1,4 @@
 test-data/
 target/
 .cargo-home/
+__pycache__/
