@@ -20,6 +20,10 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+# Build-time only, through the PipeWire bindings; approved by the owner for this crate alone.
+exceptions = [
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+]
 
 [bans]
 multiple-versions = "warn"
