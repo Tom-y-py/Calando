@@ -90,7 +90,8 @@ def main():
         (Path(config_home) / "calando").mkdir()
         (Path(config_home) / "calando" / "config.toml").write_text(
             f'music_folders = ["{FOLDER}"]\n')
-        env = dict(os.environ, XDG_CONFIG_HOME=config_home, SLINT_BACKEND="winit-software")
+        env = dict(os.environ, XDG_CONFIG_HOME=config_home, XDG_DATA_HOME=config_home,
+                   SLINT_BACKEND="winit-software")
         with VirtualOutputs((SINK,)), atspi.accessibility_enabled():
             proc = subprocess.Popen([str(BINARY)], env=env)
             try:

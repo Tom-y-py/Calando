@@ -115,7 +115,8 @@ def run_calando(idle_seconds):
         (Path(config_home) / "calando").mkdir()
         listed = ", ".join(f'"{f}"' for f in folders)
         (Path(config_home) / "calando" / "config.toml").write_text(f"music_folders = [{listed}]\n")
-        env = dict(os.environ, XDG_CONFIG_HOME=config_home, SLINT_BACKEND="winit-software")
+        env = dict(os.environ, XDG_CONFIG_HOME=config_home, XDG_DATA_HOME=config_home,
+                   SLINT_BACKEND="winit-software")
         start = time.monotonic()
         proc = subprocess.Popen([str(binary)], env=env, stdout=subprocess.DEVNULL)
         try:

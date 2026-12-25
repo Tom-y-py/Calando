@@ -4,6 +4,10 @@ pub mod control;
 // Front-ends use only `control` (commands and events) and `config`. The scenario tests and the
 // audio check's example player reach the internals through the `test-internals` feature.
 #[cfg(feature = "test-internals")]
+pub mod library;
+#[cfg(not(feature = "test-internals"))]
+mod library;
+#[cfg(feature = "test-internals")]
 pub mod player;
 #[cfg(not(feature = "test-internals"))]
 mod player;

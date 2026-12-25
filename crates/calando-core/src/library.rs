@@ -1,0 +1,343 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+
+use crate::scan::Track;
+
+/// The steps that build the database, in order. Its schema version is how many have run,
+/// kept in SQLite's `user_version`. A new version only ever adds a step at the end.
+pub const SCHEMA: &[&str] = &["
+    CREATE TABLE tracks (
+        id INTEGER PRIMARY KEY,
+        path BLOB NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        album TEXT,
+        number INTEGER,
+        length_ns INTEGER NOT NULL
+    );
+    CREATE TABLE track_artists (
+        track_id INTEGER NOT NULL REFERENCES tracks (id),
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (track_id, position)
+    );
+"];
+
+#[derive(Debug, Clone)]
+pub struct Database {
+    pub path: PathBuf,
+    pub schema: &'static [&'static str],
+}
+
+impl Database {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            schema: SCHEMA,
+        }
+    }
+
+    /// The stored track list, in the order it was saved. A missing file gives an empty list
+    /// and no error. A file that is not a usable database (corrupt, or from a newer Calando)
+    /// is renamed, never deleted. Any other problem, such as a lock held too long by another
+    /// copy or a full disk, is reported and the file left as it is.
+    pub fn load(&self) -> Result<Vec<Track>, String> {
+        match std::fs::metadata(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(self.unavailable(e.to_string())),
+            Ok(_) => {}
+        }
+        let result = self
+            .open(OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|db| read_tracks(&db).map_err(|e| self.problem(e)));
+        result.map_err(|problem| match problem {
+            Problem::Unusable(problem) => match self.set_aside() {
+                Ok(name) => {
+                    format!("{problem}; it was renamed to {name} and the next scan rebuilds it")
+                }
+                Err(e) => format!("{problem}; renaming it failed too ({e})"),
+            },
+            Problem::Unavailable(problem) => format!("{problem}; it was left as it is"),
+        })
+    }
+
+    /// Replaces the stored track list as a whole, in one transaction.
+    pub fn save(&self, tracks: &[Track]) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let mut db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            write_tracks(&mut db, tracks).map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// Opens the file and brings its schema up to date, one step per transaction.
+    fn open(&self, flags: OpenFlags) -> Result<Connection, Problem> {
+        let problem = |e| self.problem(e);
+        let mut db = Connection::open_with_flags(&self.path, flags).map_err(problem)?;
+        // Two running copies wait for each other instead of failing at once.
+        db.busy_timeout(Duration::from_secs(5)).map_err(problem)?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(problem)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(problem)?;
+        let version = version.max(0) as usize;
+        if version > self.schema.len() {
+            return Err(Problem::Unusable(format!(
+                "The library database was made by a newer Calando (schema version {version}; this one knows {})",
+                self.schema.len()
+            )));
+        }
+        for (done, step) in self.schema.iter().enumerate().skip(version) {
+            let upgrade = db.transaction().and_then(|t| {
+                t.execute_batch(step)?;
+                t.pragma_update(None, "user_version", (done + 1) as i64)?;
+                t.commit()
+            });
+            upgrade.map_err(|e| {
+                Problem::Unavailable(format!(
+                    "Could not upgrade the library database {} to schema version {}: {e}",
+                    self.path.display(),
+                    done + 1
+                ))
+            })?;
+        }
+        Ok(db)
+    }
+
+    /// Only a file that is not a database, or is corrupt, is unusable; other errors pass.
+    fn problem(&self, e: rusqlite::Error) -> Problem {
+        let unusable = matches!(
+            e.sqlite_error_code(),
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+        );
+        let message = self.unavailable(e.to_string());
+        if unusable {
+            Problem::Unusable(message)
+        } else {
+            Problem::Unavailable(message)
+        }
+    }
+
+    fn unavailable(&self, reason: String) -> String {
+        format!(
+            "Could not read the library database {}: {reason}",
+            self.path.display()
+        )
+    }
+
+    /// Renames the file to library.db.set-aside-<seconds since 1970>, with its journal if any.
+    fn set_aside(&self) -> std::io::Result<String> {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let file_name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let mut name = format!("{file_name}.set-aside-{seconds}");
+        let mut n = 1;
+        while self.path.with_file_name(&name).exists() {
+            n += 1;
+            name = format!("{file_name}.set-aside-{seconds}-{n}");
+        }
+        std::fs::rename(&self.path, self.path.with_file_name(&name))?;
+        let journal = self.path.with_file_name(format!("{file_name}-journal"));
+        if journal.exists() {
+            std::fs::rename(
+                &journal,
+                self.path.with_file_name(format!("{name}-journal")),
+            )?;
+        }
+        Ok(name)
+    }
+}
+
+enum Problem {
+    Unusable(String),
+    Unavailable(String),
+}
+
+impl Problem {
+    fn into_message(self) -> String {
+        match self {
+            Problem::Unusable(m) | Problem::Unavailable(m) => m,
+        }
+    }
+}
+
+fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
+    let mut artists =
+        db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
+    let mut tracks =
+        db.prepare("SELECT id, path, title, album, number, length_ns FROM tracks ORDER BY id")?;
+    let rows = tracks.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            Track {
+                path: path_from_bytes(row.get(1)?),
+                title: row.get(2)?,
+                artists: Vec::new(),
+                album: row.get(3)?,
+                number: row.get(4)?,
+                length: Duration::from_nanos(row.get::<_, i64>(5)? as u64),
+            },
+        ))
+    })?;
+    let mut list = Vec::new();
+    for row in rows {
+        let (id, mut track) = row?;
+        track.artists = artists
+            .query_map([id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        list.push(track);
+    }
+    Ok(list)
+}
+
+fn write_tracks(db: &mut Connection, tracks: &[Track]) -> rusqlite::Result<()> {
+    let t = db.transaction()?;
+    t.execute_batch("DELETE FROM track_artists; DELETE FROM tracks;")?;
+    {
+        let mut track_row = t.prepare(
+            "INSERT INTO tracks (id, path, title, album, number, length_ns) VALUES (?, ?, ?, ?, ?, ?)",
+        )?;
+        let mut artist_row =
+            t.prepare("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?;
+        for (i, track) in tracks.iter().enumerate() {
+            let id = i as i64 + 1;
+            track_row.execute(params![
+                id,
+                path_bytes(&track.path),
+                track.title,
+                track.album,
+                track.number,
+                track.length.as_nanos() as i64,
+            ])?;
+            for (position, name) in track.artists.iter().enumerate() {
+                artist_row.execute(params![id, position as i64, name])?;
+            }
+        }
+    }
+    t.commit()
+}
+
+// File names on Linux are bytes, not always valid UTF-8, so they are stored as they are.
+// Windows (later) replaces these two.
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> &[u8] {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes()
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_database() -> Database {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("calando-library-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Database::new(dir.join("library.db"))
+    }
+
+    fn track(path: PathBuf) -> Track {
+        Track {
+            path,
+            title: "Title".to_string(),
+            artists: vec!["One".to_string(), "Two".to_string()],
+            album: None,
+            number: Some(3),
+            length: Duration::from_nanos(4_000_000_123),
+        }
+    }
+
+    #[test]
+    fn a_file_name_that_is_not_utf8_comes_back_unchanged() {
+        use std::os::unix::ffi::OsStringExt;
+        let database = temp_database();
+        let name = std::ffi::OsString::from_vec(b"/music/caf\xe9 \xff.flac".to_vec());
+        let tracks = vec![track(PathBuf::from(name))];
+        database.save(&tracks).unwrap();
+        assert_eq!(database.load().unwrap(), tracks);
+    }
+
+    #[test]
+    fn save_refuses_a_database_with_a_newer_schema_version() {
+        let database = temp_database();
+        database
+            .save(&[track(PathBuf::from("/music/a.flac"))])
+            .unwrap();
+        let db = Connection::open(&database.path).unwrap();
+        db.pragma_update(None, "user_version", 99).unwrap();
+        drop(db);
+        let error = database.save(&[]).unwrap_err();
+        assert!(error.contains("newer Calando"), "{error}");
+        let db = Connection::open(&database.path).unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn a_locked_database_is_reported_and_left_where_it_is() {
+        let database = temp_database();
+        database
+            .save(&[track(PathBuf::from("/music/a.flac"))])
+            .unwrap();
+        let other = Connection::open(&database.path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let error = database.load().unwrap_err();
+        assert!(error.ends_with("it was left as it is"), "{error}");
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(database.load().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn setting_aside_twice_in_one_second_keeps_both_files() {
+        let database = temp_database();
+        std::fs::write(&database.path, "first").unwrap();
+        std::fs::write(
+            database.path.with_file_name("library.db-journal"),
+            "journal",
+        )
+        .unwrap();
+        let first = database.set_aside().unwrap();
+        std::fs::write(&database.path, "second").unwrap();
+        let second = database.set_aside().unwrap();
+        assert_ne!(first, second);
+        let folder = database.path.parent().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&first)).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&second)).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(format!("{first}-journal"))).unwrap(),
+            "journal"
+        );
+        assert!(!database.path.exists());
+    }
+}

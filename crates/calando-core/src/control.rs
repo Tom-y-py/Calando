@@ -5,6 +5,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
+use crate::library::Database;
 use crate::player::{Player, PlayerEvent};
 use crate::scan::{self, Library, Progress, Track};
 
@@ -42,13 +43,24 @@ pub enum Event {
 }
 
 /// Starts the core on its own thread. Commands go in through the handle; events come out of
-/// the receiver. Dropping the handle stops the core.
-pub fn start(config: Config) -> (CoreHandle, Receiver<Event>) {
+/// the receiver. Dropping the handle stops the core. The track list stored in `database` is
+/// sent at once, before any scan.
+pub fn start(config: Config, database: PathBuf) -> (CoreHandle, Receiver<Event>) {
+    start_with(config, Database::new(database))
+}
+
+/// As `start`, with a database whose schema can be changed, for testing upgrades.
+#[cfg(feature = "test-internals")]
+pub fn start_with_database(config: Config, database: Database) -> (CoreHandle, Receiver<Event>) {
+    start_with(config, database)
+}
+
+fn start_with(config: Config, database: Database) -> (CoreHandle, Receiver<Event>) {
     let (input, inputs) = mpsc::channel();
     let (events, received) = mpsc::channel();
     let core = {
         let input = input.clone();
-        std::thread::spawn(move || Core::new(config, input, events).run(inputs))
+        std::thread::spawn(move || Core::new(config, database, input, events).run(inputs))
     };
     (
         CoreHandle {
@@ -96,6 +108,7 @@ enum State {
 
 struct Core {
     music_folders: Vec<PathBuf>,
+    database: Database,
     input: Sender<Input>,
     events: Sender<Event>,
     player: Player,
@@ -108,7 +121,12 @@ struct Core {
 }
 
 impl Core {
-    fn new(config: Config, input: Sender<Input>, events: Sender<Event>) -> Self {
+    fn new(
+        config: Config,
+        database: Database,
+        input: Sender<Input>,
+        events: Sender<Event>,
+    ) -> Self {
         let player = {
             let input = input.clone();
             Player::new(move |play, event| {
@@ -117,6 +135,7 @@ impl Core {
         };
         Self {
             music_folders: config.music_folders,
+            database,
             input,
             events,
             player,
@@ -129,6 +148,7 @@ impl Core {
     }
 
     fn run(mut self, inputs: Receiver<Input>) {
+        self.load();
         for input in inputs {
             match input {
                 Input::Command(command) => self.command(command),
@@ -137,6 +157,17 @@ impl Core {
                 Input::Scanned(library) => self.scanned(library),
                 Input::Quit => return,
             }
+        }
+    }
+
+    fn load(&mut self) {
+        match self.database.load() {
+            Ok(tracks) if tracks.is_empty() => {}
+            Ok(tracks) => {
+                self.tracks = Arc::new(tracks);
+                self.send(Event::TrackListChanged(self.tracks.clone()));
+            }
+            Err(message) => self.send(Event::Error(message)),
         }
     }
 
@@ -179,8 +210,9 @@ impl Core {
             return;
         }
         self.scanning = true;
-        let (folders, input, events) = (
+        let (folders, database, input, events) = (
             self.music_folders.clone(),
+            self.database.clone(),
             self.input.clone(),
             self.events.clone(),
         );
@@ -193,6 +225,24 @@ impl Core {
                     let _ = events.send(Event::ScanProgress(progress));
                 }
             });
+            // A folder that is missing or unmounted would otherwise wipe its tracks from the
+            // stored library; the list in memory still shows what the scan found.
+            let unreachable: Vec<String> = folders
+                .iter()
+                .filter(|folder| std::fs::read_dir(folder).is_err())
+                .map(|folder| folder.display().to_string())
+                .collect();
+            let saved = if unreachable.is_empty() {
+                database.save(&library.tracks)
+            } else {
+                Err(format!(
+                    "Could not open the music folder {}; the stored library was kept as it was",
+                    unreachable.join(", ")
+                ))
+            };
+            if let Err(message) = saved {
+                let _ = events.send(Event::Error(message));
+            }
             let _ = input.send(Input::Scanned(library));
         });
     }
@@ -200,8 +250,14 @@ impl Core {
     fn scanned(&mut self, library: Library) {
         self.scanning = false;
         let failed = library.failed.len();
+        let playing = self.current.map(|n| self.tracks[n].path.clone());
         self.tracks = Arc::new(library.tracks);
         self.send(Event::TrackListChanged(self.tracks.clone()));
+        // The playing track may have a new number in the new list, or be gone from it.
+        self.current = playing.and_then(|path| self.tracks.iter().position(|t| t.path == path));
+        if let Some(number) = self.current {
+            self.send(Event::TrackChanged(number));
+        }
         self.send(Event::ScanFinished {
             tracks: self.tracks.len(),
             failed,

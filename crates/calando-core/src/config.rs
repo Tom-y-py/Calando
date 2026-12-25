@@ -19,6 +19,7 @@ const KNOWN_SETTINGS: &[&str] = &["music_folders", "theme", "volume_levelling", 
 pub struct Env {
     pub home: PathBuf,
     pub xdg_config_home: Option<OsString>,
+    pub xdg_data_home: Option<OsString>,
 }
 
 impl Env {
@@ -26,14 +27,28 @@ impl Env {
         Some(Self {
             home: std::env::home_dir()?,
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+            xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
         })
     }
 
     pub fn config_dir(&self) -> PathBuf {
-        match &self.xdg_config_home {
+        self.xdg_dir(&self.xdg_config_home, ".config")
+    }
+
+    /// Kept data that must survive clearing a cache: the library database.
+    pub fn data_dir(&self) -> PathBuf {
+        self.xdg_dir(&self.xdg_data_home, ".local/share")
+    }
+
+    pub fn library_database(&self) -> PathBuf {
+        self.data_dir().join("library.db")
+    }
+
+    fn xdg_dir(&self, set: &Option<OsString>, fallback: &str) -> PathBuf {
+        match set {
             // The XDG standard says to ignore an empty or relative value.
             Some(dir) if Path::new(dir).is_absolute() => Path::new(dir).join("calando"),
-            _ => self.home.join(".config").join("calando"),
+            _ => self.home.join(fallback).join("calando"),
         }
     }
 
