@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Runs the checks that play real sound: the @audio scenarios and the recorded checks.
+
+Sound goes to temporary silent PipeWire outputs (tools/audio.py), so nothing is
+heard. Runs outside the sandbox, which blocks the PipeWire socket. Needs the
+test sounds (python3 tools/make-test-sounds.py), numpy, ffmpeg and pw-record.
+
+    python3 tools/audio-check.py
+"""
+
+import os
+import subprocess
+import sys
+import time
+
+import numpy as np
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audio import RATE, SINK, Recorder, VirtualOutputs, compare_exact, decode_exact, find_lag, first_sound  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+SOUNDS = ROOT / "test-data" / "sounds"
+PLAYER = ROOT / "target" / "release" / "examples" / "play"
+ENV = {**os.environ, "CARGO_HOME": os.environ.get("CARGO_HOME", str(ROOT / ".cargo-home"))}
+
+
+def record(args, seconds=None):
+    """Plays with the example player into the silent output and returns the recording."""
+    recorder = Recorder(SINK)
+    time.sleep(0.5)
+    player = subprocess.run([str(PLAYER), *map(str, args)], capture_output=True, text=True,
+                            timeout=seconds)
+    time.sleep(0.3)
+    return recorder.stop(), player
+
+
+def check_unchanged():
+    results = []
+    for bits in (16, 24):
+        path = SOUNDS / "seek" / f"noise-48000-{bits}.flac"
+        expected = decode_exact(SOUNDS / "masters" / f"noise-48000-{bits}.wav", bits)
+        # Only the 10 s 24-bit file is played to the end; the 90 s one from 80 s on.
+        args = [path] if bits == 24 else [path, "--seek", 80]
+        audio, player = record(args, seconds=30)
+        result = compare_exact(audio, expected, bits)
+        result["pass"] = result["pass"] and player.returncode == 0
+        results.append((f"{path.name} arrives sample for sample", result))
+    return results
+
+
+def check_seek():
+    path = SOUNDS / "seek" / "noise-48000-16.flac"
+    expected = decode_exact(path, 16)
+    recorder = Recorder(SINK)
+    time.sleep(0.5)
+    player = subprocess.Popen([str(PLAYER), str(path), "--seek", "60"], stdout=subprocess.DEVNULL)
+    time.sleep(2.5)
+    player.terminate()
+    player.wait(timeout=5)
+    time.sleep(0.3)
+    audio = recorder.stop()
+    # The file plays from 0:00 for a moment before the seek. Find where that part ends by
+    # comparing it sample by sample with the source, then see where the sound after it lands.
+    start = first_sound(audio)
+    if start is None:
+        return [("seek to 1:00 lands within 0.1 s", {"pass": False, "reason": "silence"})]
+    head = min(256, len(audio) - start)
+    begin, _ = find_lag(audio[start:start + head], expected[:RATE])
+    n = min(RATE, len(audio) - start, len(expected) - begin)
+    same = np.all(audio[start:start + n] == expected[begin:begin + n], axis=1)
+    before = int(np.argmin(same)) if not same.all() else n
+    jump = start + before
+    # After a seek the output plays silence until the decoder has refilled the buffer.
+    gap = first_sound(audio[jump:]) or 0
+    resumed = jump + gap
+    probe = resumed + RATE // 10
+    lag, score = find_lag(audio[probe:probe + RATE // 2], expected)
+    landed = (lag - RATE // 10) / RATE
+    return [("seek to 1:00 lands within 0.1 s",
+             {"pass": abs(landed - 60) <= 0.1 and score > 0.99, "played_before_seek_s": round(before / RATE, 3),
+              "silence_at_seek_s": round(gap / RATE, 4),
+              "landed_seconds": round(landed, 4), "match": round(score, 4)})]
+
+
+def main():
+    build = subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "calando-core", "--example", "play"],
+                           cwd=ROOT, env=ENV)
+    if build.returncode != 0:
+        return 1
+    failed = 0
+    with VirtualOutputs():
+        scenarios = subprocess.run(
+            ["cargo", "test", "--quiet", "-p", "calando-core", "--test", "scenarios", "--", "--tags", "@audio"],
+            cwd=ROOT, env={**ENV, "CALANDO_AUDIO": "1"}, capture_output=True, text=True)
+        print(("PASS" if scenarios.returncode == 0 else "FAIL") + "  audio scenarios")
+        if scenarios.returncode != 0:
+            print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
+            failed += 1
+        for name, result in check_unchanged() + check_seek():
+            ok = result.pop("pass")
+            failed += not ok
+            print(("PASS" if ok else "FAIL") + f"  {name}  {result}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

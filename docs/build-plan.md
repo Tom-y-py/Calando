@@ -118,6 +118,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 - **Audio check:** a 48 kHz FLAC, 16 and 24 bit, recorded from PipeWire, matches the source sample for sample (as in the engine spike).
 - **Done when:** scenarios and the audio check pass.
 - **Not in this step:** gapless, queue, resampling between tracks of different rates, volume, ReplayGain (milestone 3).
+- **Done 2026-12-25:** `crates/calando-core/src/player.rs`, the Symphonia engine from the spike cut down to one file at a time. New libraries approved by the owner: `rtrb` (passes sound to the output thread without locks); Opus (`symphonia-adapter-libopus`) left for milestone 3, so Opus files give a playback error until then. 6 scenarios in `playback.feature` (the error scenario added with the owner's OK), tagged `@audio`: `tools/check.sh` skips them and `python3 tools/audio-check.py` runs them outside the sandbox, with the recorded checks. Results: 16- and 24-bit 48 kHz FLAC sample-exact; a seek to 1:00 lands at 60.000 s, after 11 ms of silence while the buffer refills (matters for gapless in milestone 3, not for seeking). Pause keeps the output running with silence, so a seek while paused still works; CPU while paused is checked in step 1.5.
 
 ### Step 1.4: Commands and events
 
