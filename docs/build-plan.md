@@ -319,6 +319,7 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **UI check:** card names ("Abbey Road, The Beatles, 1969"); arrows, Home, End, Page Up and Down; sort changes the order; Shift+Enter plays an album; Space on a card plays and pauses without opening it; starting focus on the first card when entered with F6.
 - **Measure:** after scrolling the whole big-library grid, art memory stays within 16 MB while thumbnails did load (counted), and whether Slint frees dropped images (the two questions from the spike).
 - **Done when:** UI check passes; the art memory result recorded (over budget: stop and report).
+- **Owner's choices (2026-12-26):** the grid replaces the thin track list in this step, and until the album page of 4.6 Enter on a card plays the album; the card menu shows only Play and Add to queue until the other items' features exist.
 
 ### Step 4.6: Album page, info dialogs and Back
 
