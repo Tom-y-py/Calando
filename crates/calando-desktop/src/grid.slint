@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, MenuItem } from "widgets.slint";
+import { FocusRing, MenuItem, TabBar } from "widgets.slint";
 
 // One album card. `pos` is its place in the grid's sort order.
 export struct Card {
@@ -252,7 +252,7 @@ component SortButton inherits Rectangle {
     }
 }
 
-// The Library's Albums tab (docs/design.md sections 2 and 14). The other tabs come in 4.7 and
+// The Library's Albums tab (docs/design.md sections 2 and 14). The Artists tab comes in
 // milestone 5.
 export component AlbumGrid inherits Rectangle {
     in property <[GridRow]> rows;
@@ -262,7 +262,8 @@ export component AlbumGrid inherits Rectangle {
     // Shown and holding the main area: only then may a card take focus.
     in property <bool> active: true;
     out property <length> scroll: -list.content-y;
-    out property <bool> sort-focused: !root.cards-focused;
+    // The selected card, -1 the sort button, -2 the tab bar: what had the grid's focus last.
+    out property <int> focus-item: root.cards-focused ? root.selected : root.tabs-focused ? -2 : -1;
     out property <bool> menu-open: card-menu.is-open || sort-menu.is-open;
     out property <int> columns: max(1, floor((list.visible-width - 2 * Theme.s4 + root.gap) / (root.card-width + root.gap)));
     callback play(int);
@@ -270,6 +271,7 @@ export component AlbumGrid inherits Rectangle {
     callback add-to-queue(int);
     callback info(int);
     callback set-sort(string);
+    callback switch-tab(string, bool);
     // The rows on screen changed: the art of these rows is wanted.
     callback rows-shown(int, int);
     callback columns-changed(int);
@@ -283,6 +285,8 @@ export component AlbumGrid inherits Rectangle {
     property <int> request;
     // A card, not the sort button, had the main area's focus last.
     property <bool> cards-focused: true;
+    // The tab bar had it last.
+    property <bool> tabs-focused;
     property <int> menu-pos;
     property <length> menu-x;
     property <length> menu-y;
@@ -298,6 +302,7 @@ export component AlbumGrid inherits Rectangle {
     public function focus-start() {
         root.selected = clamp(root.selected, 0, max(0, root.count - 1));
         root.cards-focused = true;
+        root.tabs-focused = false;
         root.show(root.selected);
         root.request += 1;
     }
@@ -322,7 +327,25 @@ export component AlbumGrid inherits Rectangle {
         }
     }
 
-    // A visit comes back: its selected card, or -1 for the sort button, and scroll position,
+    // The item that had focus when focus left the grid: a card, the sort button or the tab bar.
+    public function focus-last() {
+        if root.tabs-focused {
+            root.focus-tabs();
+        } else if !root.cards-focused {
+            sort-button.focus-it();
+        } else {
+            root.focus-start();
+        }
+    }
+
+    public function focus-tabs() {
+        root.cards-focused = false;
+        root.tabs-focused = true;
+        tabs.focus-it();
+    }
+
+    // A visit comes back: its selected card, -1 for the sort button or -2 for the tab bar, and
+    // its scroll position,
     // taking focus if `take-focus`. The width may have changed meanwhile, so the selected card is
     // scrolled into view: a card in a row off screen is never made and could not take focus.
     public function restore(card: int, scroll: length, take-focus: bool) {
@@ -331,8 +354,11 @@ export component AlbumGrid inherits Rectangle {
             root.selected = clamp(card, 0, max(0, root.count - 1));
         }
         list.content-y = -clamp(scroll, 0, max(0, list.content-height - list.visible-height));
-        if take-focus && card < 0 {
+        if take-focus && card == -2 {
+            root.focus-tabs();
+        } else if take-focus && card < 0 {
             root.cards-focused = false;
+            root.tabs-focused = false;
             sort-button.focus-it();
         } else if take-focus && root.count > 0 {
             root.cards-focused = true;
@@ -396,13 +422,16 @@ export component AlbumGrid inherits Rectangle {
                 vertical-alignment: center;
                 accessible-role: none;
             }
-            Text {
-                text: "Albums";
-                color: Theme.text;
-                font-size: Theme.font-subtitle;
-                font-weight: 700;
-                vertical-alignment: center;
-                accessible-role: none;
+            tabs := TabBar {
+                y: (parent.height - self.height) / 2;
+                current: "Albums";
+                switch(name, keys) => { root.switch-tab(name, keys); }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.cards-focused = false;
+                        root.tabs-focused = true;
+                    }
+                }
             }
             Rectangle { horizontal-stretch: 1; }
             sort-button := SortButton {
@@ -410,11 +439,13 @@ export component AlbumGrid inherits Rectangle {
                 sort: root.sort;
                 clicked => {
                     root.cards-focused = false;
+                    root.tabs-focused = false;
                     sort-menu.show();
                 }
                 changed has-focus => {
                     if self.has-focus {
                         root.cards-focused = false;
+                        root.tabs-focused = false;
                     }
                 }
             }

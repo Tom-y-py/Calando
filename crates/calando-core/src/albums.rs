@@ -36,6 +36,15 @@ pub enum Sort {
     RecentlyAdded,
 }
 
+/// The Tracks tab's columns (docs/design.md section 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackSort {
+    Title,
+    Artist,
+    Album,
+    Time,
+}
+
 /// The track's artists as shown: several joined with ", ", none as "Unknown artist".
 pub fn artist_text(track: &Track) -> String {
     if track.artists.is_empty() {
@@ -214,6 +223,54 @@ pub fn sorted(albums: &[Album], tracks: &[Track], sort: Sort) -> Vec<usize> {
     order
 }
 
+/// Every track in the Tracks tab's order, as track list numbers; `reversed` turns the whole list
+/// round, as a second click on the column header does. Albums come in the Album sort's order,
+/// the tracks of one album in the album page's order.
+pub fn sorted_tracks(
+    albums: &[Album],
+    tracks: &[Track],
+    sort: TrackSort,
+    reversed: bool,
+) -> Vec<usize> {
+    let keys = artist_keys(albums);
+    // Each track's album, as its place in the Album sort, and its place on the album page.
+    let mut place = vec![(usize::MAX, 0); tracks.len()];
+    for (rank, a) in sorted(albums, tracks, Sort::Album).into_iter().enumerate() {
+        for (at, &t) in albums[a].tracks.iter().enumerate() {
+            place[t] = (rank, at);
+        }
+    }
+    // Rule 14 for a track: its own sort tag, else the one the albums use for its artist name.
+    let artist_key = |t: usize| {
+        let track = &tracks[t];
+        if let Some(tag) = track.artist_sort.as_deref()
+            && !tag.trim().is_empty()
+            && !track.artists.is_empty()
+        {
+            return tag_key(tag);
+        }
+        let text = artist_text(track);
+        keys.get(&fold_case(&text))
+            .cloned()
+            .unwrap_or_else(|| sort_key(&text))
+    };
+    let title = |t: usize| title_key(&tracks[t].title);
+    let seconds = |t: usize| tracks[t].length.as_secs_f64().round() as u64;
+    let mut order: Vec<usize> = (0..tracks.len()).collect();
+    match sort {
+        TrackSort::Title => order.sort_by_cached_key(|&t| (title(t), artist_key(t), place[t], t)),
+        TrackSort::Artist => order.sort_by_cached_key(|&t| (artist_key(t), place[t], t)),
+        TrackSort::Album => order.sort_by_cached_key(|&t| (place[t], t)),
+        TrackSort::Time => {
+            order.sort_by_cached_key(|&t| (seconds(t), title(t), artist_key(t), place[t], t))
+        }
+    }
+    if reversed {
+        order.reverse();
+    }
+    order
+}
+
 /// "2 discs, 32 tracks, 2 h 4 min": the exact lengths added up, rounded once.
 pub fn totals(album: &Album, tracks: &[Track]) -> String {
     let discs = {
@@ -256,12 +313,15 @@ fn title_key(title: &str) -> String {
 /// Rule 14 for an album: its sort tag when it has one, else its artist name.
 fn artist_key(album: &Album) -> (u8, String) {
     match &album.artist_sort {
-        Some(tag) if album.artist != UNKNOWN_ARTIST => {
-            let folded: String = tag.trim().to_lowercase().chars().map(fold_accent).collect();
-            (if is_latin(&folded) { 0 } else { 1 }, folded)
-        }
+        Some(tag) if album.artist != UNKNOWN_ARTIST => tag_key(tag),
         _ => sort_key(&album.artist),
     }
+}
+
+/// Rule 14 for a sort tag: case and accents ignored, but not a leading "The".
+fn tag_key(tag: &str) -> (u8, String) {
+    let folded: String = tag.trim().to_lowercase().chars().map(fold_accent).collect();
+    (if is_latin(&folded) { 0 } else { 1 }, folded)
 }
 
 /// Rule 6, for tracks that share one folder and one album title: the compilation flag on any
@@ -612,5 +672,35 @@ mod tests {
         ];
         assert_eq!(titles(&albums, Sort::Artist), ["M", "B1", "B2"]);
         assert_eq!(album_artists(&albums), ["Middle", "The Band"]);
+    }
+
+    #[test]
+    fn a_guest_track_sorts_by_the_sort_tag_its_artist_has_on_albums() {
+        let mut own = track(
+            "/m/k/updraft.flac",
+            "DJ Kestrel",
+            "Updraft",
+            Some("DJ Kestrel"),
+        );
+        own.album_artist_sort = Some("Kestrel, DJ".to_string());
+        let guest = track("/m/a/guest.flac", "DJ Kestrel", "Duets", Some("Ana"));
+        let tracks = [
+            track("/m/i/kito.flac", "Kito", "Signals", Some("Kito")),
+            guest,
+            track("/m/a/ana.flac", "Ana", "Duets", Some("Ana")),
+            own,
+        ];
+        let albums = group(&tracks);
+        let order = sorted_tracks(&albums, &tracks, TrackSort::Artist, false);
+        let titles: Vec<&str> = order.iter().map(|&t| tracks[t].title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "/m/a/ana.flac",
+                "/m/a/guest.flac",
+                "/m/k/updraft.flac",
+                "/m/i/kito.flac"
+            ]
+        );
     }
 }

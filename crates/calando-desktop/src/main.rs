@@ -3,6 +3,7 @@ mod art;
 mod grid;
 mod history;
 mod info;
+mod list;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,18 +18,34 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, Field } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
 use grid::Grid;
 use history::{History, Visit};
+use list::TrackList;
 
 /// The pages of the main area.
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
-    Library,
+    Library(Tab),
     Album(AlbumKey),
+}
+
+/// The Library's tabs; each keeps its own focus item and scroll position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tab {
+    Albums,
+    Tracks,
+}
+
+fn tab_named(name: &str) -> Tab {
+    if name == "Tracks" {
+        Tab::Tracks
+    } else {
+        Tab::Albums
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -51,6 +68,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
     ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
+    LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
@@ -80,7 +98,49 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let w = app.as_weak();
-    app.on_open_library(move || open(&w.unwrap(), Page::Library));
+    app.on_open_library(move || {
+        let app = w.unwrap();
+        let tab = tab_named(&app.get_library_tab());
+        open(&app, Page::Library(tab));
+    });
+    let w = app.as_weak();
+    app.on_tab_shown(move |name| {
+        let tab = tab_named(&name);
+        if tab == Tab::Tracks {
+            show_list(&w.unwrap());
+        }
+        INFO_ASKED.set(INFO_ASKED.get() + 1);
+        NAV.with(|n| n.borrow_mut().page = Page::Library(tab));
+    });
+    let w = app.as_weak();
+    app.on_set_list_sort(move |name| {
+        if let Some(sort) = list::sort_from_name(&name) {
+            let app = w.unwrap();
+            with_grid(|g| with_list(|l| l.set_sort(&app, g.albums(), sort)));
+            app.invoke_list_rows_changed(true, -1);
+        }
+    });
+    let c = core.clone();
+    app.on_play_list(move |row| {
+        if let Some(command) = with_list(|l| l.play_row(row as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_add_list(move |row| {
+        if let Some(t) = with_list(|l| l.track_of(row as usize)).flatten() {
+            add_to_queue(&w.unwrap(), &c, Command::AddToQueue(vec![t]));
+        }
+    });
+    let w = app.as_weak();
+    app.on_list_info(move |row| {
+        let track = with_list(|l| l.track_of(row as usize))
+            .flatten()
+            .and_then(|t| with_grid(|g| g.tracks().get(t).cloned()).flatten());
+        if let Some(track) = track {
+            show_info(&w.unwrap(), move || info::track(&track));
+        }
+    });
     let w = app.as_weak();
     app.on_card_info(move |pos| {
         let found = with_grid(|g| {
@@ -236,7 +296,8 @@ fn main() -> Result<(), slint::PlatformError> {
 thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
-    static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library });
+    static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
+    static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
 }
 
 struct Nav {
@@ -248,6 +309,29 @@ fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
     GRID.with(|g| g.borrow_mut().as_mut().map(f))
 }
 
+fn with_list<R>(f: impl FnOnce(&mut TrackList) -> R) -> Option<R> {
+    LIST.with(|l| l.borrow_mut().as_mut().map(f))
+}
+
+/// The Tracks tab is about to show: its rows are made if they are not yet, keeping the
+/// selected track.
+fn show_list(app: &AppWindow) {
+    if let Some(select) = with_grid(|g| with_list(|l| l.show(g.albums())))
+        .flatten()
+        .flatten()
+    {
+        app.invoke_list_rows_changed(false, select);
+    }
+}
+
+/// The focus item and scroll position a Library tab keeps.
+fn tab_state(app: &AppWindow, tab: Tab) -> (i32, f32) {
+    match tab {
+        Tab::Albums => (app.get_grid_focus(), app.get_grid_scroll()),
+        Tab::Tracks => (app.get_list_focus(), app.get_list_scroll()),
+    }
+}
+
 fn with_album<R>(f: impl FnOnce(&mut AlbumPage) -> R) -> Option<R> {
     ALBUM.with(|a| a.borrow_mut().as_mut().map(f))
 }
@@ -256,7 +340,7 @@ fn with_album<R>(f: impl FnOnce(&mut AlbumPage) -> R) -> Option<R> {
 fn leaving(app: &AppWindow) -> Visit<Page> {
     let page = NAV.with(|n| n.borrow().page.clone());
     let (focus, scroll) = match page {
-        Page::Library => (app.get_grid_focus(), app.get_grid_scroll()),
+        Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
     };
     Visit {
@@ -279,8 +363,8 @@ fn open(app: &AppWindow, page: Page) {
     let leaving = leaving(app);
     NAV.with(|n| n.borrow_mut().history.open(leaving));
     let (focus, scroll) = match page {
-        // The Library keeps its own selected card and scroll position.
-        Page::Library => (app.get_grid_focus(), app.get_grid_scroll()),
+        // The Library's tabs keep their own focus item and scroll position.
+        Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (-1, 0.0),
     };
     arrive(
@@ -302,15 +386,15 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
             with_grid(|g| album::find(g, key).map(|a| with_album(|page| page.show(app, g, a))))
                 .flatten();
         if shown.is_none() {
-            to = Visit {
-                page: Page::Library,
-                focus: app.get_grid_focus(),
-                scroll: app.get_grid_scroll(),
-            };
+            to = library_visit(app);
         }
     }
     let name = match to.page {
-        Page::Library => "library",
+        Page::Library(Tab::Albums) => "library",
+        Page::Library(Tab::Tracks) => {
+            show_list(app);
+            "tracks"
+        }
         Page::Album(_) => "album",
     };
     app.invoke_show_page(name.into(), to.focus, to.scroll, fresh);
@@ -320,6 +404,17 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         n.page = to.page;
         update_history_buttons(app, &n.history);
     });
+}
+
+/// The Library on the tab it shows, as it was left.
+fn library_visit(app: &AppWindow) -> Visit<Page> {
+    let tab = tab_named(&app.get_library_tab());
+    let (focus, scroll) = tab_state(app, tab);
+    Visit {
+        page: Page::Library(tab),
+        focus,
+        scroll,
+    }
 }
 
 /// Sends Add to queue and confirms it in the status strip (docs/design.md section 14).
@@ -397,12 +492,7 @@ fn refresh_album_page(app: &AppWindow) {
     }
     let found = with_grid(|g| with_album(|a| a.refresh(app, g))).flatten();
     if found != Some(true) {
-        let to = Visit {
-            page: Page::Library,
-            focus: app.get_grid_focus(),
-            scroll: app.get_grid_scroll(),
-        };
-        arrive(app, to, false);
+        arrive(app, library_visit(app), false);
     }
 }
 
@@ -413,7 +503,7 @@ fn prune_history(app: &AppWindow) {
             let mut n = n.borrow_mut();
             let current = n.page.clone();
             n.history.retain(&current, |p| match p {
-                Page::Library => true,
+                Page::Library(_) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
             });
             update_history_buttons(app, &n.history);
@@ -464,10 +554,19 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     current = None;
                     Box::new(move |app| {
                         app.set_current(-1);
-                        with_grid(|g| {
-                            g.set_tracks(&app, list);
+                        let shown =
+                            app.get_page() == "library" && app.get_library_tab() == "Tracks";
+                        let selected = app.get_list_selected().max(0) as usize;
+                        let select = with_grid(|g| {
+                            g.set_tracks(&app, list.clone());
                             g.set_playing(&app, None);
-                        });
+                            with_list(|l| l.set_tracks(list, g.albums(), selected, shown))
+                        })
+                        .flatten()
+                        .flatten();
+                        if let Some(select) = select {
+                            app.invoke_list_rows_changed(false, select);
+                        }
                         with_album(|a| a.set_current(&app, None));
                         refresh_album_page(&app);
                         prune_history(&app);
@@ -487,6 +586,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     Box::new(move |app| {
                         app.set_current(number as i32);
                         with_grid(|g| g.set_playing(&app, Some(number)));
+                        with_list(|l| l.set_playing(Some(number)));
                         with_album(|a| a.set_current(&app, Some(number)));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
@@ -537,6 +637,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_current(-1);
                         with_grid(|g| g.set_playing(&app, None));
                         with_album(|a| a.set_current(&app, None));
+                        with_list(|l| l.set_playing(None));
                         app.set_position(0.0);
                         app.set_length(0.0);
                         app.set_can_play(false);

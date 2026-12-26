@@ -516,6 +516,131 @@ def check_now_playing(app):
            repr(seek_bar(app).get_name()))
 
 
+def tab(app, name):
+    return find(app, roles={"page tab"}, name=name)
+
+
+def list_titles(app):
+    """The titles of the Tracks tab's rows on screen, in order."""
+    rows = atspi.find_all(landmark(app, "Main area"), roles={"list item"})
+    return [a.get_name().split(", ")[0] for a in rows]
+
+
+def focused_row_y(app):
+    a = focused(app)
+    return extents(a).y if a is not None else None
+
+
+def check_tracks(app):
+    focus_region(app, "Sidebar")
+    library = find(app, prefix="Library")
+    if library is not None and has(library, Atspi.StateType.FOCUSED):
+        send(app, "Return")
+    focus_region(app, "Main area")
+    if not report("on the Albums tab, focus on a card",
+                  wait_for(lambda: card(app, ALBUM) is not None and focus_name(app) is not None
+                           and focused(app).get_role_name() == "list item", 3), repr(focus_name(app))):
+        return
+    start = focus_name(app)
+    send(app, "shift+Tab")
+    send(app, "shift+Tab")
+    albums = tab(app, "Albums")
+    report("Shift+Tab from the cards passes Sort and reaches the tab bar on Albums",
+           wait_for(lambda: focus_name(app) == "Albums", 2) and albums is not None
+           and has(albums, Atspi.StateType.SELECTED), repr(focus_name(app)))
+    report("the tab bar has no Artists tab yet", tab(app, "Artists") is None)
+    send(app, "Right")
+    report("Right on the tab bar switches to Tracks, focus staying on the tab bar",
+           wait_for(lambda: focus_name(app) == "Tracks" and card(app, ALBUM) is None, 3),
+           repr(focus_name(app)))
+    tracks = tab(app, "Tracks")
+    report("the Tracks tab reads as selected", tracks is not None and has(tracks, Atspi.StateType.SELECTED))
+    report("the Tracks tab starts sorted by artist",
+           find(app, roles=BUTTON, name="Artist, sorted ascending") is not None)
+    send(app, "Tab")
+    if not report("Tab from the tab bar goes to the Title header",
+                  wait_for(lambda: focus_name(app) == "Title", 2), repr(focus_name(app))):
+        return
+    send(app, "Return")
+    report("Enter on Title: 'Title, sorted ascending'",
+           wait_for(lambda: focus_name(app) == "Title, sorted ascending", 2), repr(focus_name(app)))
+    report("the Artist header no longer reads as sorted",
+           find(app, roles=BUTTON, name="Artist") is not None)
+    titles = list_titles(app)
+    report("the rows on screen come A-Z by title",
+           len(titles) >= 5 and titles == sorted(titles, key=str.casefold), str(titles))
+    send(app, "Return")
+    report("Enter again: 'Title, sorted descending'",
+           wait_for(lambda: focus_name(app) == "Title, sorted descending", 2), repr(focus_name(app)))
+    titles = list_titles(app)
+    report("the rows on screen come Z-A by title",
+           len(titles) >= 5 and titles == sorted(titles, key=str.casefold, reverse=True), str(titles))
+    send(app, "Down")
+    report("Down from a header goes to the first row",
+           wait_for(lambda: (focus_name(app) or "").startswith(titles[0] + ","), 2) if titles else False,
+           repr(focus_name(app)))
+    first_row = focus_name(app)
+    send(app, "Up")
+    report("Up from the first row goes to the sorted column's header",
+           wait_for(lambda: focus_name(app) == "Title, sorted descending", 2), repr(focus_name(app)))
+    send(app, "Down")
+    wait_for(lambda: focus_name(app) == first_row, 2)
+    send(app, "ctrl+i")
+    report("Ctrl+I on a row opens Track info", wait_for(lambda: dialog(app, "Track info"), 3) is not None)
+    send(app, "Escape")
+    report("closing it returns focus to the row",
+           wait_for(lambda: dialog(app, "Track info") is None and focus_name(app) == first_row, 2),
+           repr(focus_name(app)))
+    send(app, "F6")
+    wait_for(lambda: focus_landmark(app) != "Main area", 2)
+    send(app, "shift+F6")
+    report("F6 out of the Tracks tab and Shift+F6 back: focus on the same row",
+           wait_for(lambda: focus_name(app) == first_row, 2), repr(focus_name(app)))
+    for _ in range(40):
+        if focus_starts(app, "Sweep part 2,"):
+            break
+        send(app, "Down")
+    if report("Down moves row by row to Sweep part 2", focus_starts(app, "Sweep part 2,"), repr(focus_name(app))):
+        send(app, "Return")
+        report("Enter plays the row's track", title_becomes(app, "Sweep part 2", 3), playing_title(app))
+        report("the playing row reads 'playing'",
+               wait_for(lambda: (focus_name(app) or "").endswith(", playing"), 2), repr(focus_name(app)))
+        send(app, "ctrl+Right")
+        report("Next plays the row below it: the list plays on in its order",
+               title_becomes(app, "Sweep part 1", 3), playing_title(app))
+        pause_now(app)
+
+    send(app, "End")
+    wait_for(lambda: focus_name(app) is not None and not focus_starts(app, "Sweep part"), 2)
+    time.sleep(0.3)
+    last, y = focus_name(app), focused_row_y(app)
+    send(app, "ctrl+Page_Up")
+    report("Ctrl+Page Up shows the Albums tab, focus back on its tab bar where it left",
+           wait_for(lambda: card(app, ALBUM) is not None and focus_name(app) == "Albums", 3),
+           repr(focus_name(app)))
+    send(app, "Tab")
+    send(app, "Tab")
+    report("the Albums tab kept its selected card",
+           wait_for(lambda: focus_name(app) == start, 2), repr(focus_name(app)))
+    send(app, "ctrl+Page_Down")
+    back = wait_for(lambda: focus_name(app) == last, 3)
+    time.sleep(0.3)
+    report("Ctrl+Page Down: back on the Tracks tab's last row, at the same scroll position",
+           back and focused_row_y(app) == y, f"focus {focus_name(app)!r} vs {last!r}, y {focused_row_y(app)} vs {y}")
+    for _ in range(5):
+        send(app, "shift+Tab")
+    report("Shift+Tab from the list passes the four headers to the tab bar",
+           wait_for(lambda: focus_name(app) == "Tracks", 2), repr(focus_name(app)))
+    send(app, "Left")
+    report("Left on the tab bar goes back to Albums",
+           wait_for(lambda: focus_name(app) == "Albums" and card(app, ALBUM) is not None, 3),
+           repr(focus_name(app)))
+    send(app, "Tab")
+    send(app, "Tab")
+    report("Tab from the tab bar passes Sort back to the selected card",
+           wait_for(lambda: focus_name(app) == start, 2), repr(focus_name(app)))
+
+
 def check_shortcuts(app):
     if not report("Sweep part 1 started for the shortcut checks", play_track(app, 1)):
         return
@@ -1275,6 +1400,7 @@ def run_checks(app, proc, music, broken):
         check_album_page(app)
         check_dialogs(app)
         check_history(app)
+        check_tracks(app)
         check_shortcuts(app)
         check_end_of_queue(app)
         check_seek_keys(app)

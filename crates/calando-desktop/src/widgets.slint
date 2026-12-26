@@ -516,3 +516,119 @@ export component TextButton inherits Rectangle {
         target-height: root.height;
     }
 }
+
+component TabItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    out property <bool> has-focus: fs.has-focus;
+    callback clicked;
+    callback key(KeyEvent) -> EventResult;
+
+    height: Theme.button;
+    width: label.preferred-width + 2 * Theme.s2;
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    label := Text {
+        text: root.text;
+        color: root.current ? Theme.text : Theme.muted;
+        font-size: Theme.font-subtitle;
+        font-weight: root.current ? 700 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+
+    // The current tab is underlined, so it never shows by colour alone.
+    if root.current: Rectangle {
+        x: Theme.s2;
+        y: parent.height - 3px;
+        width: parent.width - 2 * Theme.s2;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: tab;
+        accessible-label: root.text;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.current;
+        accessible-action-default => { root.clicked(); }
+        focus-on-click: false;
+        focus-on-tab-navigation: root.current;
+        focus-gained => { Input.region = Region.main; }
+        key-pressed(e) => { root.key(e) }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+// The Library's tab bar (docs/design.md section 14): one Tab stop, Left and Right switch tabs.
+// The Artists tab comes with the artist page in milestone 5.
+export component TabBar inherits Rectangle {
+    in property <string> current;
+    out property <bool> has-focus: albums.has-focus || tracks.has-focus;
+    // `keys`: switched by Left or Right, so focus stays on the tab bar.
+    callback switch(string, bool);
+
+    width: row.preferred-width;
+    height: Theme.button;
+    accessible-role: tab-list;
+    accessible-label: "Library tabs";
+
+    public function focus-it() {
+        if root.current == "Tracks" {
+            tracks.focus-it();
+        } else {
+            albums.focus-it();
+        }
+    }
+
+    function key(e: KeyEvent) -> EventResult {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == Key.RightArrow && root.current == "Albums" {
+            root.switch("Tracks", true);
+            return accept;
+        }
+        if e.text == Key.LeftArrow && root.current == "Tracks" {
+            root.switch("Albums", true);
+            return accept;
+        }
+        if e.text == Key.RightArrow || e.text == Key.LeftArrow {
+            return accept;
+        }
+        reject
+    }
+
+    row := HorizontalLayout {
+        spacing: Theme.s1;
+        albums := TabItem {
+            text: "Albums";
+            current: root.current == "Albums";
+            clicked => { root.switch("Albums", true); }
+            key(e) => { root.key(e) }
+        }
+        tracks := TabItem {
+            text: "Tracks";
+            current: root.current == "Tracks";
+            clicked => { root.switch("Tracks", true); }
+            key(e) => { root.key(e) }
+        }
+    }
+}

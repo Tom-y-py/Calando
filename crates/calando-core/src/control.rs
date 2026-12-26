@@ -20,7 +20,8 @@ use crate::watch::{self, Watch, Watching};
 
 // What the window builds its pages from, for front-ends, which reach only this module.
 pub use crate::albums::{
-    Album, Sort, artist_text, group as albums, key as album_key, sorted, totals,
+    Album, Sort, TrackSort, artist_text, group as albums, key as album_key, sorted, sorted_tracks,
+    totals,
 };
 pub use crate::art::read_big as read_big_art;
 pub use crate::details::{Details, album_format, read as details};

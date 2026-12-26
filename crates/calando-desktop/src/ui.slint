@@ -3,20 +3,29 @@ import { BottomBar, StatusStrip } from "bottombar.slint";
 import { IconButton, MenuButton, SearchField, SidebarItem } from "widgets.slint";
 import { AlbumGrid, Card, GridRow } from "grid.slint";
 import { AlbumPage, TrackRow } from "album.slint";
+import { TrackList, ListRow } from "tracks.slint";
 import { InfoDialog, Field } from "dialog.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, Field }
+export { Input, Region, Card, GridRow, TrackRow, ListRow, Field }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
     in property <int> album-count;
     in property <string> sort: "Artist";
     out property <int> grid-columns: grid.columns;
-    // The selected card, or -1 while the sort button has the grid's focus.
-    out property <int> grid-focus: grid.sort-focused ? -1 : grid.selected;
+    // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
+    out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
     // The page in the main area: "library" or "album".
     in-out property <string> page: "library";
+    // The Library's tab: "Albums" or "Tracks".
+    in-out property <string> library-tab: "Albums";
+    in property <[ListRow]> list-rows;
+    in property <string> list-sort: "Artist";
+    in property <bool> list-reversed;
+    out property <int> list-focus: tracks.focus-item;
+    out property <int> list-selected: tracks.selected;
+    out property <length> list-scroll: tracks.scroll;
     in property <string> album-title;
     in property <string> album-byline;
     in property <string> album-totals;
@@ -69,6 +78,12 @@ export component AppWindow inherits Window {
     callback add-track(int);
     callback track-info(int);
     callback set-sort(string);
+    // The Library's tab is about to show: its rows are wanted.
+    callback tab-shown(string);
+    callback set-list-sort(string);
+    callback play-list(int);
+    callback add-list(int);
+    callback list-info(int);
     callback rows-shown(int, int);
     callback columns-changed(int);
     callback play-pause;
@@ -178,8 +193,10 @@ export component AppWindow inherits Window {
         Input.region = Region.main;
         if root.page == "album" {
             album.focus-last();
+        } else if root.library-tab == "Tracks" {
+            tracks.focus-last();
         } else if root.album-count > 0 {
-            grid.focus-start();
+            grid.focus-last();
         } else {
             keys.focus();
         }
@@ -190,12 +207,17 @@ export component AppWindow inherits Window {
     // Shows a page with the focus item and scroll position of its visit; it takes focus when
     // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
     // album page starts on Play.
+    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab) or "album".
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
         let take = Input.region == Region.main && !root.dialog-open;
         grid.close-menus();
         album.close-menus();
-        root.page = page;
-        if page == "album" {
+        tracks.close-menus();
+        root.page = page == "tracks" ? "library" : page;
+        if page == "tracks" {
+            root.library-tab = "Tracks";
+            tracks.restore(item, scroll, take);
+        } else if page == "album" {
             if fresh {
                 album.reset();
                 if take {
@@ -205,6 +227,7 @@ export component AppWindow inherits Window {
                 album.restore(item, scroll, take);
             }
         } else {
+            root.library-tab = "Albums";
             grid.restore(item, scroll, take);
             if take && root.album-count == 0 {
                 keys.focus();
@@ -227,6 +250,40 @@ export component AppWindow inherits Window {
         grid.rows-changed(new-width);
     }
 
+    // Rust made the Tracks tab's rows again: `to-top` for a new order, else `select` is the row
+    // the selected track went to, or -1.
+    public function list-rows-changed(to-top: bool, select: int) {
+        tracks.rows-changed(to-top, select);
+    }
+
+    // Switches the Library's tab, without a history entry: each tab keeps its own focus item
+    // and scroll. `keys`: from the tab bar, where focus stays.
+    function switch-tab(name: string, keys: bool) {
+        if root.page != "library" || name == root.library-tab {
+            if keys && root.library-tab == "Tracks" {
+                tracks.focus-tabs();
+            } else if keys {
+                grid.focus-tabs();
+            }
+            return;
+        }
+        let take = Input.region == Region.main && !root.dialog-open;
+        grid.close-menus();
+        tracks.close-menus();
+        root.tab-shown(name);
+        root.library-tab = name;
+        if !take {
+            return;
+        }
+        if keys && name == "Tracks" {
+            tracks.focus-tabs();
+        } else if keys {
+            grid.focus-tabs();
+        } else {
+            root.focus-page();
+        }
+    }
+
     public function grid-to-start() {
         grid.show-start();
     }
@@ -241,7 +298,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || root.dialog-open {
+            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || root.dialog-open {
                 return reject;
             }
             if e.text == Key.F6 {
@@ -304,6 +361,17 @@ export component AppWindow inherits Window {
                 }
                 if e.text == "r" {
                     root.cycle-repeat();
+                    return accept;
+                }
+            }
+            // Ctrl+Page Up and Down switch the Library's tabs from anywhere in the main area.
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && Input.region == Region.main && root.page == "library" {
+                if e.text == Key.PageUp {
+                    root.switch-tab("Albums", false);
+                    return accept;
+                }
+                if e.text == Key.PageDown {
+                    root.switch-tab("Tracks", false);
                     return accept;
                 }
             }
@@ -420,7 +488,7 @@ export component AppWindow inherits Window {
                     accessible-role: AccessibleRole.main;
                     accessible-label: "Main area";
                     grid := AlbumGrid {
-                        visible: root.page == "library";
+                        visible: root.page == "library" && root.library-tab == "Albums";
                         active: self.visible;
                         rows: root.grid-rows;
                         count: root.album-count;
@@ -432,6 +500,20 @@ export component AppWindow inherits Window {
                         set-sort(name) => { root.set-sort(name); }
                         rows-shown(first, last) => { root.rows-shown(first, last); }
                         columns-changed(n) => { root.columns-changed(n); }
+                        emptied => { root.enter(Region.main); }
+                        switch-tab(name, keys) => { root.switch-tab(name, keys); }
+                    }
+                    tracks := TrackList {
+                        visible: root.page == "library" && root.library-tab == "Tracks";
+                        active: self.visible;
+                        rows: root.list-rows;
+                        sort: root.list-sort;
+                        reversed: root.list-reversed;
+                        switch-tab(name, keys) => { root.switch-tab(name, keys); }
+                        set-sort(name) => { root.set-list-sort(name); }
+                        play(i) => { root.play-list(i); }
+                        add-to-queue(i) => { root.add-list(i); }
+                        info(i) => { root.list-info(i); }
                         emptied => { root.enter(Region.main); }
                     }
                     album := AlbumPage {

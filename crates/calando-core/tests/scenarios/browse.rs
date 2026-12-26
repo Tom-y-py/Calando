@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use calando_core::Track;
-use calando_core::control::{self, Album, Command, Details, Event, Sort};
+use calando_core::control::{self, Album, Command, Details, Event, Sort, TrackSort};
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use lofty::config::WriteOptions;
@@ -21,6 +21,10 @@ pub(crate) struct Browse {
     details: Option<Details>,
     album_format: Option<String>,
     noted_first_seen: Option<i64>,
+    /// The Tracks tab's order as the window last asked for it, and the one before.
+    track_order: Vec<usize>,
+    earlier_order: Vec<usize>,
+    track_sort: Option<TrackSort>,
 }
 
 impl Calando {
@@ -579,4 +583,288 @@ fn has_thumbnail(world: &mut Calando, title: String, artist: String) {
 fn has_no_thumbnail(world: &mut Calando, title: String, artist: String) {
     let album = world.album_named(&title, Some(&artist));
     assert!(album.art.is_none(), "{:?}", album.art);
+}
+
+fn track_sort_named(name: &str) -> TrackSort {
+    match name {
+        "Title" => TrackSort::Title,
+        "Artist" => TrackSort::Artist,
+        "Album" => TrackSort::Album,
+        "Time" => TrackSort::Time,
+        other => panic!("no column {other:?}"),
+    }
+}
+
+/// The quoted names in a step's text, in order; a name may hold a comma.
+fn quoted_names(text: &str) -> Vec<String> {
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+impl Calando {
+    fn ask_tracks(&mut self, sort: TrackSort, reversed: bool) {
+        let tracks = self.tracks();
+        let albums = control::albums(&tracks);
+        let order = control::sorted_tracks(&albums, &tracks, sort, reversed);
+        self.browse.earlier_order = std::mem::replace(&mut self.browse.track_order, order);
+        self.browse.track_sort = Some(sort);
+    }
+
+    /// The listed tracks as (title, artist shown), in the order asked for.
+    fn listed(&mut self) -> Vec<(String, String)> {
+        let tracks = self.tracks();
+        self.browse
+            .track_order
+            .iter()
+            .map(|&t| (tracks[t].title.clone(), control::artist_text(&tracks[t])))
+            .collect()
+    }
+
+    fn place_of_title(&mut self, title: &str) -> usize {
+        let listed = self.listed();
+        let found: Vec<usize> = (0..listed.len())
+            .filter(|&i| listed[i].0 == title)
+            .collect();
+        assert_eq!(found.len(), 1, "one track titled {title:?}");
+        found[0]
+    }
+
+    /// The first and last places of an artist's tracks.
+    fn places_of_artist(&mut self, artist: &str) -> (usize, usize) {
+        let listed = self.listed();
+        let found: Vec<usize> = (0..listed.len())
+            .filter(|&i| listed[i].1 == artist)
+            .collect();
+        assert!(!found.is_empty(), "no track by {artist:?}");
+        (found[0], found[found.len() - 1])
+    }
+
+    /// The tracks album by album in the Albums tab's Album order, each in album page order.
+    fn album_by_album(&mut self, keep: impl Fn(&Track) -> bool) -> Vec<usize> {
+        let tracks = self.tracks();
+        let albums = control::albums(&tracks);
+        control::sorted(&albums, &tracks, Sort::Album)
+            .into_iter()
+            .flat_map(|a| albums[a].tracks.clone())
+            .filter(|&t| keep(&tracks[t]))
+            .collect()
+    }
+}
+
+#[when(expr = "the window asks for the tracks sorted by {word}")]
+fn ask_tracks_sorted(world: &mut Calando, column: String) {
+    world.ask_tracks(track_sort_named(&column), false);
+}
+
+#[when("the window asks again, reversed")]
+fn ask_tracks_reversed(world: &mut Calando) {
+    let sort = world.browse.track_sort.expect("asked once before");
+    world.ask_tracks(sort, true);
+}
+
+#[then(expr = "every track comes once, {int} in all")]
+fn every_track_once(world: &mut Calando, count: usize) {
+    let tracks = world.tracks();
+    let mut order = world.browse.track_order.clone();
+    assert_eq!(order.len(), count);
+    order.sort_unstable();
+    order.dedup();
+    assert_eq!(order, (0..tracks.len()).collect::<Vec<_>>());
+}
+
+#[then(expr = "the first track is {string}")]
+fn first_track(world: &mut Calando, title: String) {
+    assert_eq!(world.listed()[0].0, title);
+}
+
+#[then(expr = "the track {string} comes just before the first track {string}")]
+fn just_before_first(world: &mut Calando, title: String, next: String) {
+    let listed = world.listed();
+    let at = world.place_of_title(&title);
+    let first = listed.iter().position(|(t, _)| *t == next).expect("listed");
+    assert_eq!(
+        at + 1,
+        first,
+        "{:?}",
+        &listed[at.saturating_sub(2)..first + 1]
+    );
+}
+
+#[then(expr = "the track {string} comes after {string} and before {string}")]
+fn track_between(world: &mut Calando, title: String, after: String, before: String) {
+    let at = world.place_of_title(&title);
+    assert!(world.place_of_title(&after) < at, "{:?}", world.listed());
+    assert!(at < world.place_of_title(&before), "{:?}", world.listed());
+}
+
+#[then(regex = r"^the last tracks are (.+)$")]
+fn last_tracks(world: &mut Calando, names: String) {
+    let expected = quoted_names(&names);
+    let listed = world.listed();
+    let last: Vec<String> = listed[listed.len() - expected.len()..]
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    assert_eq!(last, expected);
+}
+
+#[then(regex = r#"^the tracks "([^"]*)" come by artist: (.+)$"#)]
+fn same_title_by_artist(world: &mut Calando, title: String, artists: String) {
+    let by: Vec<String> = world
+        .listed()
+        .into_iter()
+        .filter(|(t, _)| *t == title)
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(by, quoted_names(&artists));
+}
+
+#[then(expr = "the tracks {string} come in the album page's order of {string} by {string}")]
+fn same_title_page_order(world: &mut Calando, title: String, album: String, artist: String) {
+    let tracks = world.tracks();
+    let album = world.album_named(&album, Some(&artist));
+    let expected: Vec<usize> = album
+        .tracks
+        .iter()
+        .copied()
+        .filter(|&t| tracks[t].title == title)
+        .collect();
+    assert!(expected.len() > 1, "{expected:?}");
+    let got: Vec<usize> = world
+        .browse
+        .track_order
+        .iter()
+        .copied()
+        .filter(|&t| tracks[t].title == title)
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[then(
+    "the tracks' artists come in the order of the spec's artist_order, for the artists it lists"
+)]
+fn track_artists_in_spec_order(world: &mut Calando) {
+    let spec = spec();
+    let expected: Vec<String> = spec["library"]["artist_order"]
+        .as_array()
+        .expect("artist_order")
+        .iter()
+        .map(|v| v.as_str().expect("name").to_lowercase())
+        .collect();
+    let mut artists: Vec<String> = world
+        .listed()
+        .into_iter()
+        .map(|(_, a)| a.trim().to_lowercase())
+        .filter(|a| expected.contains(a))
+        .collect();
+    artists.dedup();
+    let listed: Vec<String> = expected
+        .iter()
+        .filter(|name| artists.contains(name))
+        .cloned()
+        .collect();
+    assert_eq!(artists, listed);
+}
+
+#[then(regex = r#"^the artists (.+) come in this order, before "([^"]*)"$"#)]
+fn artists_in_order_before(world: &mut Calando, names: String, before: String) {
+    let names = quoted_names(&names);
+    let (next, _) = world.places_of_artist(&before);
+    let mut last_end = None;
+    for name in &names {
+        let (first, last) = world.places_of_artist(name);
+        if let Some(end) = last_end {
+            assert!(end < first, "{name:?} comes before the artist above it");
+        }
+        last_end = Some(last);
+    }
+    assert!(last_end.expect("names") < next, "{:?}", world.listed());
+}
+
+#[then(expr = "the track {string} comes after the tracks of {string} and before those of {string}")]
+fn track_between_artists(world: &mut Calando, title: String, after: String, before: String) {
+    let at = world.place_of_title(&title);
+    let (_, after_last) = world.places_of_artist(&after);
+    let (before_first, _) = world.places_of_artist(&before);
+    assert!(after_last < at && at < before_first, "{:?}", world.listed());
+}
+
+#[then(
+    expr = "the tracks of {string} come album by album, in the Albums tab's order by Album, each in its album page's order"
+)]
+fn artist_tracks_album_by_album(world: &mut Calando, artist: String) {
+    let expected = world.album_by_album(|t| control::artist_text(t) == artist);
+    let tracks = world.tracks();
+    let got: Vec<usize> = world
+        .browse
+        .track_order
+        .iter()
+        .copied()
+        .filter(|&t| control::artist_text(&tracks[t]) == artist)
+        .collect();
+    assert!(expected.len() > 1);
+    assert_eq!(got, expected);
+}
+
+#[then(
+    "the tracks come album by album, in the Albums tab's order by Album, each in its album page's order"
+)]
+fn all_album_by_album(world: &mut Calando) {
+    let expected = world.album_by_album(|_| true);
+    assert_eq!(world.browse.track_order, expected);
+}
+
+#[then(expr = "the track {string} comes before the track {string}")]
+fn track_before(world: &mut Calando, first: String, second: String) {
+    assert!(world.place_of_title(&first) < world.place_of_title(&second));
+}
+
+fn whole_seconds(track: &Track) -> u64 {
+    track.length.as_secs_f64().round() as u64
+}
+
+#[then("the tracks come from shortest to longest, in whole seconds")]
+fn shortest_first(world: &mut Calando) {
+    let tracks = world.tracks();
+    let seconds: Vec<u64> = world
+        .browse
+        .track_order
+        .iter()
+        .map(|&t| whole_seconds(&tracks[t]))
+        .collect();
+    assert!(seconds.windows(2).all(|w| w[0] <= w[1]), "{seconds:?}");
+    assert!(seconds.first() < seconds.last());
+}
+
+#[then("tracks of the same length in whole seconds keep their order of the Title sort")]
+fn same_length_title_order(world: &mut Calando) {
+    let tracks = world.tracks();
+    let albums = control::albums(&tracks);
+    let by_title = control::sorted_tracks(&albums, &tracks, TrackSort::Title, false);
+    let rank = |t: usize| by_title.iter().position(|&x| x == t).expect("listed");
+    let order = &world.browse.track_order;
+    let mut ties = 0;
+    for w in order.windows(2) {
+        if whole_seconds(&tracks[w[0]]) == whole_seconds(&tracks[w[1]]) {
+            ties += 1;
+            assert!(
+                rank(w[0]) < rank(w[1]),
+                "{:?} {:?}",
+                tracks[w[0]].title,
+                tracks[w[1]].title
+            );
+        }
+    }
+    assert!(ties > 0, "no tracks of the same length");
+}
+
+#[then("the second list is the first one backwards")]
+fn second_backwards(world: &mut Calando) {
+    let mut first = world.browse.earlier_order.clone();
+    first.reverse();
+    assert!(!first.is_empty());
+    assert_eq!(world.browse.track_order, first);
 }

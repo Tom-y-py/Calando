@@ -188,3 +188,68 @@ Feature: What the Library and album pages are built from
       Given the scan has finished
       When I send Scan
       Then Thumbnails ready names no album
+
+  Rule: The Tracks tab's orders
+
+    Step 4.7. The Tracks tab lists every track, sorted by the column whose
+    header was clicked; a second click turns the whole list round. A track's
+    artist sorts as the albums do (rule 14), by the text shown: its own artist
+    sort tag, else the sort tag the Albums tab uses for that artist name, else
+    the name with a leading "The" ignored; "Unknown artist" last. Albums come
+    in the Albums tab's order by Album, and the tracks of one album in the
+    album page's order. Time compares whole seconds, as shown. Ties: Title by
+    artist, then album; Artist by album; Time by the Title order.
+
+    Scenario: Sorted by title
+      When I send Scan
+      And the window asks for the tracks sorted by Title
+      Then every track comes once, 71 in all
+      And the first track is "04 - no title here"
+      And the track "Ölbaum an der Straße" comes just before the first track "One"
+      And the track "track01" comes after "Third" and before "Turn"
+      And the last tracks are "Весна идёт", "Северный ветер", "رمال", "始発電車"
+      And the tracks "One" come by artist: "Copper Kettle", "Kito", "Mira Sol", "Night Ferry"
+      And the tracks "Beacon" come in the album page's order of "Signals" by "Kito"
+
+    Scenario: Sorted by artist
+      When I send Scan
+      And the window asks for the tracks sorted by Artist
+      Then every track comes once, 71 in all
+      And the tracks' artists come in the order of the spec's artist_order, for the artists it lists
+      And the artists "Ana Reyes feat. Mira Sol", "Ana Reyes, Kito" come in this order, before "Copper Kettle"
+      And the track "Pepper Song" comes after the tracks of "The Quiet Hours" and before those of "Saltmarsh"
+      And the tracks of "Kito" come album by album, in the Albums tab's order by Album, each in its album page's order
+
+    Scenario: Sort tags and a leading "The" decide where a track goes
+      When I send Scan
+      And the window asks for the tracks sorted by Artist
+      Then the track "Updraft" comes after the tracks of "Jiří Kůň" and before those of "Kito"
+      And the track "Nest" comes after the tracks of "Test Pattern" and before those of "Žabí Hlasy"
+      And the track "Glass Harbour" comes after the tracks of "Paper Moths" and before those of "Saltmarsh"
+
+    Scenario: Sorted by album
+      When I send Scan
+      And the window asks for the tracks sorted by Album
+      Then every track comes once, 71 in all
+      And the tracks come album by album, in the Albums tab's order by Album, each in its album page's order
+      And the track "Whistle" comes before the track "Crossing"
+
+    Scenario: Sorted by time
+      When I send Scan
+      And the window asks for the tracks sorted by Time
+      Then every track comes once, 71 in all
+      And the tracks come from shortest to longest, in whole seconds
+      And tracks of the same length in whole seconds keep their order of the Title sort
+
+    Scenario Outline: A second click reverses the order
+      When I send Scan
+      And the window asks for the tracks sorted by <column>
+      And the window asks again, reversed
+      Then the second list is the first one backwards
+
+      Examples:
+        | column |
+        | Title  |
+        | Artist |
+        | Album  |
+        | Time   |
