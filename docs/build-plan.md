@@ -279,6 +279,79 @@ Confirmed by the owner 2026-12-26: the step 3.1 Previous and repeat choices; the
 
 **Done when:** an AT-SPI check per screen passes (roles, names and actions from section 14); art stays within its 16 MB budget after scrolling the whole big-library grid; the whole app stays at or under 100 MB while playing with the big library after scrolling; CPU target held with the window idle; the owner's hand check with the keyboard and with Orca.
 
+**Steps (approved by the owner 2026-12-26, with `unicode-normalization` and these choices: what leads to the artist page is hidden until milestone 5; Recently added uses the date a scan first saw the file, the file date when that is the same; search ranks a whole-name match first, then album before track).** Core first (4.1, 4.2: scenarios, in the sandbox), then the window from the outside in (4.3-4.10: AT-SPI checks, `tools/ui-check.py` grown into one check per screen, XTest for key presses, mouse side buttons and drags), then the measurements and the owner's hand check (4.11). The album grid comes early (4.5) because its art budget is the riskiest open question. The review loop of milestones 2 and 3 carries on. The real window replaces the thin window's screen in 4.3; until 4.5 the main area shows the thin window's track list, so the app stays usable after every step.
+
+Not in milestone 4, because what they lead to comes in milestone 5: Home, the artist page (so the Artists tab, artist results in search, artist links and "Go to artist" are left out, not shown disabled), shuffle, playlists in the sidebar, the queue's History, the Problems view (the sidebar count shows; it opens with the view). Shortcuts are the section 12 defaults, fixed in code; `[keys]` makes them changeable in milestone 6. The Library opens on the Albums tab; remembering the last tab comes with the other window state in milestone 6.
+
+### Step 4.1: Albums, track details and art for the window
+
+- **Goal:** the core gives the window what the Library, album page and info dialogs need: the album list (grouped as in step 2.2) sorted by Artist, Album, Year or Recently added; an album's tracks in disc order, with its totals ("2 discs, 32 tracks, 2 h 4 min"); each track's format details (format, bit depth, sample rate, bitrate, ReplayGain values) stored by the scan, and an album's summary of them ("Mixed formats"); the date each track was first seen by a scan, for Recently added; Play an album or a list from a given track, with its "Next from" name ("Best of the 80s", "Tracks", "Search results"); the thumbnail file of each album, and a Thumbnails ready event (promised in step 2.5), so Scan finished no longer waits for thumbnails.
+- **Scenarios cover:** the four sort orders on `messy-library.toml` (artist sort tag first, else "The" ignored; Year newest first; Recently added newest first); a compilation under "Various artists"; an album's tracks and totals; format details of each format in the messy library and "Mixed formats"; the first-seen date stays when a file is retagged or moved; Play album from track 3 fills "Next from" with the rest under the album's name; Scan finished comes before the thumbnails are made, and Thumbnails ready names the albums whose art changed; an album with no art has no thumbnail.
+- **Done when:** scenarios pass; the thin window still works.
+
+### Step 4.2: Search in the core
+
+- **Goal:** search as in `docs/design.md` sections 5 and 14: title, artist, album artist, album, genre, decade, and the file name of untagged files; case and accents ignored; words in any order, all must match; results by kind (tracks and albums; artists come with the artist page, playlists in milestone 5) with a top result and the matching part marked; the last 10 searches stored in the database.
+- **Scenarios cover:** "bjork" finds "Björk"; Japanese, Cyrillic and Arabic names match as typed; "davis blue" finds "Blue in Green" by Miles Davis; "80s", "1980s" and "eighties" match 1980-1989 and "1985" does not match the year; an untagged file is found by its file name and says so; no results; the top result is the best match (a whole name before part of a name, then album before track); recent searches keep 10, newest first, no duplicates, survive a restart, and Clear empties them; a search over the 20,000-track library answers within 50 ms (measured, reported).
+- **New library (expected):** `unicode-normalization` (splits "ö" into "o" plus its accent, so accents can be dropped; MIT/Apache-2.0, widely used). Asked for in the step.
+- **Done when:** scenarios pass, the speed is recorded.
+
+### Step 4.3: Window frame, keys and focus rules
+
+- **Goal:** the frame of section 1 with the look of section 11: top bar (Back, Forward, search field, main menu with Quit, F10, Ctrl+Q), sidebar (Library, Problems count), main area, side panel and status strip places; F6 through the regions; landmarks; the shared focus-outline flag (shown after a key press, hidden by a click); the page history machinery with Alt+Left/Right and mouse buttons 8 and 9 passed on by every area; the Space rule and "text field first" (section 12); `/`, Ctrl+L and Ctrl+F to the search field; the window title while playing; tooltips with their shortcut; the sidebar shrinking to icons at a narrow width.
+- **UI check:** regions and landmark names in F6 order; Back and Forward named and disabled with no history; Space plays and pauses with focus in the sidebar, presses a focused button, and types a space in the search field; `/` moves focus to the field; the window title follows the playing track; at a narrow width the sidebar items keep their names.
+- **Done when:** UI check passes; the toolkit spike's AT-SPI check still passes.
+
+### Step 4.4: Bottom bar and status strip
+
+- **Goal:** the bottom bar of sections 1 and 14 (track info, Previous, Play/Pause, Next, Repeat, seek bar that jumps on release, volume with mute and the mouse wheel, Now playing and Queue buttons) and their shortcuts (Ctrl+Left/Right, Shift+Left/Right, Ctrl+Up/Down, Ctrl+M, Ctrl+R); the status strip (scan progress, failed-file count, 10-second messages as a live region, in the F6 cycle while shown). The core's skip messages from step 3.5 show here instead of as errors.
+- **UI check:** names and states ("Repeat: all", "1:23 of 4:56", "Volume 60 percent", "Unmute", "Nothing playing"); Previous, Play and Next disabled with an empty queue; each shortcut does its action with focus in the main area; seek by keys; a skipped file's message reaches AT-SPI as an announcement and goes after 10 s; the strip joins the F6 cycle only while shown.
+- **Done when:** UI check passes.
+
+### Step 4.5: Album grid and art
+
+- **Goal:** the Albums tab of sections 2 and 14 (cards, sort, keys, hover Play with Shift+Enter, card menu, playing mark) and art as section 16: thumbnails from the disk cache loaded off the UI thread, at most 16 MB in memory, the longest-unseen dropped first, a muted square while loading, the note tile for no art.
+- **UI check:** card names ("Abbey Road, The Beatles, 1969"); arrows, Home, End, Page Up and Down; sort changes the order; Shift+Enter plays an album; Space on a card plays and pauses without opening it; starting focus on the first card when entered with F6.
+- **Measure:** after scrolling the whole big-library grid, art memory stays within 16 MB while thumbnails did load (counted), and whether Slint frees dropped images (the two questions from the spike).
+- **Done when:** UI check passes; the art memory result recorded (over budget: stop and report).
+
+### Step 4.6: Album page, info dialogs and Back
+
+- **Goal:** the album page of sections 2 and 14 (header with totals, Play/Pause, Add to queue with its message, `[...]` menu, track rows with the playing mark, disc headers, the artist column only when artists differ, missing files muted), the Album info and Track info dialogs with Copy path and Ctrl+I, and Back and Forward between the grid and album pages.
+- **UI check:** start focus on Play when opened from the grid, and focus staying in the sidebar when a page is opened from there; Tab order; track row names ("2, Don't You (Forget About Me), Simple Minds, 4 minutes 23, playing"); Enter plays from that track, `q` adds it to the queue; Track info shows format and path, Escape closes and focus returns; Back from an album opened from a card far down the grid returns to that card at the same scroll position, by Alt+Left and by mouse button 8 over each region; Forward goes back to the album.
+- **Done when:** UI check passes.
+
+### Step 4.7: Tracks tab
+
+- **Goal:** the Tracks tab (sortable columns, a second click reverses, Enter plays on through the list in its order as "Next from: Tracks"), the tab bar (Left and Right on it, Ctrl+Page Up/Down from the main area), each tab keeping its scroll and focus.
+- **UI check:** "Title, sorted ascending" then descending; Enter plays and the queue says "Next from: Tracks"; switching tabs and back keeps focus and scroll.
+- **Done when:** UI check passes.
+
+### Step 4.8: Search results page
+
+- **Goal:** the results page of sections 5 and 14 on top of step 4.2: tabs with counts (disabled when empty), top result, sections, the matching part in bold, one history entry per search, the Escape and leaving rules, recent searches under the empty field.
+- **UI check:** typing keeps focus in the field; Enter and Down move into the results and never play; after typing "davis" one Back goes straight to the page before the search; Back from an opened result returns to the same text, tab, scroll and focus; leaving clears the field and Forward brings it back; Escape clears and returns; recent searches with Delete and Clear; "Nothing found for 'xyz'".
+- **Done when:** UI check passes.
+
+### Step 4.9: Queue panel
+
+- **Goal:** the Queue tab of sections 6 and 14 (Now playing row, "Next in queue" with Clear, "Next from" with its name and count, jump, remove, Alt+Up/Down, drag to reorder, live updates keeping focus, the empty text), F9, and opening the panel without moving focus into it.
+- **UI check:** row names ("So What, Miles Davis, 1 of 2"); jumping in each part as section 14 says; Delete moves focus to the next row; Alt+Up on the first "Next from" track makes it hand-added; a drag moves a track; with focus on a row, removing a row above it keeps focus on the same track; F9 opens the panel and focus stays where it was.
+- **Done when:** UI check passes.
+
+### Step 4.10: Now playing view and narrow window
+
+- **Goal:** the Now playing tab of sections 7 and 14 (big art, links, Next up, Show queue), Ctrl+Page Up/Down between the panel's tabs, and the narrow window's panel sliding over the main area, closed by Escape.
+- **UI check:** the group name "Now playing: ... by ..., from ..."; on a track change the view updates with focus on the same link; Next up jumps; at a narrow width the panel covers the main area and Escape closes it.
+- **Done when:** UI check passes.
+
+### Step 4.11: Measurements and hand check
+
+- **Goal:** the milestone's numbers and the renderer question.
+- **Measure:** the whole app with the big library while playing, after scrolling every page: at or under 100 MB; CPU with the window idle while playing within the target; the GPU renderer and HiDPI scaling tried on the real screens, with memory and CPU, for the owner to choose (software stays the default unless the owner chooses otherwise).
+- **Hand check:** the owner, with the keyboard only and with Orca: browse, search, play, edit the queue; also what AT-SPI cannot see: the focus outline only after a key press, tooltips, hover states.
+- **Done when:** numbers recorded and within the targets (or the owner accepts them with their reason); the hand check passes; milestone 4's "done when" is met.
+
 ## Milestone 5: The other screens
 
 **Goal:** everything else in the first-version scope that has a screen.
