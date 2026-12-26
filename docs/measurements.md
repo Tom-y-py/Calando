@@ -115,3 +115,18 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 
 - Memory: the index keeps, for marking, 8 bytes for each byte of the titles and artists, about 4.7 MB for the big library (estimated from the text lengths by `search-times`, not measured), plus the folded text itself.
 - The big library's tags are made up and short; real titles and genres are longer, so searches will be somewhat slower. A real library on this machine was not available.
+
+## Album art memory (step 4.5)
+
+`python3 tools/art-measure.py [--warm]`: the release build on `test-data/big` (1,718 albums, 1,449 distinct thumbnails), window 1280 x 800, software renderer. It pages the album grid from the first card to the last (172 Page Down presses, about 55 s) and back up, and samples PSS at the top, at the bottom and back at the top. The app's own counts come from `CALANDO_ART_STATS=1`. `--warm` scans and makes the thumbnails in a first run, then measures a second start.
+
+| Date | Run | PSS at the top | at the bottom | back at the top | Loaded / dropped | Peak held |
+|---|---|---|---|---|---|---|
+| 2026-12-26 | cold | 91.1 MB | 108.4 MB | 108.4 MB | 3,721 / 3,558 | 16,691,200 bytes |
+| 2026-12-26 | cold | 70.1 MB | 87.3 MB | 87.3 MB | 3,722 / 3,559 | 16,691,200 bytes |
+| 2026-12-26 | warm | 68.4 MB | 85.7 MB | 85.7 MB | 3,721 / 3,558 | 16,691,200 bytes |
+
+- Within budget: the most held at once is 16.69 MB of the 16.78 MB budget (163 thumbnails of 160 x 160 RGBA), and scrolling the whole grid adds about 17 MB, then stays flat.
+- Slint frees dropped images: 3,558 drops (about 350 MB of pixels) leave no growth after the cache is full, so the spike's question is answered.
+- The first scan is not the main cost (cold 70.1 against warm 68.4 at the top); the first cold run's 91.1 MB was not repeated, cause not known.
+- Open for step 4.11: the window starts at about 68 MB on the big library, against 31 MB for step 1.5's thin window with 20,004 tracks. What the extra memory is has not been found yet.

@@ -1,12 +1,19 @@
 import { Theme, Input, Region } from "theme.slint";
 import { BottomBar, StatusStrip } from "bottombar.slint";
-import { IconButton, MenuButton, Row, SearchField, SidebarItem, TrackList } from "widgets.slint";
+import { IconButton, MenuButton, SearchField, SidebarItem } from "widgets.slint";
+import { AlbumGrid, Card, GridRow } from "grid.slint";
 
-export { Input, Region, Row }
+export { Input, Region, Card, GridRow }
 
 export component AppWindow inherits Window {
-    in property <[Row]> tracks;
+    in property <[GridRow]> grid-rows;
+    in property <int> album-count;
+    in property <string> sort: "Artist";
+    out property <int> grid-columns: grid.columns;
+    // The track list number of the playing track.
     in property <int> current: -1;
+    in property <image> track-art;
+    in property <bool> has-track-art;
     in property <string> track-title;
     in property <string> track-artist;
     in property <string> track-album;
@@ -27,7 +34,11 @@ export component AppWindow inherits Window {
     in property <string> window-title: "Calando";
     in property <bool> can-back;
     in property <bool> can-forward;
-    callback play-track(int);
+    callback play-album(int);
+    callback add-album(int);
+    callback set-sort(string);
+    callback rows-shown(int, int);
+    callback columns-changed(int);
     callback play-pause;
     callback previous;
     callback next;
@@ -119,8 +130,8 @@ export component AppWindow inherits Window {
         } else if r == Region.sidebar {
             library.focus-it();
         } else if r == Region.main {
-            if root.tracks.length > 0 {
-                list.focus-start();
+            if root.album-count > 0 {
+                grid.focus-start();
             } else {
                 keys.focus();
             }
@@ -133,7 +144,16 @@ export component AppWindow inherits Window {
         }
     }
 
-    init => { list.focus-start(); }
+    init => { grid.focus-start(); }
+
+    // Rust made the grid's rows again: a new album list, sort or width.
+    public function grid-rows-changed(new-width: bool) {
+        grid.rows-changed(new-width);
+    }
+
+    public function grid-to-start() {
+        grid.show-start();
+    }
 
     TouchArea {
         pointer-event(e) => { Input.pointer(e); }
@@ -145,7 +165,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open {
+            if menu.is-open || grid.menu-open {
                 return reject;
             }
             if e.text == Key.F6 {
@@ -322,10 +342,17 @@ export component AppWindow inherits Window {
                     background: Theme.base-bg;
                     accessible-role: AccessibleRole.main;
                     accessible-label: "Main area";
-                    list := TrackList {
-                        tracks: root.tracks;
-                        current: root.current;
-                        play(i) => { root.play-track(i); }
+                    grid := AlbumGrid {
+                        rows: root.grid-rows;
+                        count: root.album-count;
+                        sort: root.sort;
+                        // Until the album page of step 4.6, opening a card plays the album.
+                        open(pos) => { root.play-album(pos); }
+                        play(pos) => { root.play-album(pos); }
+                        add-to-queue(pos) => { root.add-album(pos); }
+                        set-sort(name) => { root.set-sort(name); }
+                        rows-shown(first, last) => { root.rows-shown(first, last); }
+                        columns-changed(n) => { root.columns-changed(n); }
                         emptied => { root.enter(Region.main); }
                     }
                 }
@@ -370,6 +397,8 @@ export component AppWindow inherits Window {
 
             player := BottomBar {
                 has-track: root.current >= 0;
+                art: root.track-art;
+                has-art: root.has-track-art;
                 title: root.track-title;
                 artist: root.track-artist;
                 album: root.track-album;

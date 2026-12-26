@@ -118,9 +118,14 @@ def find_operable(root, **kw):
 
 
 def wait_for(fn, timeout=3.0):
+    """Asks fn until it gives a true value. An object that goes while fn reads the tree, as when
+    a list is made again, counts as not yet."""
     end = time.time() + timeout
     while time.time() < end:
-        value = fn()
+        try:
+            value = fn()
+        except GLib.Error:
+            value = None
         if value:
             return value
         time.sleep(0.1)

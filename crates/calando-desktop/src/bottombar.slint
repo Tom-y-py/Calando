@@ -170,6 +170,8 @@ component SeekBar inherits HorizontalLayout {
 
 component TrackInfo inherits Rectangle {
     in property <bool> has-track;
+    in property <image> art;
+    in property <bool> has-art;
     in property <string> title;
     in property <string> artist;
     in property <string> album;
@@ -193,7 +195,15 @@ component TrackInfo inherits Rectangle {
             height: 56px;
             border-radius: Theme.radius-card;
             background: Theme.hover;
-            Image {
+            clip: true;
+            if root.has-art: Image {
+                source: root.art;
+                width: 56px;
+                height: 56px;
+                image-fit: cover;
+                accessible-role: none;
+            }
+            if !root.has-art: Image {
                 source: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
                 colorize: Theme.muted;
                 width: 24px;
@@ -229,6 +239,8 @@ component TrackInfo inherits Rectangle {
 
 export component BottomBar inherits Rectangle {
     in property <bool> has-track;
+    in property <image> art;
+    in property <bool> has-art;
     in property <string> title;
     in property <string> artist;
     in property <string> album;
@@ -276,6 +288,8 @@ export component BottomBar inherits Rectangle {
         TrackInfo {
             width: 28%;
             has-track: root.has-track;
+            art: root.art;
+            has-art: root.has-art;
             title: root.title;
             artist: root.artist;
             album: root.album;

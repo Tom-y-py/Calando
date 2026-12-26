@@ -160,6 +160,11 @@ pub fn thumbnail_file(art_cache: &Path, hash: &str) -> PathBuf {
     art_cache.join(art::thumbnail_name(hash, art::THUMBNAIL_SIZE))
 }
 
+/// The thumbnail's pixels (RGBA) with its width and height, if its file is there.
+pub fn read_thumbnail(art_cache: &Path, hash: &str) -> Option<(u32, u32, Vec<u8>)> {
+    art::read_thumbnail(&thumbnail_file(art_cache, hash))
+}
+
 /// The name of "Next from" when a track is played from the whole track list.
 pub const ALL_TRACKS: &str = "Tracks";
 

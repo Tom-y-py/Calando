@@ -1,11 +1,4 @@
-import { ListView } from "std-widgets.slint";
 import { Theme, Input, Region } from "theme.slint";
-
-export struct Row {
-    title: string,
-    artist: string,
-    album: string,
-}
 
 export component FocusRing inherits Rectangle {
     in property <length> radius;
@@ -218,11 +211,19 @@ export component SearchField inherits Rectangle {
     }
 }
 
-component MenuItem inherits Rectangle {
+export component MenuItem inherits Rectangle {
     in property <string> text;
     in property <string> key;
+    // The item that has focus when the menu opens.
+    in property <bool> first: true;
     callback activated;
     callback cancelled;
+    // Up (-1) or Down (1) was pressed on it.
+    callback moved(int);
+
+    public function focus-it() {
+        fs.focus();
+    }
 
     height: Theme.row;
     border-radius: Theme.radius-small;
@@ -259,7 +260,11 @@ component MenuItem inherits Rectangle {
         accessible-description: root.key;
         accessible-action-default => { root.activated(); }
         focus-on-click: false;
-        init => { self.focus(); }
+        init => {
+            if root.first {
+                self.focus();
+            }
+        }
         focus-gained => { Input.region = Region.top; }
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
@@ -268,6 +273,14 @@ component MenuItem inherits Rectangle {
             }
             if e.text == Key.Escape {
                 root.cancelled();
+                return accept;
+            }
+            if e.text == Key.DownArrow {
+                root.moved(1);
+                return accept;
+            }
+            if e.text == Key.UpArrow {
+                root.moved(-1);
                 return accept;
             }
             reject
@@ -420,196 +433,5 @@ export component SidebarItem inherits Rectangle {
 
     Tooltip {
         Tip { text: root.name; }
-    }
-}
-
-component TrackRow inherits Rectangle {
-    in property <Row> data;
-    in property <bool> playing;
-    in property <bool> selected;
-    // The list bumps this to move focus to its selected row.
-    in property <int> request;
-    // The last focused region is the main area, so a selected row takes focus when made or
-    // selected.
-    in property <bool> in-main;
-    callback play;
-    callback focused;
-    callback key(KeyEvent) -> EventResult;
-
-    height: Theme.row;
-    background: ta.has-hover ? Theme.hover : root.selected ? Theme.selected : transparent;
-
-    changed request => {
-        if root.selected {
-            fs.focus();
-        }
-    }
-    changed selected => {
-        if root.selected && root.in-main {
-            fs.focus();
-        }
-    }
-    init => {
-        if root.selected && root.in-main {
-            fs.focus();
-        }
-    }
-
-    HorizontalLayout {
-        padding-left: Theme.s2;
-        padding-right: Theme.s2;
-        spacing: Theme.s2;
-        Text {
-            width: 40%;
-            text: root.data.title;
-            color: root.playing ? Theme.accent : Theme.text;
-            font-weight: root.playing ? 700 : 400;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Text {
-            width: 25%;
-            text: root.data.artist;
-            color: root.playing ? Theme.accent : Theme.muted;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Text {
-            text: root.data.album;
-            color: root.playing ? Theme.accent : Theme.muted;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-    }
-
-    ta := TouchArea {
-        clicked => {
-            fs.focus();
-            root.play();
-        }
-        pointer-event(e) => { Input.pointer(e); }
-    }
-
-    fs := FocusScope {
-        accessible-role: list-item;
-        accessible-label: root.data.title + ", " + root.data.artist + ", " + root.data.album;
-        accessible-action-default => { root.play(); }
-        focus-on-click: false;
-        focus-on-tab-navigation: root.selected;
-        focus-gained => {
-            Input.region = Region.main;
-            root.focused();
-        }
-        key-pressed(e) => {
-            if e.text == Key.Return {
-                root.play();
-                return accept;
-            }
-            root.key(e)
-        }
-    }
-
-    if fs.has-focus && Input.keyboard: Rectangle {
-        border-width: Theme.focus-width;
-        border-color: Theme.accent;
-        border-radius: Theme.radius-small;
-    }
-}
-
-// The thin window's track list, kept until the Library's tabs come in step 4.5.
-export component TrackList inherits Rectangle {
-    in property <[Row]> tracks;
-    in property <int> current: -1;
-    in-out property <int> selected: 0;
-    property <int> request;
-    property <int> page: max(1, floor(list.visible-height / Theme.row));
-    callback play(int);
-    // The list became empty while the main area had focus: no row is left to hold it.
-    callback emptied;
-
-    // The start item, or the row that had focus when focus left the list.
-    public function focus-start() {
-        root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
-        root.show(root.selected);
-        root.request += 1;
-    }
-
-    function move-to(i: int) {
-        root.selected = clamp(i, 0, max(0, root.tracks.length - 1));
-        root.focus-start();
-    }
-
-    function show(i: int) {
-        let top = i * Theme.row;
-        if top < -list.content-y {
-            list.content-y = -top;
-        } else if top + Theme.row > -list.content-y + list.visible-height {
-            list.content-y = -(top + Theme.row - list.visible-height);
-        }
-    }
-
-    // A new list replaces every row, so the row that had focus is made again and focused,
-    // without scrolling to it: the list may come while the user scrolls during a scan.
-    // The old rows still exist while this runs and one of them may take focus first; it does
-    // not matter, because the new selected row takes focus when it is made.
-    changed tracks => {
-        root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
-        if Input.region == Region.main {
-            if root.tracks.length == 0 {
-                root.emptied();
-            } else {
-                root.request += 1;
-            }
-        }
-    }
-
-    // Under the rows, so the mouse side buttons work below the last row too.
-    TouchArea {
-        pointer-event(e) => { Input.pointer(e); }
-    }
-
-    list := ListView {
-        for row[i] in root.tracks: TrackRow {
-            data: row;
-            playing: i == root.current;
-            selected: i == root.selected;
-            request: root.request;
-            // An old row past the end of a new, shorter list is about to go: it must not take focus.
-            in-main: Input.region == Region.main && i < root.tracks.length;
-            play => { root.play(i); }
-            focused => {
-                root.selected = i;
-            }
-            key(e) => {
-                if e.text == Key.DownArrow {
-                    root.move-to(i + 1);
-                    return accept;
-                }
-                if e.text == Key.UpArrow {
-                    root.move-to(i - 1);
-                    return accept;
-                }
-                if e.text == Key.PageDown {
-                    root.move-to(i + root.page);
-                    return accept;
-                }
-                if e.text == Key.PageUp {
-                    root.move-to(i - root.page);
-                    return accept;
-                }
-                if e.text == Key.Home {
-                    root.move-to(0);
-                    return accept;
-                }
-                if e.text == Key.End {
-                    root.move-to(root.tracks.length - 1);
-                    return accept;
-                }
-                reject
-            }
-        }
     }
 }

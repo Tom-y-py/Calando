@@ -162,6 +162,19 @@ fn thumbnail(art: &Art) -> Option<Vec<u8>> {
     Some(jpeg)
 }
 
+/// A thumbnail's pixels, RGBA row by row, with its width and height; `None` when the file is
+/// missing or is not a thumbnail of the size made here.
+pub fn read_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = fs::read(path).ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(THUMBNAIL_SIZE);
+    limits.max_image_height = Some(THUMBNAIL_SIZE);
+    let mut reader = ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Jpeg);
+    reader.limits(limits);
+    let pixels = reader.decode().ok()?.to_rgba8();
+    Some((pixels.width(), pixels.height(), pixels.into_raw()))
+}
+
 /// An empty file is what a power cut can leave; it is made again.
 fn is_made(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.len() > 0)

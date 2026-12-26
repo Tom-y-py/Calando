@@ -1,3 +1,5 @@
+mod art;
+mod grid;
 mod history;
 
 use std::cell::{Cell, RefCell};
@@ -9,42 +11,20 @@ use std::time::Duration;
 use calando_core::Track;
 use calando_core::config::{self, Env};
 use calando_core::control::{self, Command, Event, QueueView, Repeat};
-use slint::{ComponentHandle, Model, ModelRc, ModelTracker, Timer, TimerMode, Weak};
+use slint::{ComponentHandle, Timer, TimerMode, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Row } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow } from "src/ui.slint";
 }
 
+use grid::Grid;
 use history::{History, Visit};
 
 /// The pages of the main area. More come with the album page (step 4.6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
     Library,
-}
-
-/// The window's track list, read straight from the core's list instead of copying it.
-struct Tracks(Arc<Vec<Track>>);
-
-impl Model for Tracks {
-    type Data = Row;
-
-    fn row_count(&self) -> usize {
-        self.0.len()
-    }
-
-    fn row_data(&self, row: usize) -> Option<Row> {
-        self.0.get(row).map(|track| Row {
-            title: track.title.as_str().into(),
-            artist: track.artists.join(", ").into(),
-            album: track.album.as_deref().unwrap_or("").into(),
-        })
-    }
-
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        &()
-    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -59,12 +39,42 @@ fn main() -> Result<(), slint::PlatformError> {
     let no_folders = config.music_folders.is_empty();
 
     let app = AppWindow::new()?;
+    let w = app.as_weak();
+    let loader = art::Loader::start(env.art_cache(), move |hash, loaded| {
+        let _ = w.upgrade_in_event_loop(move |app| {
+            with_grid(|g| g.art_loaded(&app, hash, loaded));
+        });
+    });
+    GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
 
     let c = core.clone();
-    app.on_play_track(move |number| c.send(Command::Play(number as usize)));
+    app.on_play_album(move |pos| {
+        if let Some(command) = with_grid(|g| g.play(pos as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_add_album(move |pos| {
+        if let Some(command) = with_grid(|g| g.add_to_queue(pos as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_set_sort(move |name| {
+        if let Some(sort) = grid::sort_from_name(&name) {
+            with_grid(|g| g.set_sort(&w.unwrap(), sort));
+        }
+    });
+    app.on_rows_shown(|first, last| {
+        with_grid(|g| g.rows_shown(first.max(0) as usize, last.max(0) as usize));
+    });
+    let w = app.as_weak();
+    app.on_columns_changed(move |n| {
+        with_grid(|g| g.set_columns(&w.unwrap(), n.max(1) as usize));
+    });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_play_pause(move || {
         let app = w.unwrap();
@@ -140,7 +150,21 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         core.send(Command::Scan);
     }
-    app.run()
+    let result = app.run();
+    if std::env::var_os("CALANDO_ART_STATS").is_some()
+        && let Some(report) = with_grid(|g| g.art_report())
+    {
+        eprintln!("{report}");
+    }
+    result
+}
+
+thread_local! {
+    static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
+}
+
+fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
+    GRID.with(|g| g.borrow_mut().as_mut().map(f))
 }
 
 /// How long a status strip message stays (docs/design.md section 14).
@@ -209,7 +233,10 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     current = None;
                     Box::new(move |app| {
                         app.set_current(-1);
-                        app.set_tracks(ModelRc::new(Tracks(list)));
+                        with_grid(|g| {
+                            g.set_tracks(&app, list);
+                            g.set_playing(&app, None);
+                        });
                     })
                 }
                 Event::TrackChanged(number) => {
@@ -225,6 +252,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     let window_title = window_title(track);
                     Box::new(move |app| {
                         app.set_current(number as i32);
+                        with_grid(|g| g.set_playing(&app, Some(number)));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
                         }
@@ -247,7 +275,10 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     app.set_volume(volume.into());
                     app.set_muted(muted);
                 }),
-                Event::ThumbnailsReady(_) | Event::RecentSearches(_) => continue,
+                Event::ThumbnailsReady(hashes) => Box::new(move |_| {
+                    with_grid(|g| g.thumbnails_ready(&hashes));
+                }),
+                Event::RecentSearches(_) => continue,
                 Event::Playing => {
                     let window_title = match current.and_then(|n| tracks.get(n)) {
                         Some(track) => window_title(track),
@@ -269,6 +300,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_playing(false);
                         app.set_window_title("Calando".into());
                         app.set_current(-1);
+                        with_grid(|g| g.set_playing(&app, None));
                         app.set_position(0.0);
                         app.set_length(0.0);
                         app.set_can_play(false);
