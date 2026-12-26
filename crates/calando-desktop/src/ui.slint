@@ -1,52 +1,8 @@
-import { Button, ListView, Slider } from "std-widgets.slint";
+import { Slider } from "std-widgets.slint";
+import { Theme, Input, Region } from "theme.slint";
+import { IconButton, MenuButton, Row, SearchField, SidebarItem, TrackList } from "widgets.slint";
 
-export struct Row {
-    title: string,
-    artist: string,
-    album: string,
-}
-
-component TrackRow inherits Rectangle {
-    in property <Row> data;
-    in property <bool> playing;
-    callback clicked;
-
-    height: 28px;
-    background: touch.has-hover ? #8882 : (root.playing ? #8884 : transparent);
-    accessible-role: button;
-    accessible-label: root.data.title + ", " + root.data.artist + ", " + root.data.album;
-    accessible-action-default => { root.clicked(); }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        spacing: 12px;
-        Text {
-            width: 40%;
-            text: root.data.title;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Text {
-            width: 25%;
-            text: root.data.artist;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Text {
-            text: root.data.album;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-    }
-}
+export { Input, Region, Row }
 
 export component AppWindow inherits Window {
     in property <[Row]> tracks;
@@ -54,70 +10,359 @@ export component AppWindow inherits Window {
     in property <string> playing-title: "Nothing playing";
     in property <bool> playing;
     in property <string> status;
+    in property <int> problems;
     in property <float> length;
     in-out property <float> position;
     in property <string> time-text;
+    in property <string> window-title: "Calando";
+    in property <bool> can-back;
+    in property <bool> can-forward;
     out property <bool> seeking;
     callback play-track(int);
     callback play-pause;
     callback next;
     callback seek(float);
+    callback quit;
 
-    title: "Calando";
-    preferred-width: 900px;
-    preferred-height: 600px;
+    property <bool> narrow: root.width < 1000px;
+    property <bool> side-panel-open: false;
+    property <bool> status-shown: root.status != "";
 
-    VerticalLayout {
-        padding: 8px;
-        spacing: 8px;
+    title: root.window-title;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 800px;
+    min-height: 560px;
+    background: Theme.base-bg;
+    default-font-size: Theme.font-body;
 
-        Text {
-            text: root.playing-title;
-            font-size: 18px;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: "Playing: " + root.playing-title;
+    function next-region(r: Region, forward: bool) -> Region {
+        if forward {
+            if r == Region.top {
+                return Region.sidebar;
+            }
+            if r == Region.sidebar {
+                return Region.main;
+            }
+            if r == Region.main && root.side-panel-open {
+                return Region.side-panel;
+            }
+            if (r == Region.main || r == Region.side-panel) && root.status-shown {
+                return Region.status;
+            }
+            if r == Region.player {
+                return Region.top;
+            }
+            return Region.player;
         }
-
-        ListView {
-            for row[i] in root.tracks: TrackRow {
-                data: row;
-                playing: i == root.current;
-                clicked => { root.play-track(i); }
-            }
+        if r == Region.player && root.status-shown {
+            return Region.status;
         }
+        if (r == Region.player || r == Region.status) && root.side-panel-open {
+            return Region.side-panel;
+        }
+        if r == Region.player || r == Region.status || r == Region.side-panel {
+            return Region.main;
+        }
+        if r == Region.main {
+            return Region.sidebar;
+        }
+        if r == Region.sidebar {
+            return Region.top;
+        }
+        return Region.player;
+    }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Button {
-                text: root.playing ? "Pause" : "Play";
-                clicked => { root.play-pause(); }
+    function enter(r: Region) {
+        Input.region = r;
+        if r == Region.top {
+            if root.can-back {
+                back.focus-it();
+            } else if root.can-forward {
+                forward.focus-it();
+            } else {
+                search.focus-it();
             }
-            Button {
-                text: "Next";
-                clicked => { root.next(); }
+        } else if r == Region.sidebar {
+            library.focus-it();
+        } else if r == Region.main {
+            if root.tracks.length > 0 {
+                list.focus-start();
+            } else {
+                keys.focus();
             }
-            Slider {
-                accessible-label: "Seek";
-                minimum: 0;
-                maximum: max(root.length, 1);
-                enabled: root.current >= 0;
-                value <=> root.position;
-                changed => { root.seeking = true; }
-                released(v) => {
-                    root.seeking = false;
-                    root.seek(v);
+        } else if r == Region.status {
+            status-text.focus();
+        } else if r == Region.player {
+            play.focus-it();
+        }
+    }
+
+    init => { list.focus-start(); }
+
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            Input.keyboard = true;
+            // While the menu is open its items get every key, Escape included.
+            if menu.is-open {
+                return reject;
+            }
+            if e.text == Key.F6 {
+                root.enter(root.next-region(Input.region, !e.modifiers.shift));
+                return accept;
+            }
+            if e.modifiers.alt && !e.modifiers.control && !e.modifiers.shift {
+                if e.text == Key.LeftArrow {
+                    Input.back();
+                    return accept;
+                }
+                if e.text == Key.RightArrow {
+                    Input.forward();
+                    return accept;
                 }
             }
-            Text {
-                text: root.time-text;
-                vertical-alignment: center;
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                if e.text == "l" || e.text == "f" {
+                    search.focus-it();
+                    return accept;
+                }
+                if e.text == "q" {
+                    root.quit();
+                    return accept;
+                }
             }
+            if e.text == Key.F10 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                menu.open();
+                return accept;
+            }
+            // Text field first (docs/design.md section 12): in the search field "/" is typed.
+            if e.text == "/" && !search.has-focus && !e.modifiers.control && !e.modifiers.alt {
+                search.focus-it();
+                return accept;
+            }
+            reject
+        }
+        // Reached only when the focused item did not take the key: buttons press on Space,
+        // the search field types it, everything else plays and pauses.
+        key-pressed(e) => {
+            if e.text == " " && !e.modifiers.control && !e.modifiers.alt {
+                root.play-pause();
+                return accept;
+            }
+            reject
         }
 
-        Text {
-            text: root.status;
-            overflow: elide;
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            Rectangle {
+                height: Theme.topbar-height;
+                background: Theme.raised-bg;
+                accessible-role: banner;
+                accessible-label: "Top bar";
+                HorizontalLayout {
+                    padding-left: Theme.s1;
+                    padding-right: Theme.s1;
+                    spacing: Theme.s1;
+                    alignment: stretch;
+                    back := IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-previous-symbolic.svg");
+                        name: "Back";
+                        tip: "Back (Alt+Left)";
+                        enabled: root.can-back;
+                        region: Region.top;
+                        clicked => { Input.back(); }
+                    }
+                    forward := IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/go-next-symbolic.svg");
+                        name: "Forward";
+                        tip: "Forward (Alt+Right)";
+                        enabled: root.can-forward;
+                        region: Region.top;
+                        clicked => { Input.forward(); }
+                    }
+                    Rectangle { width: Theme.s3; }
+                    search := SearchField {
+                        y: (parent.height - self.height) / 2;
+                        width: min(480px, root.width * 0.45);
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    menu := MenuButton {
+                        y: (parent.height - self.height) / 2;
+                        quit => { root.quit(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Rectangle {
+                    width: root.narrow ? Theme.sidebar-narrow : Theme.sidebar-width;
+                    background: Theme.raised-bg;
+                    accessible-role: navigation;
+                    accessible-label: "Sidebar";
+                    VerticalLayout {
+                        padding: Theme.s1;
+                        spacing: Theme.s0;
+                        alignment: start;
+                        library := SidebarItem {
+                            text: "Library";
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/places/folder-music-symbolic.svg");
+                            current: true;
+                            narrow: root.narrow;
+                            moved(step) => {
+                                if step > 0 && root.problems > 0 {
+                                    problems.focus-it();
+                                }
+                            }
+                        }
+                        problems := SidebarItem {
+                            visible: root.problems > 0;
+                            height: self.visible ? Theme.row : 0;
+                            text: "Problems";
+                            count: root.problems;
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/dialog-warning-symbolic.svg");
+                            warning: true;
+                            narrow: root.narrow;
+                            moved(step) => {
+                                if step < 0 {
+                                    library.focus-it();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.base-bg;
+                    accessible-role: AccessibleRole.main;
+                    accessible-label: "Main area";
+                    list := TrackList {
+                        tracks: root.tracks;
+                        current: root.current;
+                        play(i) => { root.play-track(i); }
+                    }
+                }
+
+                // Its Queue and Now playing tabs come in steps 4.9 and 4.10.
+                Rectangle {
+                    visible: root.side-panel-open;
+                    width: self.visible ? Theme.side-panel-width : 0;
+                    background: Theme.raised-bg;
+                    accessible-role: complementary;
+                    accessible-label: "Side panel";
+                }
+            }
+
+            Rectangle {
+                visible: root.status-shown;
+                height: self.visible ? Theme.status-height : 0;
+                background: Theme.raised-bg;
+                accessible-role: region;
+                accessible-label: "Status";
+                status-text := FocusScope {
+                    x: Theme.s2;
+                    width: parent.width - 2 * Theme.s2;
+                    focus-on-click: false;
+                    accessible-role: text;
+                    accessible-label: root.status;
+                    focus-gained => { Input.region = Region.status; }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.status;
+                        color: Theme.muted;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    if status-text.has-focus && Input.keyboard: Rectangle {
+                        border-width: Theme.focus-width;
+                        border-color: Theme.accent;
+                        border-radius: Theme.radius-small;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.bottombar-height;
+                background: Theme.raised-bg;
+                accessible-role: region;
+                accessible-label: "Player";
+                TouchArea {
+                    pointer-event(e) => { Input.pointer(e); }
+                }
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s2;
+                    Text {
+                        width: 30%;
+                        text: root.playing-title;
+                        color: root.current >= 0 ? Theme.text : Theme.muted;
+                        font-size: Theme.font-body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
+                        accessible-label: "Playing: " + root.playing-title;
+                    }
+                    play := IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: root.playing
+                            ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg")
+                            : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
+                        name: root.playing ? "Pause" : "Play";
+                        tip: root.playing ? "Pause (Space)" : "Play (Space)";
+                        region: Region.player;
+                        clicked => { root.play-pause(); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-forward-symbolic.svg");
+                        name: "Next";
+                        tip: "Next (Ctrl+Right)";
+                        region: Region.player;
+                        clicked => { root.next(); }
+                    }
+                    Slider {
+                        accessible-label: "Seek";
+                        minimum: 0;
+                        maximum: max(root.length, 1);
+                        enabled: root.current >= 0;
+                        value <=> root.position;
+                        changed has-focus => {
+                            if self.has-focus {
+                                Input.region = Region.player;
+                            }
+                        }
+                        changed => { root.seeking = true; }
+                        released(v) => {
+                            root.seeking = false;
+                            root.seek(v);
+                        }
+                    }
+                    Text {
+                        width: 96px;
+                        text: root.time-text;
+                        color: Theme.muted;
+                        font-size: Theme.font-small;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 }

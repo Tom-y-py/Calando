@@ -758,6 +758,8 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 
 All of these work in Slint 1.19 with no workaround. The existing AT-SPI check still passes 10/10. On paper Slint 1.19 has the landmark roles (banner, main, complementary, content info); not yet tried with a screen reader.
 
+**Found in step 4.3 (2026-12-26):** AT-SPI's "grab focus" request (used by some screen-reader commands and by test tools) always moves focus to the window's first focusable item in Slint 1.19, whatever item is asked for. Focus moved by keys and clicks is reported correctly. The UI check therefore moves focus with F6 and Tab. Revisit when Slint is upgraded.
+
 ### Library (section 2)
 
 **Album grid**

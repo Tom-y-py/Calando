@@ -1,0 +1,67 @@
+// The dark theme of docs/design.md section 11. The theme file comes in milestone 6.
+export global Theme {
+    out property <color> base-bg: #121214;
+    out property <color> raised-bg: #1B1B1F;
+    out property <color> hover: #26262B;
+    out property <color> selected: #313138;
+    out property <color> text: #ECECEF;
+    out property <color> muted: #A6A6B0;
+    out property <color> faint: #74747E;
+    out property <color> accent: #A98BFA;
+    out property <color> on-accent: #121214;
+    out property <color> error: #FF7A7A;
+    out property <color> warning: #E8B44A;
+    out property <color> popup-bg: #232328;
+    out property <color> line: #34343B;
+    out property <color> control-edge: #70707A;
+
+    out property <length> font-small: 12px;
+    out property <length> font-body: 14px;
+    out property <length> font-subtitle: 16px;
+
+    out property <length> s0: 4px;
+    out property <length> s1: 8px;
+    out property <length> s2: 12px;
+    out property <length> s3: 16px;
+    out property <length> s4: 24px;
+
+    out property <length> radius-small: 4px;
+    out property <length> radius-card: 8px;
+    out property <length> focus-width: 2px;
+    out property <length> focus-offset: 2px;
+
+    out property <length> icon: 20px;
+    out property <length> button: 32px;
+    out property <length> row: 36px;
+    out property <length> topbar-height: 48px;
+    out property <length> status-height: 28px;
+    out property <length> bottombar-height: 80px;
+    out property <length> sidebar-width: 240px;
+    out property <length> sidebar-narrow: 64px;
+    out property <length> side-panel-width: 320px;
+}
+
+// Regions in F6 order (docs/design.md section 1).
+export enum Region { top, sidebar, main, side-panel, status, player }
+
+export global Input {
+    // Set by any key press and cleared by any click: the focus outline shows only while set.
+    in-out property <bool> keyboard;
+    in-out property <Region> region: Region.main;
+    callback back();
+    callback forward();
+
+    // Every pointer area calls this, because Slint gives a click only to the area under the
+    // pointer: so the mouse side buttons work everywhere.
+    public function pointer(e: PointerEvent) {
+        if e.kind == PointerEventKind.down {
+            if e.button == PointerEventButton.back {
+                self.back();
+            } else if e.button == PointerEventButton.forward {
+                self.forward();
+            } else {
+                self.keyboard = false;
+            }
+        }
+    }
+}

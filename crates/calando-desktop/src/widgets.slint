@@ -1,0 +1,585 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Input, Region } from "theme.slint";
+
+export struct Row {
+    title: string,
+    artist: string,
+    album: string,
+}
+
+component FocusRing inherits Rectangle {
+    in property <length> radius;
+    in property <length> target-width;
+    in property <length> target-height;
+    x: -(Theme.focus-width + Theme.focus-offset);
+    y: -(Theme.focus-width + Theme.focus-offset);
+    width: self.target-width + 2 * (Theme.focus-width + Theme.focus-offset);
+    height: self.target-height + 2 * (Theme.focus-width + Theme.focus-offset);
+    border-width: Theme.focus-width;
+    border-color: Theme.accent;
+    border-radius: self.radius + Theme.focus-width + Theme.focus-offset;
+}
+
+component Tip inherits Rectangle {
+    in property <string> text;
+    background: Theme.popup-bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius-small;
+    HorizontalLayout {
+        padding-left: Theme.s1;
+        padding-right: Theme.s1;
+        padding-top: Theme.s0;
+        padding-bottom: Theme.s0;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-small;
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> tip: self.name;
+    in property <bool> enabled: true;
+    in property <Region> region;
+    out property <bool> has-focus: fs.has-focus;
+    callback clicked;
+
+    width: Theme.button;
+    height: Theme.button;
+    border-radius: Theme.radius-small;
+    background: !root.enabled ? transparent : ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    Image {
+        source: root.icon;
+        colorize: root.enabled ? Theme.text : Theme.faint;
+        width: Theme.icon;
+        height: Theme.icon;
+        accessible-role: none;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: button;
+        accessible-label: root.name;
+        accessible-enabled: root.enabled;
+        accessible-action-default => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained => { Input.region = root.region; }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                if root.enabled {
+                    root.clicked();
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
+    Tooltip {
+        Tip { text: root.tip; }
+    }
+}
+
+export component SearchField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    out property <bool> has-focus: input.has-focus;
+
+    height: Theme.button;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: Theme.control-edge;
+    background: Theme.base-bg;
+
+    public function focus-it() {
+        input.focus();
+    }
+
+    // Under the text, so the mouse side buttons, which the text ignores, still reach it.
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+        clicked => { input.focus(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s1;
+        padding-right: Theme.s0;
+        spacing: Theme.s1;
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: @image-url("/usr/share/icons/Adwaita/symbolic/actions/system-search-symbolic.svg");
+            colorize: Theme.muted;
+            width: 16px;
+            height: 16px;
+            accessible-role: none;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                color: Theme.text;
+                font-size: Theme.font-body;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-label: "Search your library";
+                changed has-focus => {
+                    if self.has-focus {
+                        Input.region = Region.top;
+                    }
+                }
+            }
+            if input.text == "": Text {
+                x: 0;
+                height: parent.height;
+                text: "Search your library...";
+                color: Theme.muted;
+                font-size: Theme.font-body;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        if input.text == "": Text {
+            width: Theme.button;
+            text: "/";
+            color: Theme.muted;
+            font-size: Theme.font-body;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if input.text != "": IconButton {
+            y: (parent.height - self.height) / 2;
+            width: Theme.button - 2 * Theme.s0;
+            height: self.width;
+            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/edit-clear-symbolic.svg");
+            name: "Clear search";
+            region: Region.top;
+            clicked => {
+                input.text = "";
+                input.focus();
+            }
+        }
+    }
+
+    if input.has-focus: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    callback activated;
+    callback cancelled;
+
+    height: Theme.row;
+    border-radius: Theme.radius-small;
+    background: ta.has-hover || fs.has-focus ? Theme.hover : transparent;
+
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.key;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.activated(); }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: root.text;
+        accessible-description: root.key;
+        accessible-action-default => { root.activated(); }
+        focus-on-click: false;
+        init => { self.focus(); }
+        focus-gained => { Input.region = Region.top; }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.activated();
+                return accept;
+            }
+            if e.text == Key.Escape {
+                root.cancelled();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component MenuButton inherits Rectangle {
+    out property <bool> is-open: menu.is-open;
+    callback quit;
+    width: Theme.button;
+    height: Theme.button;
+
+    public function open() {
+        menu.show();
+    }
+
+    IconButton {
+        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/open-menu-symbolic.svg");
+        name: "Main menu";
+        tip: "Main menu (F10)";
+        region: Region.top;
+        clicked => { menu.show(); }
+    }
+
+    menu := PopupWindow {
+        x: root.width - 200px;
+        y: root.height + Theme.s0;
+        width: 200px;
+        Rectangle {
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-small;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Main menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                MenuItem {
+                    text: "Quit";
+                    key: "Ctrl+Q";
+                    activated => {
+                        menu.close();
+                        root.quit();
+                    }
+                    cancelled => { menu.close(); }
+                }
+            }
+        }
+    }
+}
+
+export component SidebarItem inherits Rectangle {
+    in property <string> text;
+    in property <string> count;
+    in property <image> icon;
+    in property <bool> current;
+    in property <bool> narrow;
+    in property <bool> warning;
+    out property <bool> has-focus: fs.has-focus;
+    callback activated;
+    callback moved(int);
+
+    property <string> name: root.count == "" ? root.text : root.text + ", " + root.count;
+
+    height: Theme.row;
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    if root.current: Rectangle {
+        x: 0;
+        y: Theme.s1;
+        width: 3px;
+        height: parent.height - 2 * Theme.s1;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    if root.narrow: Image {
+        source: root.icon;
+        colorize: root.warning ? Theme.warning : Theme.text;
+        width: Theme.icon;
+        height: Theme.icon;
+        accessible-role: none;
+    }
+
+    if !root.narrow: HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        spacing: Theme.s1;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-body;
+            font-weight: root.current ? 700 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            color: Theme.warning;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.activated();
+        }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.current ? root.name + ", current page" : root.name;
+        accessible-action-default => { root.activated(); }
+        focus-on-click: false;
+        focus-gained => { Input.region = Region.sidebar; }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                root.activated();
+                return accept;
+            }
+            if e.text == Key.DownArrow {
+                root.moved(1);
+                return accept;
+            }
+            if e.text == Key.UpArrow {
+                root.moved(-1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
+    Tooltip {
+        Tip { text: root.name; }
+    }
+}
+
+component TrackRow inherits Rectangle {
+    in property <Row> data;
+    in property <bool> playing;
+    in property <bool> selected;
+    // The list bumps this to move focus to its selected row.
+    in property <int> request;
+    in property <bool> pending;
+    callback play;
+    callback focused;
+    callback key(KeyEvent) -> EventResult;
+
+    height: Theme.row;
+    background: ta.has-hover ? Theme.hover : root.selected ? Theme.selected : transparent;
+
+    changed request => {
+        if root.selected {
+            fs.focus();
+        }
+    }
+    changed selected => {
+        if root.selected && root.pending {
+            fs.focus();
+        }
+    }
+    init => {
+        if root.selected && root.pending {
+            fs.focus();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        Text {
+            width: 40%;
+            text: root.data.title;
+            color: root.playing ? Theme.accent : Theme.text;
+            font-weight: root.playing ? 700 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            width: 25%;
+            text: root.data.artist;
+            color: root.playing ? Theme.accent : Theme.muted;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.data.album;
+            color: root.playing ? Theme.accent : Theme.muted;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.play();
+        }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.data.title + ", " + root.data.artist + ", " + root.data.album;
+        accessible-action-default => { root.play(); }
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        focus-gained => {
+            Input.region = Region.main;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                root.play();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: Rectangle {
+        border-width: Theme.focus-width;
+        border-color: Theme.accent;
+        border-radius: Theme.radius-small;
+    }
+}
+
+// The thin window's track list, kept until the Library's tabs come in step 4.5.
+export component TrackList inherits Rectangle {
+    in property <[Row]> tracks;
+    in property <int> current: -1;
+    in-out property <int> selected: 0;
+    property <int> request;
+    // A focus move waiting for its row to be made.
+    property <bool> pending;
+    property <int> page: max(1, floor(list.visible-height / Theme.row));
+    callback play(int);
+
+    // The start item, or the row that had focus when focus left the list.
+    public function focus-start() {
+        root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
+        root.show(root.selected);
+        root.pending = true;
+        root.request += 1;
+    }
+
+    function move-to(i: int) {
+        root.selected = clamp(i, 0, max(0, root.tracks.length - 1));
+        root.focus-start();
+    }
+
+    function show(i: int) {
+        let top = i * Theme.row;
+        if top < -list.content-y {
+            list.content-y = -top;
+        } else if top + Theme.row > -list.content-y + list.visible-height {
+            list.content-y = -(top + Theme.row - list.visible-height);
+        }
+    }
+
+    // A new list replaces every row, so the row that had focus is made again and focused,
+    // without scrolling to it: the list may come while the user scrolls during a scan.
+    changed tracks => {
+        root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
+        if Input.region == Region.main {
+            root.pending = true;
+            root.request += 1;
+        }
+    }
+
+    // Under the rows, so the mouse side buttons work below the last row too.
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    list := ListView {
+        for row[i] in root.tracks: TrackRow {
+            data: row;
+            playing: i == root.current;
+            selected: i == root.selected;
+            request: root.request;
+            pending: root.pending && Input.region == Region.main;
+            play => { root.play(i); }
+            focused => {
+                root.selected = i;
+                root.pending = false;
+            }
+            key(e) => {
+                if e.text == Key.DownArrow {
+                    root.move-to(i + 1);
+                    return accept;
+                }
+                if e.text == Key.UpArrow {
+                    root.move-to(i - 1);
+                    return accept;
+                }
+                if e.text == Key.PageDown {
+                    root.move-to(i + root.page);
+                    return accept;
+                }
+                if e.text == Key.PageUp {
+                    root.move-to(i - root.page);
+                    return accept;
+                }
+                if e.text == Key.Home {
+                    root.move-to(0);
+                    return accept;
+                }
+                if e.text == Key.End {
+                    root.move-to(root.tracks.length - 1);
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}
