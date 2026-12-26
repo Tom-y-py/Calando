@@ -35,6 +35,7 @@ mod queue;
 pub mod scan;
 #[cfg(not(feature = "test-internals"))]
 mod scan;
+mod trim;
 #[cfg(feature = "test-internals")]
 pub mod watch;
 #[cfg(not(feature = "test-internals"))]

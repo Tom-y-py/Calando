@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audio import (RATE, SINK, Recorder, VirtualOutputs, boundary_check, compare_exact, decode,  # noqa: E402
-                   decode_exact, find_lag, first_sound)
+                   decode_exact, find_lag, first_sound, last_sound)
 
 ROOT = Path(__file__).resolve().parent.parent
 SOUNDS = ROOT / "test-data" / "sounds"
@@ -210,8 +210,8 @@ def check_mute():
         "sound_came_back_at_s": round(came_back, 3), "level_after_db": round(float(level), 4)})]
 
 
-# AAC (.m4a) gets its gapless fix in step 3.6.
-GAPLESS = ["flac", "wav", "mp3-cbr320", "mp3-vbr-v2", "alac", "vorbis", "opus"]
+# "aac" keeps its gapless info in the MP4 edit list, "aac-itunsmpb" in an iTunSMPB tag.
+GAPLESS = ["flac", "wav", "mp3-cbr320", "mp3-vbr-v2", "alac", "vorbis", "opus", "aac", "aac-itunsmpb"]
 
 
 def check_gapless():
@@ -237,6 +237,48 @@ def check_gapless():
     return results
 
 
+def check_aac_seek():
+    """AAC track 2 from 0:10: the sound after the jump starts at 0:10 of the track, to within
+    64 samples. A seek that forgot the encoder's priming lands 1024 samples (23 ms) off, and
+    one that left the decoder unprimed starts with 1024 samples of wrong sound."""
+    manifest = json.loads((SOUNDS / "manifest.json").read_text())
+    ref = decode(SOUNDS / "masters" / "sweep-44100-16.wav", RATE)
+    results = []
+    for enc in ("aac", "aac-itunsmpb"):
+        name = f"seek in {enc} lands within 64 samples"
+        track = next(e for e in manifest
+                     if e["kind"] == "gapless" and e["encoding"] == enc and e["track"] == 2)
+        audio, player = record([SOUNDS / track["file"], "--seek", 10, "--for", 2], seconds=30)
+        target = round((track["master_start_sample"] + 10 * 44100) * RATE / 44100)
+        start, end = first_sound(audio), last_sound(audio)
+        if start is None:
+            results.append((name, {"pass": False, "reason": "silence"}))
+            continue
+        # Where the sound after the jump sits in the source, from a stretch well after it.
+        probe = end - RATE // 2
+        lag, score = find_lag(audio[probe:probe + RATE // 4], ref, target - RATE, target + 3 * RATE)
+        offset = lag - probe
+        # The jump is the first stretch that lines up the same way; what played before it
+        # (the track's first moment, before the seek) lines up elsewhere.
+        win = 64
+        jump = None
+        for r in range(start, probe, win):
+            a = audio[r:r + 2 * win, 0].astype(np.float64)
+            b = ref[r + offset:r + offset + 2 * win, 0].astype(np.float64)
+            if r + offset < 0 or len(b) < len(a):
+                continue
+            if np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12) > 0.95:
+                jump = r
+                break
+        if jump is None:
+            results.append((name, {"pass": False, "reason": "no sound lines up after the jump"}))
+            continue
+        off_by = jump + offset - target
+        results.append((name, {"pass": bool(abs(off_by) <= win and score > 0.99 and player.returncode == 0),
+                               "off_by_samples": int(off_by), "match": round(score, 4)}))
+    return results
+
+
 def main():
     build = subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "calando-core", "--example", "play",
                             "--features", "test-internals"],
@@ -254,7 +296,7 @@ def main():
             print(scenarios.stdout[-4000:], scenarios.stderr[-2000:])
             failed += 1
         for name, result in (check_unchanged() + check_seek() + check_rates() + check_mono() + check_levels()
-                             + check_mute() + check_gapless()):
+                             + check_mute() + check_gapless() + check_aac_seek()):
             ok = result.pop("pass")
             failed += not ok
             print(("PASS" if ok else "FAIL") + f"  {name}  {result}")

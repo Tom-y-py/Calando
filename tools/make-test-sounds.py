@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate Calando's test sounds into test-data/sounds/ and check them.
 
-Needs only ffmpeg. Run from anywhere: python3 tools/make-test-sounds.py
+Needs ffmpeg, and mutagen for the iTunSMPB album. Run from anywhere: python3 tools/make-test-sounds.py
 """
 
 import json
@@ -35,6 +35,12 @@ ENCODINGS = {
     "opus": (["-c:a", "libopus", "-b:a", "160k"], "opus"),
 }
 LOSSLESS = {"flac", "wav", "alac"}
+# Gapless albums only: AAC with no edit list, its gapless info in an iTunSMPB tag
+# instead, as iTunes writes it.
+GAPLESS_EXTRA = {
+    "aac-itunsmpb": (["-c:a", "aac", "-b:a", "256k", "-use_editlist", "0"], "m4a"),
+}
+GAPLESS_ENCODINGS = {**ENCODINGS, **GAPLESS_EXTRA}
 
 
 def ffmpeg(*args):
@@ -122,6 +128,34 @@ def mp4_edit_list(path):
     return entries
 
 
+def packet_count(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True).stdout
+    return int(out.strip())
+
+
+def itunsmpb_text(delay, padding, samples):
+    return (f" 00000000 {delay:08X} {padding:08X} {samples:016X}"
+            + " 00000000" * 8)
+
+
+def write_itunsmpb(path, delay, samples):
+    from mutagen.mp4 import MP4, MP4FreeForm
+    padding = packet_count(path) * 1024 - delay - samples
+    audio = MP4(path)
+    audio["----:com.apple.iTunes:iTunSMPB"] = [
+        MP4FreeForm(itunsmpb_text(delay, padding, samples).encode())]
+    audio.save()
+
+
+def read_itunsmpb(path):
+    from mutagen.mp4 import MP4
+    values = MP4(path).get("----:com.apple.iTunes:iTunSMPB", [])
+    return bytes(values[0]).decode() if values else None
+
+
 def main():
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not installed")
@@ -196,7 +230,7 @@ def main():
     sweep_master = MASTERS / "sweep-44100-16.wav"
     make_sweep_master(sweep_master)
     gap_dir = OUT / "gapless"
-    for encoding, (_, ext) in ENCODINGS.items():
+    for encoding, (_, ext) in GAPLESS_ENCODINGS.items():
         album = gap_dir / encoding
         album.mkdir(parents=True)
         for i in range(4):
@@ -208,11 +242,13 @@ def main():
                     "-metadata", "artist=Calando Test",
                     "-metadata", f"album=Gapless Sweep ({encoding})",
                     "-metadata", f"track={i + 1}/4"]
-            codec_args, _ = ENCODINGS[encoding]
+            codec_args, _ = GAPLESS_ENCODINGS[encoding]
             if encoding == "wav":
                 codec_args = ["-c:a", "pcm_s16le"]
             ffmpeg("-i", sweep_master, *trim, *codec_args, *tags,
                    "-fflags", "+bitexact", dst)
+            if encoding == "aac-itunsmpb":
+                write_itunsmpb(dst, 1024, end - start)
             manifest.append({
                 "file": str(dst.relative_to(OUT)), "kind": "gapless",
                 "encoding": encoding, "lossless": encoding in LOSSLESS,
@@ -237,7 +273,7 @@ def check(manifest):
             print(f"  {'PASS' if same else 'FAIL'}  lossless round trip  {entry['file']}")
 
     master_raw = decode_raw(MASTERS / "sweep-44100-16.wav", 16)
-    for encoding in ENCODINGS:
+    for encoding in GAPLESS_ENCODINGS:
         tracks = [e for e in manifest if e["kind"] == "gapless" and e["encoding"] == encoding]
         raws = [decode_raw(OUT / e["file"], 16) for e in tracks]
         if encoding in LOSSLESS:
@@ -251,6 +287,16 @@ def check(manifest):
             ok = all(ed == [(e["samples"], 1024)] for ed, e in zip(edits, tracks))
             failures += not ok
             print(f"  {'PASS' if ok else 'FAIL'}  gapless info exact in edit lists  {encoding}  {edits}")
+        elif encoding == "aac-itunsmpb":
+            # No edit list: only the tag tells where the sound starts and ends.
+            ok = True
+            for e in tracks:
+                path = OUT / e["file"]
+                padding = packet_count(path) * 1024 - 1024 - e["samples"]
+                ok &= (mp4_edit_list(path) == []
+                       and read_itunsmpb(path) == itunsmpb_text(1024, padding, e["samples"]))
+            failures += not ok
+            print(f"  {'PASS' if ok else 'FAIL'}  gapless info exact in iTunSMPB, no edit list  {encoding}")
         else:
             # Opus always decodes at 48 kHz, so its expected length is scaled,
             # and converting from 44.1 kHz can round by one sample.

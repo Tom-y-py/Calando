@@ -21,6 +21,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::config::Levelling;
 use crate::convert::{Converter, OUT_CHANNELS};
 use crate::gain;
+use crate::trim::{self, Trim};
 
 /// Room for about 2.7 s at 48 kHz (the output is always stereo).
 const BUFFER_SAMPLES: usize = 1 << 18;
@@ -445,6 +446,8 @@ struct OpenFile {
     layout: Channels,
     /// The ReplayGain factor its samples are multiplied by.
     gain: f32,
+    /// The part of the decoded frames that is the track (MP4 priming and padding left out).
+    trim: Trim,
 }
 
 impl OpenFile {
@@ -460,7 +463,7 @@ impl OpenFile {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let format = symphonia::default::get_probe()
+        let mut format = symphonia::default::get_probe()
             .probe(
                 &hint,
                 mss,
@@ -492,6 +495,7 @@ impl OpenFile {
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(fail)?;
         let (track_id, time_base) = (track.id, track.time_base);
+        let trim = trim::read(path, format.as_mut(), track_id, rate);
         Ok(Self {
             format,
             decoder,
@@ -501,7 +505,19 @@ impl OpenFile {
             channels,
             layout,
             gain: gain::level(path, levelling) * header_gain,
+            trim,
         })
+    }
+
+    /// Frames at the file's own rate, as they are trimmed and skipped before converting.
+    fn frames(&self, ts: Timestamp) -> u64 {
+        let ts = Timestamp::new(ts.get().max(0));
+        match self.time_base {
+            Some(tb) => {
+                (tb.calc_time_saturating(ts).as_secs_f64() * f64::from(self.rate)).round() as u64
+            }
+            None => ts.get() as u64,
+        }
     }
 
     fn converter(&self, out_rate: u32) -> Converter {
@@ -838,6 +854,9 @@ fn decode(
         if packet.track_id != file.track_id {
             continue;
         }
+        // Where the packet's first frame is in the file, from before the trim; taken from the
+        // packet, so a packet that fails to decode cannot shift the trim.
+        let at = file.frames(packet.pts);
         let decoded = match file.decoder.decode(&packet) {
             Ok(d) => d,
             Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => continue,
@@ -854,8 +873,18 @@ fn decode(
         file_frames += frames as u64;
         let skip = (skip_frames as usize).min(frames);
         skip_frames -= skip as u64;
+        let keep_from = (file.trim.start.saturating_sub(at) as usize).clamp(skip, frames);
+        let keep_to =
+            (file.trim.end().saturating_sub(at).min(frames as u64) as usize).max(keep_from);
+        // Past the sound, only the encoder's padding is left.
+        if at + frames as u64 >= file.trim.end() {
+            decoded_all = true;
+        }
         converted.clear();
-        convert.convert(&samples[skip * channels..], &mut converted);
+        convert.convert(
+            &samples[keep_from * channels..keep_to * channels],
+            &mut converted,
+        );
         gains.apply(&mut converted, pushed);
         match push(&mut producer, &converted, &shared) {
             Pushed::All => pushed += (converted.len() / OUT_CHANNELS) as u64,
@@ -984,16 +1013,11 @@ fn seek(file: &mut OpenFile, position: Duration, shared: &Shared) -> Result<Seek
         });
     };
     let gap = (seeked.required_ts.get() - seeked.actual_ts.get()).max(0);
-    // Skipped before converting, so counted at the file's own rate.
-    let skip = match file.time_base {
-        Some(tb) => (tb.calc_time_saturating(Timestamp::new(gap)).as_secs_f64()
-            * f64::from(file.rate))
-        .round() as u64,
-        None => gap as u64,
-    };
+    // The track's position is that many frames past the same time in the file. Decoding them
+    // too primes the decoder, as at the start of the file, so the sound starts clean.
     Ok(Seeked {
         played,
-        skip,
+        skip: file.frames(Timestamp::new(gap)) + file.trim.start,
         past_end: false,
     })
 }
