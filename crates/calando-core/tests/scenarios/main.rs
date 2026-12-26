@@ -14,6 +14,7 @@ mod problems;
 mod queue;
 mod rescan;
 mod scan;
+mod search;
 mod version;
 mod volume;
 mod watch;

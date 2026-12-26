@@ -14,7 +14,7 @@ use crate::scan::messy_library;
 use crate::world::*;
 
 /// The current schema plus a test-only step, to check that an older database is upgraded.
-static TEST_SCHEMA_9: [&str; 9] = [
+static TEST_SCHEMA_10: [&str; 10] = [
     SCHEMA[0],
     SCHEMA[1],
     SCHEMA[2],
@@ -23,6 +23,7 @@ static TEST_SCHEMA_9: [&str; 9] = [
     SCHEMA[5],
     SCHEMA[6],
     SCHEMA[7],
+    SCHEMA[8],
     "ALTER TABLE tracks ADD COLUMN test_extra INTEGER",
 ];
 
@@ -141,9 +142,15 @@ fn restart_core(world: &mut Calando) {
     world.restart_core_with(|_| {});
 }
 
-#[when("the core is restarted with a test schema version 9 that adds a column")]
-fn restart_core_schema_9(world: &mut Calando) {
-    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_9);
+#[when("the core is restarted with a test schema version 10 that adds a column")]
+fn restart_core_schema_10(world: &mut Calando) {
+    // Otherwise the restart upgrades nothing and the scenario cannot fail.
+    assert_eq!(
+        TEST_SCHEMA_10.len(),
+        SCHEMA.len() + 1,
+        "the test schema is the real one plus one step: add the new real step to it"
+    );
+    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_10);
 }
 
 #[given(expr = "the file of {string} is deleted")]

@@ -110,6 +110,7 @@ pub(crate) struct Calando {
     /// A core being stopped: when the stop began, a signal for when it ended, and its events.
     pub(crate) stopping: Option<(Instant, Receiver<()>, Receiver<Event>)>,
     pub(crate) browse: crate::browse::Browse,
+    pub(crate) search: crate::search::SearchTest,
 }
 
 impl Calando {
@@ -146,6 +147,7 @@ impl Calando {
             moved: None,
             stopping: None,
             browse: Default::default(),
+            search: Default::default(),
         }
     }
 

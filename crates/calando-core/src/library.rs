@@ -106,6 +106,12 @@ pub const SCHEMA: &[&str] = &[
         PRIMARY KEY (track_id, position)
     );
 ",
+    "
+    CREATE TABLE recent_searches (
+        place INTEGER PRIMARY KEY,
+        text TEXT NOT NULL
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -120,6 +126,8 @@ pub(crate) struct Stored {
     pub position: Duration,
     /// Percent and muted, if a volume was ever set.
     pub volume: Option<(u8, bool)>,
+    /// Newest first.
+    pub recent_searches: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +260,37 @@ impl Database {
         saved.map_err(|e| {
             format!(
                 "Could not save the volume in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// Replaces the stored recent searches, newest first.
+    pub(crate) fn save_recent_searches(&self, searches: &[String]) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let mut db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            let write = db.transaction().map_err(|e| e.to_string())?;
+            write
+                .execute("DELETE FROM recent_searches", [])
+                .map_err(|e| e.to_string())?;
+            for (place, text) in searches.iter().enumerate() {
+                write
+                    .execute(
+                        "INSERT INTO recent_searches (place, text) VALUES (?, ?)",
+                        params![place as i64, text],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            write.commit().map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the recent searches in the library database {}: {e}",
                 self.path.display()
             )
         })
@@ -399,6 +438,10 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         })
         .optional()?
         .map(|(percent, muted)| (percent.clamp(0, 100) as u8, muted));
+    let recent_searches = db
+        .prepare("SELECT text FROM recent_searches ORDER BY place")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
     Ok(Stored {
         tracks: read_tracks(db)?,
         found,
@@ -406,6 +449,7 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         queue,
         position,
         volume,
+        recent_searches,
     })
 }
 

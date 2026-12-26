@@ -375,7 +375,7 @@ fn is_latin(text: &str) -> bool {
 /// The base letter of a Latin letter with an accent (U+00C0 to U+017F): from Unicode's
 /// decompositions, and hand-picked for letters that have none (æ ø ß ð þ ł đ ħ ı œ ŋ ŧ ĸ ŉ);
 /// any other character is kept.
-fn fold_accent(c: char) -> char {
+pub(crate) fn fold_accent(c: char) -> char {
     const BASE: &str = "aaaaaaaceeeeiiiidnooooo×ouuuuytsaaaaaaaceeeeiiiidnooooo÷ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
     match c as u32 {
         0xC0..=0x17F => BASE.chars().nth(c as usize - 0xC0).unwrap_or(c),

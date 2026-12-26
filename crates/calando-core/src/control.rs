@@ -15,12 +15,16 @@ use crate::player::{FileProblem, Player, PlayerEvent};
 use crate::problems::{self, Found, Key, Problem};
 use crate::queue::{Previous, Queue};
 use crate::scan::{self, Library, Progress, Track};
+use crate::search;
 use crate::watch::{self, Watch, Watching};
 
 // What the window builds its pages from, for front-ends, which reach only this module.
-pub use crate::albums::{Album, Sort, group as albums, sorted, totals};
+pub use crate::albums::{Album, Sort, artist_text, group as albums, sorted, totals};
 pub use crate::details::{Details, album_format, read as details};
+pub use crate::search::{AlbumHit, Index as SearchIndex, Results as SearchResults, Top, TrackHit};
 
+/// `docs/design.md` section 5: the last 10 searches are kept.
+const RECENT_SEARCHES: usize = 10;
 /// Scan progress is sent at most this often, plus once at the start and once at the end.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// While a scan reads tags, the list so far is sent at most this often.
@@ -67,6 +71,10 @@ pub enum Command {
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
+    /// Puts a search at the top of the recent searches, as in `docs/design.md` section 5.
+    RememberSearch(String),
+    ForgetSearch(String),
+    ClearSearches,
     /// Acts as if no audio output were left (`false`) or one had come back.
     #[cfg(feature = "test-internals")]
     PretendOutput(bool),
@@ -98,6 +106,8 @@ pub enum Event {
     Paused,
     Stopped,
     Position(Duration),
+    /// Newest first; sent at the start when there are any, and after every change.
+    RecentSearches(Arc<Vec<String>>),
     Error(String),
 }
 
@@ -311,6 +321,14 @@ struct Core {
     volume_changed: bool,
     /// A volume save failed and was reported; the next failures are not.
     volume_unsaved: bool,
+    recent_searches: Vec<String>,
+    /// Whether `recent_searches` came from the database. When the database could not be
+    /// read, searches are kept for this run only, so saving cannot wipe the stored ones.
+    searches_loaded: bool,
+    /// The recent searches changed since they were last stored.
+    searches_changed: bool,
+    /// A save of them failed and was reported; the next failures are not.
+    searches_unsaved: bool,
     /// Tracks that could not be played since a track last started; meeting one again means
     /// none in the queue can be played.
     skipped: HashSet<PathBuf>,
@@ -364,6 +382,10 @@ impl Core {
             muted: false,
             volume_changed: false,
             volume_unsaved: false,
+            recent_searches: Vec::new(),
+            searches_loaded: false,
+            searches_changed: false,
+            searches_unsaved: false,
             skipped: HashSet::new(),
             starting: false,
             resume_when_back: false,
@@ -406,6 +428,7 @@ impl Core {
                         self.save_queue();
                     }
                     self.store_volume();
+                    self.store_recent_searches();
                     if let Some((stop, scan)) = self.scan.take() {
                         stop.store(true, Ordering::Relaxed);
                         let _ = scan.join();
@@ -431,6 +454,13 @@ impl Core {
                 self.restore_queue(stored.queue, stored.position);
                 if let Some((volume, muted)) = stored.volume {
                     (self.volume, self.muted) = (volume, muted);
+                }
+                self.searches_loaded = true;
+                if !stored.recent_searches.is_empty() {
+                    self.recent_searches = stored.recent_searches;
+                    self.send(Event::RecentSearches(Arc::new(
+                        self.recent_searches.clone(),
+                    )));
                 }
             }
             Err(message) => {
@@ -534,6 +564,7 @@ impl Core {
             return;
         }
         self.store_volume();
+        self.store_recent_searches();
         let lists = (&self.queue.added, &self.queue.from);
         let changed = self
             .saved_lists
@@ -673,6 +704,50 @@ impl Core {
             }
             Command::Ignore(problem) => self.ignore(&problem, true),
             Command::StopIgnoring(problem) => self.ignore(&problem, false),
+            Command::RememberSearch(text) => {
+                let Some(text) = search::recent_text(&text) else {
+                    return;
+                };
+                let mut searches = self.recent_searches.clone();
+                searches.retain(|s| !search::same_search(s, &text));
+                searches.insert(0, text);
+                searches.truncate(RECENT_SEARCHES);
+                self.set_recent_searches(searches);
+            }
+            Command::ForgetSearch(text) => {
+                let mut searches = self.recent_searches.clone();
+                searches.retain(|s| !search::same_search(s, &text));
+                self.set_recent_searches(searches);
+            }
+            Command::ClearSearches => self.set_recent_searches(Vec::new()),
+        }
+    }
+
+    /// Shown only once stored, as ignored problems are.
+    fn set_recent_searches(&mut self, searches: Vec<String>) {
+        if searches == self.recent_searches {
+            return;
+        }
+        self.recent_searches = searches;
+        self.searches_changed = true;
+        self.send(Event::RecentSearches(Arc::new(
+            self.recent_searches.clone(),
+        )));
+    }
+
+    /// Stored with the queue and at quit, as the volume is: a save can wait seconds while a
+    /// scan writes the database, and the window remembers a search after each one.
+    fn store_recent_searches(&mut self) {
+        if !self.searches_loaded || !self.searches_changed {
+            return;
+        }
+        match self.database.save_recent_searches(&self.recent_searches) {
+            Ok(()) => (self.searches_changed, self.searches_unsaved) = (false, false),
+            Err(message) => {
+                if !std::mem::replace(&mut self.searches_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
+            }
         }
     }
 

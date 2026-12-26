@@ -121,6 +121,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 // The problems screen comes in milestone 5.
                 Event::ProblemsChanged(_)
                 | Event::ThumbnailsReady(_)
+                | Event::RecentSearches(_)
                 | Event::QueueChanged(_)
                 | Event::VolumeChanged { .. } => {
                     continue;

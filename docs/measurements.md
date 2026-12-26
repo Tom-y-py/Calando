@@ -99,3 +99,19 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 | Rescan with nothing changed (warm cache) | 1 s | 0.16 s (step 2.5) | Runs at every start; must not be noticed |
 | Full scan, files in the disk cache | 5 s | 2.9 s (step 2.5, art included) | Generous headroom for real files, which are larger and have more tags |
 | Full scan, first time from disk | 60 s | 12.1 s | Happens once; the list fills in folder by folder meanwhile, so music can be played after the first folder |
+
+## Search (step 4.2)
+
+`cargo run --release -p calando-core --example search-times -- test-data/big`: the track list a full scan of the big library gives (20,000 tracks, 1,693 albums), grouped and indexed once, then each search run 21 times. The window will search on every key press. Target from the build plan: 50 ms.
+
+| Date | What | Time |
+|---|---|---|
+| 2026-12-26 | grouping into albums, once per track list | 26 ms |
+| 2026-12-26 | building the index, once per track list | 44 ms |
+| 2026-12-26 | "e" (19,687 tracks and 1,579 albums match: the worst case) | 9.1 ms median, 9.3 ms slowest |
+| 2026-12-26 | "a" (19,363 tracks) | 8.9 ms median, 9.2 ms slowest |
+| 2026-12-26 | "night ri" (802 tracks) | 2.2 ms median, 2.3 ms slowest |
+| 2026-12-26 | "love", "80s", "zzzz" (no match; the big library has no years) | 1.6-2.4 ms median, 2.5 ms slowest |
+
+- Memory: the index keeps, for marking, 8 bytes for each byte of the titles and artists, about 4.7 MB for the big library (estimated from the text lengths by `search-times`, not measured), plus the folded text itself.
+- The big library's tags are made up and short; real titles and genres are longer, so searches will be somewhat slower. A real library on this machine was not available.

@@ -174,7 +174,7 @@ Feature: Fast rescans
       And the core is restarted
       Then a Track list changed event lists 3 tracks
       And a track in it is called "Static Bloom"
-      And the library database records schema version 8
+      And the library database records schema version 9
       When I send Scan
       Then the list has 3 tracks
       And a track in it is called "Static Gloom"
