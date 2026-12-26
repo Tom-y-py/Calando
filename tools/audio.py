@@ -6,6 +6,7 @@ is restored afterwards. Needs numpy, ffmpeg and a running PipeWire, and runs
 outside the sandbox (the sandbox blocks the PipeWire socket).
 """
 
+import ctypes
 import os
 import signal
 import subprocess
@@ -21,6 +22,13 @@ SINK_B = "calando_test_b"
 # Measurements start this long after the sound begins, so a hiccup while the
 # stream starts up is reported separately instead of failing every check.
 SETTLE = RATE
+
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent():
+    # A check that crashes or is interrupted must not leave pw-record filling /tmp.
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
 def pactl(*args):
@@ -60,11 +68,15 @@ class Recorder:
         self.proc = subprocess.Popen(
             ["pw-record", "--raw", "--format", "f32", "--rate", str(RATE), "--channels", "2",
              "-P", "{ stream.capture.sink=true }", "--target", target, "-"],
-            stdout=self.file, stderr=subprocess.DEVNULL)
+            stdout=self.file, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
 
     def stop(self):
         self.proc.send_signal(signal.SIGINT)
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
         audio = np.fromfile(self.file.name, dtype="<f4").reshape(-1, 2)
         os.unlink(self.file.name)
         return audio
