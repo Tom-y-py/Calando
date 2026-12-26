@@ -13,10 +13,10 @@ Feature: Commands and events
     Scenario: A scan reports progress and a final count
       Given the music folder is the messy test library
       When I send Scan
-      Then the first progress event says 0 of 65 files
-      And the last progress event says 65 of 65 files, 3 failed
-      And a Scan finished event says 62 tracks, 3 failed
-      And a Track list changed event lists 62 tracks
+      Then the first progress event says 0 of 74 files
+      And the last progress event says 74 of 74 files, 3 failed
+      And a Scan finished event says 71 tracks, 3 failed
+      And a Track list changed event lists 71 tracks
 
   Rule: A command for a track that does not exist gives an error
 

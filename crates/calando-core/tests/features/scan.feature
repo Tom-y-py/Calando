@@ -18,7 +18,7 @@ Feature: Scanning the music folders
   Rule: Only audio files are picked up
 
     Scenario: The whole library
-      Then it finds 62 tracks and 3 failed files
+      Then it finds 71 tracks and 3 failed files
 
     Scenario: Audio files are found by extension, whatever the case
       Then these files are tracks:

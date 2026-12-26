@@ -116,7 +116,7 @@ Feature: Watching folders
       Given the music folder is a copy of the whole messy library
       And the scan has finished
       When "Tape Hiss/Neon Rain" is renamed to "Tape Hiss/Neon Rain (2024)"
-      Then within 2 s the list has 62 tracks
+      Then within 2 s the list has 71 tracks
       And "Static Bloom" has the same database id it had after the first scan
       And "Loud" has the same database id it had after the first scan
       And the library database marks nothing as gone

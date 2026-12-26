@@ -109,6 +109,7 @@ pub(crate) struct Calando {
     pub(crate) moved: Option<(PathBuf, PathBuf)>,
     /// A core being stopped: when the stop began, a signal for when it ended, and its events.
     pub(crate) stopping: Option<(Instant, Receiver<()>, Receiver<Event>)>,
+    pub(crate) browse: crate::browse::Browse,
 }
 
 impl Calando {
@@ -144,6 +145,7 @@ impl Calando {
             events_during_copy: None,
             moved: None,
             stopping: None,
+            browse: Default::default(),
         }
     }
 

@@ -50,12 +50,12 @@ impl Calando {
         names
     }
 
-    fn current_albums(&self) -> Vec<Album> {
+    pub(crate) fn current_albums(&self) -> Vec<Album> {
         albums::group(&self.core.as_ref().expect("the core was started").tracks)
     }
 
     /// The one album with this title, and with this artist when one is given.
-    fn album_named(&self, title: &str, artist: Option<&str>) -> Album {
+    pub(crate) fn album_named(&self, title: &str, artist: Option<&str>) -> Album {
         let found: Vec<Album> = self
             .current_albums()
             .into_iter()
@@ -360,9 +360,10 @@ fn same_art_files(world: &mut Calando, count: usize) {
 
 #[then(expr = "the scan finishes within {int} s")]
 fn scan_finishes_within(world: &mut Calando, secs: u64) {
+    // Scan finished comes before the thumbnails; the scan is over when they are made.
     let core = world.core();
-    let finished = core.wait_for(Duration::from_secs(secs), |e| {
-        matches!(e, Event::ScanFinished { .. })
+    let made = core.wait_for(Duration::from_secs(secs), |e| {
+        matches!(e, Event::ThumbnailsReady(_))
     });
-    core.seen.push(finished.expect("the scan finished"));
+    core.seen.push(made.expect("the scan made its thumbnails"));
 }

@@ -26,11 +26,11 @@ pub fn volume(percent: u8) -> f32 {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct Values {
-    track: Option<f32>,
-    track_peak: Option<f32>,
-    album: Option<f32>,
-    album_peak: Option<f32>,
+pub(crate) struct Values {
+    pub track: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album: Option<f32>,
+    pub album_peak: Option<f32>,
 }
 
 impl Values {
@@ -72,7 +72,7 @@ impl Values {
     }
 }
 
-fn read(path: &Path) -> Option<Values> {
+pub(crate) fn read(path: &Path) -> Option<Values> {
     let file = Probe::open(path)
         .ok()?
         .options(

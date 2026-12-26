@@ -90,6 +90,22 @@ pub const SCHEMA: &[&str] = &[
         muted INTEGER NOT NULL
     );
 ",
+    // Stored tracks count as first seen now, and are read again for their year, genres and
+    // sort tags.
+    "
+    ALTER TABLE tracks ADD COLUMN year INTEGER;
+    ALTER TABLE tracks ADD COLUMN album_artist_sort TEXT;
+    ALTER TABLE tracks ADD COLUMN artist_sort TEXT;
+    ALTER TABLE tracks ADD COLUMN first_seen_ms INTEGER;
+    UPDATE tracks SET first_seen_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER);
+    UPDATE tracks SET modified_ns = NULL, size = NULL WHERE position IS NOT NULL;
+    CREATE TABLE track_genres (
+        track_id INTEGER NOT NULL REFERENCES tracks (id),
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (track_id, position)
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -146,8 +162,9 @@ impl Database {
 
     /// Stores the track list, in one transaction. A track keeps its row, and so its id, for
     /// as long as its path is the same. Tracks no longer in the list keep their rows, marked
-    /// as gone, so whatever later hangs off the id comes back with the file.
-    pub(crate) fn save(&self, tracks: &[Track], found: &Found) -> Result<(), String> {
+    /// as gone, so whatever later hangs off the id comes back with the file. Returns when each
+    /// track was first seen, in list order: kept from its row, or now for a new row.
+    pub(crate) fn save(&self, tracks: &[Track], found: &Found) -> Result<Vec<i64>, String> {
         let saved = (|| {
             if let Some(folder) = self.path.parent() {
                 std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -484,10 +501,13 @@ const ENCODING: &str = "encoding";
 fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     let mut artists =
         db.prepare("SELECT name FROM track_artists WHERE track_id = ? ORDER BY position")?;
+    let mut genres =
+        db.prepare("SELECT name FROM track_genres WHERE track_id = ? ORDER BY position")?;
     let mut tracks = db.prepare(
         "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation,
                 modified_ns, size, embedded_art, folder_art_path, folder_art_hash,
-                folder_art_modified_ns, folder_art_size, has_title
+                folder_art_modified_ns, folder_art_size, has_title, year, album_artist_sort,
+                artist_sort, first_seen_ms
          FROM tracks WHERE position IS NOT NULL ORDER BY position",
     )?;
     let rows = tracks.query_map([], |row| {
@@ -517,6 +537,11 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
                     }),
                     _ => None,
                 },
+                year: row.get(17)?,
+                genres: Vec::new(),
+                album_artist_sort: row.get(18)?,
+                artist_sort: row.get(19)?,
+                first_seen_ms: row.get(20)?,
             },
         ))
     })?;
@@ -524,6 +549,9 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
     for row in rows {
         let (id, mut track) = row?;
         track.artists = artists
+            .query_map([id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        track.genres = genres
             .query_map([id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         list.push(track);
@@ -541,12 +569,17 @@ fn stamp(modified_ns: Option<i64>, size: Option<i64>) -> Option<Stamp> {
 const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5,
     album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11,
     embedded_art = ?12, folder_art_path = ?13, folder_art_hash = ?14,
-    folder_art_modified_ns = ?15, folder_art_size = ?16, has_title = ?17";
+    folder_art_modified_ns = ?15, folder_art_size = ?16, has_title = ?17, year = ?18,
+    album_artist_sort = ?19, artist_sort = ?20";
 
 /// Stores the list in three passes: tracks still at their path keep their row; a new path
 /// takes over a row whose file is gone when they are the only match for each other (a moved
 /// file keeps its modification time, size and length); other new paths get new rows.
-fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlite::Result<()> {
+fn write_tracks(
+    db: &mut Connection,
+    tracks: &[Track],
+    found: &Found,
+) -> rusqlite::Result<Vec<i64>> {
     let t = db.transaction()?;
     t.execute("DELETE FROM found_problems", [])?;
     {
@@ -563,16 +596,19 @@ fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlit
         }
     }
     t.execute("UPDATE tracks SET position = NULL", [])?;
-    let mut ids = vec![None; tracks.len()];
+    // Each track's row id and when it was first seen.
+    let mut ids: Vec<Option<(i64, i64)>> = vec![None; tracks.len()];
+    let now = now_ms();
+    let row_id = |row: &rusqlite::Row| -> rusqlite::Result<(i64, i64)> {
+        Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(now)))
+    };
     {
         let mut update = t.prepare(&format!(
-            "UPDATE tracks SET {TRACK_COLUMNS} WHERE path = ?1 RETURNING id"
+            "UPDATE tracks SET {TRACK_COLUMNS} WHERE path = ?1 RETURNING id, first_seen_ms"
         ))?;
         for (i, track) in tracks.iter().enumerate() {
             ids[i] = update
-                .query_row(params_from_iter(values(track, i)), |row| {
-                    row.get::<_, i64>(0)
-                })
+                .query_row(params_from_iter(values(track, i)), row_id)
                 .optional()?;
         }
 
@@ -608,7 +644,7 @@ fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlit
             }
         }
         let mut take_over = t.prepare(&format!(
-            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?18 RETURNING id"
+            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?21 RETURNING id, first_seen_ms"
         ))?;
         for (i, track) in tracks.iter().enumerate() {
             if let &[id] = candidates[i]
@@ -616,7 +652,7 @@ fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlit
             {
                 let mut row = values(track, i);
                 row.push(Value::Integer(id));
-                ids[i] = Some(take_over.query_row(params_from_iter(row), |row| row.get(0))?);
+                ids[i] = Some(take_over.query_row(params_from_iter(row), row_id)?);
             }
         }
 
@@ -624,25 +660,48 @@ fn write_tracks(db: &mut Connection, tracks: &[Track], found: &Found) -> rusqlit
             "INSERT INTO tracks (path, title, album, number, length_ns, album_artist, disc,
                                  compilation, modified_ns, size, position, embedded_art,
                                  folder_art_path, folder_art_hash, folder_art_modified_ns,
-                                 folder_art_size, has_title)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             RETURNING id",
+                                 folder_art_size, has_title, year, album_artist_sort,
+                                 artist_sort, first_seen_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             RETURNING id, first_seen_ms",
         )?;
         let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
         let mut artist_row =
             t.prepare("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?;
+        let mut clear_genres = t.prepare("DELETE FROM track_genres WHERE track_id = ?")?;
+        let mut genre_row =
+            t.prepare("INSERT INTO track_genres (track_id, position, name) VALUES (?, ?, ?)")?;
         for (i, track) in tracks.iter().enumerate() {
-            let id = match ids[i] {
-                Some(id) => id,
-                None => insert.query_row(params_from_iter(values(track, i)), |row| row.get(0))?,
+            let (id, first_seen) = match ids[i] {
+                Some(found) => found,
+                None => {
+                    let mut row = values(track, i);
+                    row.push(Value::Integer(now));
+                    insert.query_row(params_from_iter(row), row_id)?
+                }
             };
+            ids[i] = Some((id, first_seen));
             clear_artists.execute([id])?;
             for (position, name) in track.artists.iter().enumerate() {
                 artist_row.execute(params![id, position as i64, name])?;
             }
+            clear_genres.execute([id])?;
+            for (position, name) in track.genres.iter().enumerate() {
+                genre_row.execute(params![id, position as i64, name])?;
+            }
         }
     }
-    t.commit()
+    t.commit()?;
+    Ok(ids
+        .into_iter()
+        .map(|found| found.map_or(now, |(_, first_seen)| first_seen))
+        .collect())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// A track's columns in the order of `TRACK_COLUMNS`, path first.
@@ -667,6 +726,9 @@ fn values(track: &Track, position: usize) -> Vec<Value> {
         art.and_then(|a| a.stamp).map(|s| s.modified_ns).into(),
         art.and_then(|a| a.stamp).map(|s| s.size as i64).into(),
         Value::Integer(track.has_title.into()),
+        track.year.into(),
+        track.album_artist_sort.clone().into(),
+        track.artist_sort.clone().into(),
     ]
 }
 
@@ -723,6 +785,11 @@ mod tests {
                 }),
                 hash: "cd".repeat(32),
             }),
+            year: Some(1997),
+            genres: vec!["Rock".to_string(), "Pop".to_string()],
+            album_artist_sort: Some("Artist, Album".to_string()),
+            artist_sort: Some("One, The".to_string()),
+            first_seen_ms: None,
         }
     }
 
@@ -765,8 +832,9 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let database = temp_database();
         let name = std::ffi::OsString::from_vec(b"/music/caf\xe9 \xff.flac".to_vec());
-        let tracks = vec![track(PathBuf::from(name))];
-        database.save(&tracks, &Found::default()).unwrap();
+        let mut tracks = vec![track(PathBuf::from(name))];
+        let first_seen = database.save(&tracks, &Found::default()).unwrap();
+        tracks[0].first_seen_ms = Some(first_seen[0]);
         assert_eq!(database.load().unwrap().tracks, tracks);
     }
 
@@ -835,7 +903,13 @@ mod tests {
             stamp: None,
             embedded_art: None,
             folder_art: None,
+            first_seen_ms: tracks[0].first_seen_ms,
+            ..Track::default()
         };
+        assert!(
+            tracks[0].first_seen_ms.is_some(),
+            "an upgrade gives old tracks a first-seen time"
+        );
         assert_eq!(tracks, [expected]);
         let db = Connection::open(&database.path).unwrap();
         let version: i64 = db

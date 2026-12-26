@@ -42,7 +42,7 @@ Feature: Library database
       Given the music folder is the messy test library
       And the scan has finished
       When the core is restarted
-      Then a Track list changed event lists 62 tracks
+      Then a Track list changed event lists 71 tracks
       And the list equals the one from before the restart, every field and the order
       And it arrived without a Scan being sent, and no Scan progress or Scan finished event came before it
 
@@ -52,7 +52,7 @@ Feature: Library database
       Then no event but Volume changed arrives within 1 s
       When I send Scan
       Then the library database exists
-      And the library database records schema version 7
+      And the library database records schema version 8
 
     Scenario: A new scan replaces the stored list
       Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
@@ -68,9 +68,9 @@ Feature: Library database
     Scenario: An older database is upgraded without losing data
       Given the music folder is the messy test library
       And the scan has finished
-      When the core is restarted with a test schema version 8 that adds a column
-      Then a Track list changed event lists 62 tracks
-      And the library database records schema version 8
+      When the core is restarted with a test schema version 9 that adds a column
+      Then a Track list changed event lists 71 tracks
+      And the library database records schema version 9
       And the list equals the one from before the restart, every field and the order
 
   Rule: A database Calando cannot use is set aside, reported, and rebuilt by the next scan
@@ -84,18 +84,18 @@ Feature: Library database
       And no Track list changed event arrives within 1 s
       When I send Scan
       And the core is restarted
-      Then a Track list changed event lists 62 tracks
+      Then a Track list changed event lists 71 tracks
 
     Scenario: A database made by a newer Calando
       Given the library database records schema version 99
       And the music folder is the messy test library
-      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 7)"
+      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 8)"
       And the error ends with "it was renamed to library.db.set-aside-<seconds> and the next scan rebuilds it"
       And the set-aside file still records schema version 99
       When I send Scan
       And the core is restarted
-      Then a Track list changed event lists 62 tracks
-      And the library database records schema version 7
+      Then a Track list changed event lists 71 tracks
+      And the library database records schema version 8
 
   Rule: A database that cannot be written does not stop the scan
 
@@ -103,7 +103,7 @@ Feature: Library database
       Given "~/.local/share/calando" exists and has no write permission
       And the music folder is the messy test library
       When I send Scan
-      Then a Track list changed event lists 62 tracks
+      Then a Track list changed event lists 71 tracks
       And an error event starts with "Could not save the library database"
 
   Rule: A scan that cannot open a music folder keeps the stored library

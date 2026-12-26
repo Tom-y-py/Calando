@@ -17,6 +17,23 @@ pub struct Album {
     pub compilation: bool,
     pub tracks: Vec<usize>,
     pub art: Option<Art>,
+    /// Rule 15.
+    pub year: Option<u32>,
+    /// Rule 14: the sort tag sorted by in place of `artist`, if any.
+    pub artist_sort: Option<String>,
+}
+
+/// The Library's sort orders (docs/design.md section 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    /// A-Z by album artist, then album title.
+    Artist,
+    /// A-Z by album title, then album artist.
+    Album,
+    /// Newest first; albums without a year last, by artist.
+    Year,
+    /// When a scan first saw the album's files, newest first, then their file date.
+    RecentlyAdded,
 }
 
 /// The track's artists as shown: several joined with ", ", none as "Unknown artist".
@@ -55,6 +72,14 @@ pub fn group(tracks: &[Track]) -> Vec<Album> {
         album.artists.push(artist);
         album.compilation |= compilation;
         album.tracks.push(number);
+        album.years.extend(track.year);
+        let sort_tag = match tagged_artist {
+            Some(_) => &track.album_artist_sort,
+            None => &track.artist_sort,
+        };
+        album
+            .sort_tags
+            .extend(trimmed(sort_tag).map(str::to_string));
     }
     albums
         .into_iter()
@@ -67,6 +92,11 @@ pub fn group(tracks: &[Track]) -> Vec<Album> {
                 artist: most_common(&album.artists),
                 compilation: album.compilation,
                 art: art(&album.tracks, tracks),
+                year: album_year(&album.years),
+                artist_sort: match album.compilation || album.sort_tags.is_empty() {
+                    true => None,
+                    false => Some(most_common(&album.sort_tags)),
+                },
                 tracks: album.tracks,
             }
         })
@@ -94,17 +124,34 @@ fn art(album: &[usize], tracks: &[Track]) -> Option<Art> {
 
 /// The album artists, each once, in the spec's rule 14 order.
 pub fn album_artists(albums: &[Album]) -> Vec<String> {
-    let mut artists: Vec<String> = Vec::new();
+    let keys = artist_keys(albums);
+    let mut artists: Vec<(String, &(u8, String))> = Vec::new();
     for album in albums {
-        if !artists
-            .iter()
-            .any(|a| fold_case(a) == fold_case(&album.artist))
-        {
-            artists.push(album.artist.clone());
+        let folded = fold_case(&album.artist);
+        if !artists.iter().any(|(a, _)| fold_case(a) == folded) {
+            artists.push((album.artist.clone(), &keys[&folded]));
         }
     }
-    artists.sort_by_cached_key(|name| (sort_key(name), name.clone()));
-    artists
+    artists.sort_by(|(a, x), (b, y)| x.cmp(y).then_with(|| a.cmp(b)));
+    artists.into_iter().map(|(name, _)| name).collect()
+}
+
+/// One sort key per artist (case folded), so all of an artist's albums stay together: the
+/// sort tag of the first of its albums that has one, else the name.
+fn artist_keys(albums: &[Album]) -> HashMap<String, (u8, String)> {
+    let mut keys: HashMap<String, ((u8, String), bool)> = HashMap::new();
+    for album in albums {
+        let tagged = album.artist_sort.is_some() && album.artist != UNKNOWN_ARTIST;
+        let key = keys
+            .entry(fold_case(&album.artist))
+            .or_insert_with(|| (artist_key(album), tagged));
+        if tagged && !key.1 {
+            *key = (artist_key(album), true);
+        }
+    }
+    keys.into_iter()
+        .map(|(name, (key, _))| (name, key))
+        .collect()
 }
 
 #[derive(Default)]
@@ -113,6 +160,108 @@ struct Building {
     artists: Vec<String>,
     compilation: bool,
     tracks: Vec<usize>,
+    years: Vec<u32>,
+    sort_tags: Vec<String>,
+}
+
+/// Rule 15: the year most tracks have, the earliest on a tie.
+fn album_year(years: &[u32]) -> Option<u32> {
+    let count = |y: u32| years.iter().filter(|&&x| x == y).count();
+    years
+        .iter()
+        .copied()
+        .min_by_key(|&y| (std::cmp::Reverse(count(y)), y))
+}
+
+/// The albums in the given order, as positions in `albums`.
+pub fn sorted(albums: &[Album], tracks: &[Track], sort: Sort) -> Vec<usize> {
+    let title = |a: &Album| title_key(&a.title);
+    let keys = artist_keys(albums);
+    let artist_key = |a: &Album| keys[&fold_case(&a.artist)].clone();
+    let mut order: Vec<usize> = (0..albums.len()).collect();
+    match sort {
+        Sort::Artist => order.sort_by_cached_key(|&i| (artist_key(&albums[i]), title(&albums[i]))),
+        Sort::Album => order.sort_by_cached_key(|&i| (title(&albums[i]), artist_key(&albums[i]))),
+        Sort::Year => order.sort_by_cached_key(|&i| {
+            let album = &albums[i];
+            (
+                album.year.is_none(),
+                std::cmp::Reverse(album.year),
+                artist_key(album),
+                title(album),
+            )
+        }),
+        Sort::RecentlyAdded => order.sort_by_cached_key(|&i| {
+            let album = &albums[i];
+            let earliest = |of: fn(&Track) -> Option<i64>| {
+                album
+                    .tracks
+                    .iter()
+                    .map(|&n| of(&tracks[n]).unwrap_or(i64::MAX))
+                    .min()
+            };
+            // A track the database has not stored yet is newer than any it has.
+            let first_seen = earliest(|t| t.first_seen_ms);
+            let file_date = earliest(|t| t.stamp.map(|s| s.modified_ns));
+            (
+                std::cmp::Reverse(first_seen),
+                std::cmp::Reverse(file_date),
+                artist_key(album),
+                title(album),
+            )
+        }),
+    }
+    order
+}
+
+/// "2 discs, 32 tracks, 2 h 4 min": the exact lengths added up, rounded once.
+pub fn totals(album: &Album, tracks: &[Track]) -> String {
+    let discs = {
+        let mut discs: Vec<u32> = album
+            .tracks
+            .iter()
+            .map(|&n| tracks[n].disc.unwrap_or(1))
+            .collect();
+        discs.sort();
+        discs.dedup();
+        discs.len()
+    };
+    let length: std::time::Duration = album.tracks.iter().map(|&n| tracks[n].length).sum();
+    let seconds = length.as_secs_f64().round() as u64;
+    let minutes = (seconds as f64 / 60.0).round() as u64;
+    let time = match (seconds, minutes) {
+        (0..60, _) => format!("{seconds} s"),
+        (_, 0..60) => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    };
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let tracks = count(album.tracks.len(), "track", "tracks");
+    match discs {
+        1 => format!("{tracks}, {time}"),
+        n => format!("{}, {tracks}, {time}", count(n, "disc", "discs")),
+    }
+}
+
+/// Album titles sort with case and accents ignored; unlike artists, "The" counts.
+fn title_key(title: &str) -> String {
+    title
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(fold_accent)
+        .collect()
+}
+
+/// Rule 14 for an album: its sort tag when it has one, else its artist name.
+fn artist_key(album: &Album) -> (u8, String) {
+    match &album.artist_sort {
+        Some(tag) if album.artist != UNKNOWN_ARTIST => {
+            let folded: String = tag.trim().to_lowercase().chars().map(fold_accent).collect();
+            (if is_latin(&folded) { 0 } else { 1 }, folded)
+        }
+        _ => sort_key(&album.artist),
+    }
 }
 
 /// Rule 6, for tracks that share one folder and one album title: the compilation flag on any
@@ -213,12 +362,14 @@ fn sort_key(name: &str) -> (u8, String) {
     let lower = name.trim().to_lowercase();
     let without_the = lower.strip_prefix("the ").unwrap_or(&lower);
     let folded: String = without_the.chars().map(fold_accent).collect();
-    // Latin-1, Latin Extended-A and -B, and Latin Extended Additional (Vietnamese and others).
-    let latin = folded
-        .chars()
+    (if is_latin(&folded) { 0 } else { 1 }, folded)
+}
+
+/// Latin-1, Latin Extended-A and -B, and Latin Extended Additional (Vietnamese and others).
+fn is_latin(text: &str) -> bool {
+    text.chars()
         .next()
-        .is_some_and(|c| matches!(c as u32, 0..=0x24F | 0x1E00..=0x1EFF));
-    (if latin { 0 } else { 1 }, folded)
+        .is_some_and(|c| matches!(c as u32, 0..=0x24F | 0x1E00..=0x1EFF))
 }
 
 /// The base letter of a Latin letter with an accent (U+00C0 to U+017F): from Unicode's
@@ -251,9 +402,7 @@ mod tests {
             disc: None,
             compilation: false,
             length: Duration::from_secs(4),
-            stamp: None,
-            embedded_art: None,
-            folder_art: None,
+            ..Track::default()
         }
     }
 
@@ -375,6 +524,8 @@ mod tests {
             compilation: false,
             tracks: vec![],
             art: None,
+            year: None,
+            artist_sort: None,
         };
         // Ở (U+1EDE) has a code point above Cyrillic, so only the Latin check puts it first.
         let sorted = album_artists(&[album("Беларусь"), album("Ở Đây"), album("Zed")]);
@@ -403,5 +554,57 @@ mod tests {
         assert_eq!(albums.len(), 1);
         assert_eq!(albums[0].artist, VARIOUS_ARTISTS);
         assert_eq!(albums[0].tracks, [0, 1]);
+    }
+
+    fn album(title: &str, artist: &str, sort: Option<&str>) -> Album {
+        Album {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            compilation: false,
+            tracks: vec![],
+            art: None,
+            year: None,
+            artist_sort: sort.map(str::to_string),
+        }
+    }
+
+    fn titles(albums: &[Album], sort: Sort) -> Vec<&str> {
+        sorted(albums, &[], sort)
+            .into_iter()
+            .map(|i| albums[i].title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn totals_just_under_an_hour_read_in_hours() {
+        let mut tracks = vec![track("/m/a.flac", "A", "X", None)];
+        tracks[0].length = Duration::from_secs(3580);
+        let album = Album {
+            tracks: vec![0],
+            ..album("X", "A", None)
+        };
+        assert_eq!(totals(&album, &tracks), "1 track, 1 h 0 min");
+        tracks[0].length = Duration::from_secs(3569);
+        assert_eq!(totals(&album, &tracks), "1 track, 59 min");
+    }
+
+    #[test]
+    fn unknown_artist_stays_last_even_with_a_sort_tag() {
+        let albums = [
+            album("U", UNKNOWN_ARTIST, Some("Aaa")),
+            album("Z", "Zed", None),
+        ];
+        assert_eq!(titles(&albums, Sort::Artist), ["Z", "U"]);
+    }
+
+    #[test]
+    fn one_tagged_album_gives_the_whole_artist_its_sort_key() {
+        let albums = [
+            album("B1", "The Band", None),
+            album("M", "Middle", None),
+            album("B2", "The Band", Some("Zzz Band")),
+        ];
+        assert_eq!(titles(&albums, Sort::Artist), ["M", "B1", "B2"]);
+        assert_eq!(album_artists(&albums), ["Middle", "The Band"]);
     }
 }

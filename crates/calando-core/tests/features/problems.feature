@@ -52,7 +52,7 @@ Feature: Library problems
 
     Scenario: A folder that cannot be opened does not change the file counts
       When I send Scan
-      Then a Scan finished event says 62 tracks, 3 failed
+      Then a Scan finished event says 71 tracks, 3 failed
       And the Failed problems include the folder "Misc/Locked Folder" with "No permission to open the folder"
 
     Scenario: The list is sorted by group, then by path

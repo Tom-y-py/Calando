@@ -11,6 +11,7 @@ mod art;
 pub mod config;
 pub mod control;
 mod convert;
+mod details;
 #[cfg(feature = "test-internals")]
 pub mod gain;
 #[cfg(not(feature = "test-internals"))]

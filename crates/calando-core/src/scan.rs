@@ -21,7 +21,7 @@ const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "flac", "m4a", "ogg", "oga", "opus",
 const IMAGE_NAMES: [&str; 2] = ["cover", "folder"];
 const IMAGE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Track {
     pub path: PathBuf,
     pub title: String,
@@ -41,6 +41,16 @@ pub struct Track {
     pub embedded_art: Option<String>,
     /// The cover or folder image in the track's folder.
     pub folder_art: Option<FolderArt>,
+    /// Spec rule 15: the year the date tag starts with.
+    pub year: Option<u32>,
+    /// Spec rule 16.
+    pub genres: Vec<String>,
+    /// Spec rule 14: the sort tags, used in place of the names when sorting.
+    pub album_artist_sort: Option<String>,
+    pub artist_sort: Option<String>,
+    /// When a scan first saw the file, in milliseconds since 1970; kept when the file is
+    /// retagged or moved. None until the database has stored the track.
+    pub first_seen_ms: Option<i64>,
 }
 
 /// An image file next to the audio files, as it was when it was hashed.
@@ -392,6 +402,10 @@ struct Tags {
     disc: Option<u32>,
     compilation: bool,
     picture: Option<Vec<u8>>,
+    year: Option<u32>,
+    genres: Vec<Text>,
+    album_artist_sort: Option<Text>,
+    artist_sort: Option<Text>,
 }
 
 #[derive(Debug)]
@@ -411,6 +425,9 @@ impl FileRead {
             .chain(&self.tags.artists)
             .chain(&self.tags.album)
             .chain(&self.tags.album_artist)
+            .chain(&self.tags.genres)
+            .chain(&self.tags.album_artist_sort)
+            .chain(&self.tags.artist_sort)
     }
 }
 
@@ -519,6 +536,13 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
         ..Tags::default()
     };
     for frame in tag {
+        // lofty reads TDRC, and a v2.3 TYER it upgrades, as a timestamp; "0000" gives year 0.
+        if let Frame::Timestamp(frame) = frame
+            && frame.id().as_str() == "TDRC"
+            && frame.timestamp.year != 0
+        {
+            tags.year = tags.year.or(Some(u32::from(frame.timestamp.year)));
+        }
         let Frame::Text(frame) = frame else { continue };
         // ID3v2.4 separates several values with a zero byte.
         let mut values = frame
@@ -534,6 +558,19 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
             "TRCK" => tags.number = leading_number(&frame.value),
             "TPOS" => tags.disc = leading_number(&frame.value),
             "TCMP" => tags.compilation = is_flag(&frame.value),
+            "TDRC" | "TYER" => tags.year = tags.year.or_else(|| year(&frame.value)),
+            // lofty turns ID3v1 genre numbers such as "(17)" into names.
+            "TCON" => {
+                let mut genres: Vec<&str> = tag.genres().into_iter().flatten().collect();
+                genres.retain(|v| !v.is_empty());
+                genres.dedup();
+                tags.genres = genres
+                    .into_iter()
+                    .map(|v| Text::from_lofty(v, frame.encoding))
+                    .collect();
+            }
+            "TSO2" => tags.album_artist_sort = values.next(),
+            "TSOP" => tags.artist_sort = values.next(),
             _ => {}
         }
     }
@@ -544,6 +581,15 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
 fn is_flag(value: &str) -> bool {
     let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// Spec rule 15: "1995" and "2003-05-12" give a year; "0000" and other text do not.
+fn year(value: &str) -> Option<u32> {
+    let digits = value.trim().get(..4)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || digits == "0000" {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// "3" and "3/10" both mean 3.
@@ -586,6 +632,23 @@ fn generic_tags(file: &TaggedFile) -> Tags {
             .get_string(ItemKey::FlagCompilation)
             .is_some_and(is_flag),
         picture,
+        year: tag
+            .get_string(ItemKey::RecordingDate)
+            .or_else(|| tag.get_string(ItemKey::Year))
+            .and_then(year),
+        genres: tag
+            .get_strings(ItemKey::Genre)
+            .filter(|s| !s.is_empty())
+            .map(unicode)
+            .collect(),
+        album_artist_sort: tag
+            .get_string(ItemKey::AlbumArtistSortOrder)
+            .filter(|s| !s.is_empty())
+            .map(unicode),
+        artist_sort: tag
+            .get_string(ItemKey::TrackArtistSortOrder)
+            .filter(|s| !s.is_empty())
+            .map(unicode),
     }
 }
 
@@ -642,6 +705,20 @@ fn finish_folder(
             stamp: file.stamp,
             embedded_art: file.embedded_art,
             folder_art: folder_art.clone(),
+            year: file.tags.year,
+            genres: file
+                .tags
+                .genres
+                .iter()
+                .map(|g| g.decode(encoding))
+                .collect(),
+            album_artist_sort: file
+                .tags
+                .album_artist_sort
+                .as_ref()
+                .map(|s| s.decode(encoding)),
+            artist_sort: file.tags.artist_sort.as_ref().map(|s| s.decode(encoding)),
+            first_seen_ms: None,
             path: file.path,
         });
     }

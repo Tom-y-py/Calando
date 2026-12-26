@@ -10,7 +10,9 @@ Feature: Albums and artists from messy tags
   compilation, and its tracks in order, each with disc, number, title and the
   track artist as shown (several artists joined with ", "). A track without a
   disc number counts as disc 1 when it has a track number. A spec album
-  without "compilation" means not a compilation; "art" is not compared.
+  without "compilation" means not a compilation; "art" is not compared. An
+  album is also compared on its year (rule 15): a spec album without "year"
+  must come out without one.
 
   The per-case step is strict: a case id not in the file, or a case with no
   album entries, fails it, and each album the case lists must equal exactly one
@@ -43,12 +45,13 @@ Feature: Albums and artists from messy tags
       | art-sources          | its albums only, so the whole library adds up; art is step 2.5        |
       | duplicates           | its albums only, so the whole library adds up; duplicates are step 2.6 |
       | track-order          | "3/10" means 3; a track with no number comes last                     |
+      | years-genres-sort    | the year from each tag format; the year most tracks have              |
 
   Scenario: Tracks with several artists are listed under each of them
     Then each track_artists entry's title names exactly one track of its case, listed under exactly those artists
 
   Scenario: The whole library has exactly the spec's albums
-    Then there are 31 albums holding 62 tracks, as the spec's library section says
+    Then there are 37 albums holding 71 tracks, as the spec's library section says
     And every album the spec lists comes out exactly once, and no other album comes out
 
   Scenario: Album artists in sort order

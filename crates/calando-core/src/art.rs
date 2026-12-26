@@ -54,12 +54,27 @@ pub fn read_image(path: &Path) -> Option<Vec<u8>> {
 /// thumbnails no art in the list uses, unless `clean` is false. `stopped` is asked before
 /// each thumbnail; when it says yes, nothing more is made or deleted. Art that cannot be
 /// read or decoded, or whose bytes no longer match its hash, gets no thumbnail; the next scan
-/// tries again. Only a folder that cannot be made or written is reported.
+/// tries again. Only a folder that cannot be made or written is reported. Gives the hashes of
+/// the thumbnails made, sorted, also those made before a write failed.
 pub fn make_thumbnails(
     folder: &Path,
     arts: &[Art],
     clean: bool,
     stopped: impl Fn() -> bool + Sync,
+) -> (Vec<String>, Result<(), String>) {
+    let made = std::sync::Mutex::new(Vec::new());
+    let result = write_thumbnails(folder, arts, clean, stopped, &made);
+    let mut made = made.into_inner().expect("thumbnails");
+    made.sort();
+    (made, result)
+}
+
+fn write_thumbnails(
+    folder: &Path,
+    arts: &[Art],
+    clean: bool,
+    stopped: impl Fn() -> bool + Sync,
+    new_thumbnails: &std::sync::Mutex<Vec<String>>,
 ) -> Result<(), String> {
     let failed = |e: std::io::Error| {
         format!(
@@ -99,6 +114,10 @@ pub fn make_thumbnails(
                 let part = folder.join(format!("{name}.{}.part", std::process::id()));
                 fs::write(&part, jpeg).map_err(failed)?;
                 fs::rename(&part, folder.join(name)).map_err(failed)?;
+                new_thumbnails
+                    .lock()
+                    .expect("thumbnails")
+                    .push(art.hash.clone());
             }
         };
         let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();

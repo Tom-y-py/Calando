@@ -25,7 +25,7 @@ from pathlib import Path
 
 import mutagen
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import APIC, ID3, TALB, TCMP, TIT2, TPE1, TPE2, TPOS, TRCK
+from mutagen.id3 import APIC, ID3, TALB, TCMP, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TSO2, TSOP
 from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
@@ -120,7 +120,8 @@ def id3_frames(tags, f, art):
         return values
 
     for key, frame in (("title", TIT2), ("artist", TPE1), ("album", TALB), ("album_artist", TPE2),
-                       ("track", TRCK), ("disc", TPOS)):
+                       ("track", TRCK), ("disc", TPOS), ("year", TDRC), ("genre", TCON),
+                       ("album_artist_sort", TSO2), ("artist_sort", TSOP)):
         if key in f:
             tags.add(frame(encoding=encoding, text=text(f[key])))
     if f.get("compilation"):
@@ -158,10 +159,22 @@ def tag_wav(path, f, art):
     audio.save(v2_version=version)
 
 
+VORBIS_KEYS = (("title", "title"), ("artist", "artist"), ("album", "album"),
+               ("album_artist", "albumartist"), ("track", "tracknumber"), ("disc", "discnumber"),
+               ("year", "date"), ("genre", "genre"), ("album_artist_sort", "albumartistsort"),
+               ("artist_sort", "artistsort"))
+MP4_KEYS = (("title", "\xa9nam"), ("artist", "\xa9ART"), ("album", "\xa9alb"), ("album_artist", "aART"),
+            ("year", "\xa9day"), ("genre", "\xa9gen"), ("album_artist_sort", "soaa"), ("artist_sort", "soar"))
+ID3_KEYS = (("title", "TIT2"), ("artist", "TPE1"), ("album", "TALB"), ("album_artist", "TPE2"),
+            ("track", "TRCK"), ("disc", "TPOS"), ("year", "TDRC"), ("genre", "TCON"),
+            ("album_artist_sort", "TSO2"), ("artist_sort", "TSOP"))
+CHECKED_KEYS = ("title", "artist", "album", "album_artist", "track", "disc", "year", "genre",
+                "album_artist_sort", "artist_sort")
+
+
 def vorbis_comments(f):
     comments = {}
-    for key, name in (("title", "title"), ("artist", "artist"), ("album", "album"),
-                      ("album_artist", "albumartist"), ("track", "tracknumber"), ("disc", "discnumber")):
+    for key, name in VORBIS_KEYS:
         if key in f:
             comments[name] = [str(v) for v in as_list(f[key])]
     if f.get("compilation"):
@@ -206,10 +219,9 @@ def tag_m4a(path, f, art):
     if f.get("tag") == "none":
         return
     audio = MP4(path)
-    for key, name in (("title", "\xa9nam"), ("artist", "\xa9ART"), ("album", "\xa9alb"),
-                      ("album_artist", "aART")):
+    for key, name in MP4_KEYS:
         if key in f:
-            audio[name] = as_list(f[key])
+            audio[name] = [str(v) for v in as_list(f[key])]
     if "track" in f:
         audio["trkn"] = [split_number(f["track"])]
     if "disc" in f:
@@ -278,8 +290,7 @@ def read_tags(path, f):
             return {}, 0
         encode_as = f.get("encode_as")
         out = {}
-        for key, frame in (("title", "TIT2"), ("artist", "TPE1"), ("album", "TALB"),
-                           ("album_artist", "TPE2"), ("track", "TRCK"), ("disc", "TPOS")):
+        for key, frame in ID3_KEYS:
             if frame in tags:
                 values = [str(v) for v in tags[frame].text]
                 if tags[frame].encoding == 0 and encode_as:
@@ -288,18 +299,14 @@ def read_tags(path, f):
         return out, len(tags.getall("APIC"))
     if ext == ".m4a":
         tags = MP4(path).tags or {}
-        out = {key: [str(v) for v in tags[name]] for key, name in
-               (("title", "\xa9nam"), ("artist", "\xa9ART"), ("album", "\xa9alb"), ("album_artist", "aART"))
-               if name in tags}
+        out = {key: [str(v) for v in tags[name]] for key, name in MP4_KEYS if name in tags}
         if "trkn" in tags:
             n, total = tags["trkn"][0]
             out["track"] = [f"{n}/{total}" if total else str(n)]
         return out, len(tags.get("covr", []))
     audio = {".flac": FLAC, ".ogg": OggVorbis, ".opus": OggOpus}[ext](path)
     tags = audio.tags or {}
-    out = {key: list(tags[name]) for key, name in
-           (("title", "title"), ("artist", "artist"), ("album", "album"), ("album_artist", "albumartist"),
-            ("track", "tracknumber"), ("disc", "discnumber")) if name in tags}
+    out = {key: list(tags[name]) for key, name in VORBIS_KEYS if name in tags}
     pictures = len(audio.pictures) if ext == ".flac" else len(tags.get("metadata_block_picture", []))
     return out, pictures
 
@@ -345,7 +352,7 @@ def check_file(f):
     tags, pictures = read_tags(path, f)
     if tag == "none":
         return [f"has tags {sorted(tags)}"] if tags or pictures else []
-    for key in ("title", "artist", "album", "album_artist", "track", "disc"):
+    for key in CHECKED_KEYS:
         if key in f and tags.get(key) != [str(v) for v in as_list(f[key])]:
             problems.append(f"{key} reads {tags.get(key)!r}")
         if key not in f and key in tags:

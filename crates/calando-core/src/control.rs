@@ -17,6 +17,10 @@ use crate::queue::{Previous, Queue};
 use crate::scan::{self, Library, Progress, Track};
 use crate::watch::{self, Watch, Watching};
 
+// What the window builds its pages from, for front-ends, which reach only this module.
+pub use crate::albums::{Album, Sort, group as albums, sorted, totals};
+pub use crate::details::{Details, album_format, read as details};
+
 /// Scan progress is sent at most this often, plus once at the start and once at the end.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// While a scan reads tags, the list so far is sent at most this often.
@@ -28,6 +32,13 @@ const PARTIAL_EVERY: Duration = Duration::from_secs(1);
 pub enum Command {
     Scan,
     Play(usize),
+    /// Plays `tracks` (track list numbers) from the one at `start`, the rest becoming "Next
+    /// from" under `name`: an album's title, "Tracks", "Search results".
+    PlayList {
+        name: String,
+        tracks: Vec<usize>,
+        start: usize,
+    },
     Pause,
     Resume,
     Next,
@@ -70,6 +81,9 @@ pub enum Event {
         failed: usize,
     },
     TrackListChanged(Arc<Vec<Track>>),
+    /// After every scan, once its thumbnails are made: the art hashes whose thumbnail is new,
+    /// so the window loads those again. Empty when no art changed.
+    ThumbnailsReady(Vec<String>),
     /// The whole problem list, sorted by group and then by path.
     ProblemsChanged(Arc<Vec<Problem>>),
     /// The number of the track now playing, in the latest track list.
@@ -128,6 +142,12 @@ pub struct QueueView {
     pub next_from_name: String,
     pub next_from: Vec<usize>,
     pub repeat: Repeat,
+}
+
+/// Where the thumbnail of the art with this hash is, in the art cache given to `start`; the
+/// file exists once a Thumbnails ready event has named the hash, or an earlier scan made it.
+pub fn thumbnail_file(art_cache: &Path, hash: &str) -> PathBuf {
+    art_cache.join(art::thumbnail_name(hash, art::THUMBNAIL_SIZE))
 }
 
 /// The name of "Next from" when a track is played from the whole track list.
@@ -238,6 +258,8 @@ enum Input {
     /// A finished scan, with its problems; whether its list must be sent (it differs from the
     /// list before the scan, or a partial list was sent); and whether the database now holds it.
     Scanned(Library, Vec<Problem>, bool, bool),
+    /// The scan thread made these thumbnails, named by art hash, and has finished.
+    ThumbnailsMade(Vec<String>),
     Quit,
 }
 
@@ -378,6 +400,7 @@ impl Core {
                     self.stored = stored;
                     self.scanned(library, problems, send_list);
                 }
+                Input::ThumbnailsMade(made) => self.thumbnails_made(made),
                 Input::Quit => {
                     if self.queue != Queue::default() {
                         self.save_queue();
@@ -547,6 +570,23 @@ impl Core {
                 }
                 let list = self.tracks.iter().map(|t| t.path.clone()).collect();
                 if let Some(path) = self.queue.start(ALL_TRACKS.to_string(), list, number) {
+                    self.play(&path);
+                }
+            }
+            Command::PlayList {
+                name,
+                tracks,
+                start,
+            } => {
+                let list: Option<Vec<PathBuf>> = tracks
+                    .iter()
+                    .map(|&n| self.tracks.get(n).map(|t| t.path.clone()))
+                    .collect();
+                let Some(list) = list.filter(|list| start < list.len()) else {
+                    self.send(Event::Error(format!("There is no track {start} in {name}")));
+                    return;
+                };
+                if let Some(path) = self.queue.start(name, list, start) {
                     self.play(&path);
                 }
             }
@@ -723,13 +763,18 @@ impl Core {
                     .filter(|folder| std::fs::read_dir(folder).is_err())
                     .map(|folder| folder.display().to_string())
                     .collect();
+                let mut library = library;
                 let saved = if !unreachable.is_empty() {
                     Err(format!(
                         "Could not open the music folder {}; the stored library was kept as it was",
                         unreachable.join(", ")
                     ))
                 } else if changed || found != known_found || !stored {
-                    database.save(&library.tracks, &found)
+                    database.save(&library.tracks, &found).map(|first_seen| {
+                        for (track, first_seen) in library.tracks.iter_mut().zip(first_seen) {
+                            track.first_seen_ms = Some(first_seen);
+                        }
+                    })
                 } else {
                     Ok(())
                 };
@@ -741,14 +786,6 @@ impl Core {
                     .into_iter()
                     .filter_map(|album| album.art)
                     .collect();
-                wait_before_thumbnails(hold.as_ref(), &stopped);
-                // Without every music folder, the albums of the missing one would look unused.
-                let made = art::make_thumbnails(&art_cache, &arts, unreachable.is_empty(), || {
-                    stopped.load(Ordering::Relaxed)
-                });
-                if let Err(message) = made {
-                    let _ = events.send(Event::Error(message));
-                }
                 let problems = problems::find(&library.tracks, &found);
                 let _ = input.send(Input::Scanned(
                     library,
@@ -756,24 +793,41 @@ impl Core {
                     changed || sent_partial,
                     stored,
                 ));
+                // After Scan finished, so a big library can be browsed while its art is made.
+                wait_before_thumbnails(hold.as_ref(), &stopped);
+                // Without every music folder, the albums of the missing one would look unused.
+                // The library is saved and shown by now, so a panic here costs only thumbnails.
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    art::make_thumbnails(&art_cache, &arts, unreachable.is_empty(), || {
+                        stopped.load(Ordering::Relaxed)
+                    })
+                }));
+                let made = match made {
+                    Ok((made, written)) => {
+                        if let Err(message) = written {
+                            let _ = events.send(Event::Error(message));
+                        }
+                        made
+                    }
+                    Err(panic) => {
+                        let reason = panic_reason(panic.as_ref());
+                        let _ = events.send(Event::Error(format!(
+                            "Album art thumbnails stopped because of an unexpected error ({reason})"
+                        )));
+                        Vec::new()
+                    }
+                };
+                let _ = input.send(Input::ThumbnailsMade(made));
             }));
             if let Err(panic) = scanned {
-                let reason = panic
-                    .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_default();
-                let _ = failed.send(Input::ScanFailed(reason));
+                let _ = failed.send(Input::ScanFailed(panic_reason(panic.as_ref())));
             }
         });
         self.scan = Some((stop, thread));
     }
 
+    /// The scan still runs until its thumbnails are made: a scan asked for meanwhile waits.
     fn scanned(&mut self, library: Library, problems: Vec<Problem>, send_list: bool) {
-        self.scanning = false;
-        if let Some((_, scan)) = self.scan.take() {
-            let _ = scan.join();
-        }
         let failed = library.failed.len();
         self.found = Found {
             failed: library.failed,
@@ -790,6 +844,14 @@ impl Core {
             tracks: self.tracks.len(),
             failed,
         });
+    }
+
+    fn thumbnails_made(&mut self, made: Vec<String>) {
+        self.scanning = false;
+        if let Some((_, scan)) = self.scan.take() {
+            let _ = scan.join();
+        }
+        self.send(Event::ThumbnailsReady(made));
         if std::mem::take(&mut self.scan_again) {
             self.scan();
         }
@@ -1013,6 +1075,14 @@ fn wait_at_hold(hold: Option<&ScanHold>, done: usize, stopped: &AtomicBool) {
         hold.filter(|h| !h.before_thumbnails && h.after == done),
         stopped,
     );
+}
+
+fn panic_reason(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }
 
 #[cfg(feature = "test-internals")]

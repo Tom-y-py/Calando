@@ -151,6 +151,12 @@ impl Core {
         });
         let finished = finished.expect("the scan finished within 30 s");
         self.seen.push(finished);
+        // Thumbnails are made after Scan finished; a scan is over once they are.
+        let made = self.wait_for(Duration::from_secs(30), |e| {
+            matches!(e, Event::ThumbnailsReady(_))
+        });
+        self.seen
+            .push(made.expect("the thumbnails were made within 30 s"));
     }
 
     pub(crate) fn number(&self, title: &str) -> usize {

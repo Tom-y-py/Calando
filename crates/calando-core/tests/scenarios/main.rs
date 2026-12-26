@@ -3,6 +3,7 @@ use cucumber::World;
 use world::Calando;
 
 mod art;
+mod browse;
 mod commands;
 mod config;
 mod errors;

@@ -71,7 +71,7 @@ Feature: Fast rescans
       And the title in "Tape Hiss/Neon Rain/02 Static Bloom.mp3" is changed to "Static Gloom" in place, keeping its modification time
       And the modification time of "Tape Hiss/Neon Rain/02 Static Bloom.mp3" is moved 10 s later
       And I send Scan
-      Then the list has 62 tracks
+      Then the list has 71 tracks
       And a track in it is called "Static Gloom"
       And a track in it is called "Lout"
       And a track in it is called "Flac"
@@ -121,8 +121,8 @@ Feature: Fast rescans
       Given the data folder "~/.local/share/calando" does not exist
       And the music folder is the messy test library
       When I send Scan
-      Then a Track list changed event arrives before the Scan finished event, listing fewer than 62 tracks
-      And the list has 62 tracks
+      Then a Track list changed event arrives before the Scan finished event, listing fewer than 71 tracks
+      And the list has 71 tracks
       And every Track list changed event lists its tracks in the same order as the list
 
     Scenario: A rescan keeps the unchanged tracks listed while it reads
@@ -131,9 +131,9 @@ Feature: Fast rescans
       When a copy of "Tape Hiss/Neon Rain" is added to the music folder as "aa New/Neon Rain"
       And a copy of "Tape Hiss/Neon Rain" is added to the music folder as "zz New/Neon Rain"
       And I send Scan
-      Then a Track list changed event before Scan finished lists exactly 65 tracks
-      And every Track list changed event until Scan finished lists at least 62 tracks
-      And the list has 68 tracks
+      Then a Track list changed event before Scan finished lists exactly 74 tracks
+      And every Track list changed event until Scan finished lists at least 71 tracks
+      And the list has 77 tracks
 
     Scenario: Scan progress counts every file, read or not
       Given the music folder is the messy test library
@@ -174,7 +174,7 @@ Feature: Fast rescans
       And the core is restarted
       Then a Track list changed event lists 3 tracks
       And a track in it is called "Static Bloom"
-      And the library database records schema version 7
+      And the library database records schema version 8
       When I send Scan
       Then the list has 3 tracks
       And a track in it is called "Static Gloom"

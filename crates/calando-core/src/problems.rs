@@ -279,6 +279,7 @@ mod tests {
             stamp: None,
             embedded_art: None,
             folder_art: None,
+            ..Track::default()
         }
     }
 

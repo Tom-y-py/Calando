@@ -4,13 +4,14 @@ use cucumber::{then, when};
 
 use crate::world::*;
 
-/// An album as the spec writes it: title, artist, compilation, and per track
-/// (disc, number, title, artist), with no disc or number for unnumbered tracks.
+/// An album as the spec writes it: title, artist, compilation, per track (disc, number,
+/// title, artist) with no disc or number for unnumbered tracks, and its year.
 type AlbumShape = (
     String,
     String,
     bool,
     Vec<(Option<i64>, Option<i64>, String, String)>,
+    Option<i64>,
 );
 
 pub(crate) fn spec() -> toml::Table {
@@ -62,7 +63,14 @@ fn spec_albums(case: &toml::Table) -> Vec<AlbumShape> {
                 .get("compilation")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            (text(a, "title"), text(a, "artist"), compilation, tracks)
+            let year = a.get("year").and_then(|v| v.as_integer());
+            (
+                text(a, "title"),
+                text(a, "artist"),
+                compilation,
+                tracks,
+                year,
+            )
         })
         .collect()
 }
@@ -92,6 +100,7 @@ impl Calando {
                     album.artist.clone(),
                     album.compilation,
                     rows,
+                    album.year.map(i64::from),
                 )
             })
             .collect()

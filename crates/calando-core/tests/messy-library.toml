@@ -58,7 +58,24 @@
 # 13. When a file has both ID3v1 and ID3v2 tags, ID3v2 wins.
 # 14. Artist sort: a leading "The " is ignored; case and accents are ignored;
 #     Latin names first, then other scripts in Unicode order; "Various
-#     artists" and "Unknown artist" last.
+#     artists" and "Unknown artist" last. Sort tags (design 14): an
+#     album's own album artist sort tag (ID3v2 TSO2, ALBUMARTISTSORT, MP4
+#     soaa) is used in place of the name when present; with no album artist
+#     tag, the track artist sort tag (TSOP, ARTISTSORT, soar) is. When the
+#     album's tracks disagree, the most common value wins, as for names (rule
+#     5). The "The " rule does not apply to a sort tag. Compilations ignore
+#     sort tags and stay "Various artists". (step 4.1, approved by the owner
+#     2026-12-26)
+# 15. Year: from the date tag (ID3v2.4 TDRC, ID3v2.3 TYER, Vorbis DATE, MP4
+#     ©day) when it starts with four digits ("1995", "2003-05-12"); "0000"
+#     and anything else count as no year. With several values the first
+#     counts. ID3v1 years and original-release dates (TDOR) are ignored. An
+#     album's year is the one most of its tracks have, the earliest on a tie;
+#     none when no track has one. (step 4.1, approved by the owner 2026-12-26)
+# 16. Genre: the genre tag; several values are kept apart, as artists are
+#     (rule 7). Read and stored in step 4.1 and checked by the search
+#     scenarios of step 4.2; not shown on cards. (step 4.1, approved by the
+#     owner 2026-12-26)
 #
 # ---------------------------------------------------------------------------
 # File fields: path (under test-data/messy/), title, artist (text or list),
@@ -67,7 +84,9 @@
 # default for MP3; "id3v1", "id3v2.3-latin1", "id3v2.3-utf16", "id3v1+id3v2",
 # "none"), encode_as (the bytes really written into a tag marked Latin-1:
 # "windows-1250", "windows-1251", "windows-1252", "utf-8"), content
-# ("garbage", "empty"), mode ("unreadable"). Loose files use kind = "image",
+# ("garbage", "empty"), mode ("unreadable"), year (the date tag as written),
+# genre (text or list), album_artist_sort, artist_sort. Albums may give their
+# expected year. Loose files use kind = "image",
 # "text", "link" or "folder" (an existing folder, for its mode).
 # ---------------------------------------------------------------------------
 
@@ -1221,29 +1240,207 @@ album = "Out of Order"
 reason = "No embedded art, no cover or folder image"
 
 # ===========================================================================
+[[case]]
+id = "years-genres-sort"
+what = "Year and genre tags in each tag format, an album whose tracks disagree on the year, and artist sort tags."
+
+[[case.file]]
+path = "Driftwood Choir/Still Water/01 Still Water.flac"
+title = "Still Water"
+artist = "Driftwood Choir"
+album = "Still Water"
+album_artist = "Driftwood Choir"
+track = "1"
+year = "1987"
+genre = "Jazz"
+
+[[case.file]]
+path = "Lantern Club/Paper Lanterns/01 Paper Lanterns.mp3"
+title = "Paper Lanterns"
+artist = "Lantern Club"
+album = "Paper Lanterns"
+album_artist = "Lantern Club"
+track = "1"
+year = "2003-05-12"
+genre = ["Electronic", "Ambient"]
+
+[[case.file]]
+path = "Saltmarsh/Grey Water/01 Ebb.mp3"
+title = "Ebb"
+artist = "Saltmarsh"
+album = "Grey Water"
+album_artist = "Saltmarsh"
+track = "1"
+tag = "id3v2.3-utf16"
+year = "1993"
+genre = "Rock"
+
+[[case.file]]
+path = "Saltmarsh/Grey Water/02 Flow.mp3"
+title = "Flow"
+artist = "Saltmarsh"
+album = "Grey Water"
+album_artist = "Saltmarsh"
+track = "2"
+tag = "id3v2.3-utf16"
+year = "1997"
+genre = "Rock"
+
+[[case.file]]
+path = "Saltmarsh/Grey Water/03 Slack.mp3"
+title = "Slack"
+artist = "Saltmarsh"
+album = "Grey Water"
+album_artist = "Saltmarsh"
+track = "3"
+tag = "id3v2.3-utf16"
+year = "1997"
+genre = "Rock"
+
+[[case.file]]
+path = "Saltmarsh/Grey Water/04 Turn.mp3"
+title = "Turn"
+artist = "Saltmarsh"
+album = "Grey Water"
+album_artist = "Saltmarsh"
+track = "4"
+tag = "id3v2.3-utf16"
+year = "1999"
+genre = "Rock"
+
+[[case.file]]
+path = "Orchid Static/Signal/01 Signal.m4a"
+title = "Signal"
+artist = "Orchid Static"
+album = "Signal"
+album_artist = "Orchid Static"
+track = "1"
+codec = "aac"
+year = "2011-02-01T08:00:00Z"
+genre = "Hip-Hop"
+
+[[case.file]]
+path = "DJ Kestrel/Updraft/01 Updraft.flac"
+title = "Updraft"
+artist = "DJ Kestrel"
+album = "Updraft"
+album_artist = "DJ Kestrel"
+album_artist_sort = "Kestrel, DJ"
+track = "1"
+
+[[case.file]]
+path = "Mr Wren/Nest/01 Nest.mp3"
+title = "Nest"
+artist = "Mr Wren"
+album = "Nest"
+artist_sort = "Wren, Mr"
+track = "1"
+
+[[case.album]]
+title = "Still Water"
+artist = "Driftwood Choir"
+art = "none"
+year = 1987
+tracks = [{ disc = 1, n = 1, title = "Still Water", artist = "Driftwood Choir" }]
+
+[[case.album]]
+title = "Paper Lanterns"
+artist = "Lantern Club"
+art = "none"
+year = 2003
+tracks = [{ disc = 1, n = 1, title = "Paper Lanterns", artist = "Lantern Club" }]
+
+[[case.album]]
+title = "Grey Water"
+artist = "Saltmarsh"
+art = "none"
+year = 1997  # 1993, 1997, 1997, 1999: neither the first nor the earliest track's year
+tracks = [
+  { disc = 1, n = 1, title = "Ebb", artist = "Saltmarsh" },
+  { disc = 1, n = 2, title = "Flow", artist = "Saltmarsh" },
+  { disc = 1, n = 3, title = "Slack", artist = "Saltmarsh" },
+  { disc = 1, n = 4, title = "Turn", artist = "Saltmarsh" },
+]
+
+[[case.album]]
+title = "Signal"
+artist = "Orchid Static"
+art = "none"
+year = 2011
+tracks = [{ disc = 1, n = 1, title = "Signal", artist = "Orchid Static" }]
+
+[[case.album]]
+title = "Updraft"
+artist = "DJ Kestrel"  # sorted as "Kestrel, DJ"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Updraft", artist = "DJ Kestrel" }]
+
+[[case.album]]
+title = "Nest"
+artist = "Mr Wren"  # no album artist tag: sorted by the track artist sort tag, "Wren, Mr"
+art = "none"
+tracks = [{ disc = 1, n = 1, title = "Nest", artist = "Mr Wren" }]
+
+[[case.problem]]
+group = "art"
+album = "Still Water"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Paper Lanterns"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Grey Water"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Signal"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Updraft"
+reason = "No embedded art, no cover or folder image"
+
+[[case.problem]]
+group = "art"
+album = "Nest"
+reason = "No embedded art, no cover or folder image"
+
+# ===========================================================================
 # The whole library, after every case above.
 [library]
-albums = 31
-tracks = 62
+albums = 37
+tracks = 71
 # Album artists in sort order (rule 14). Track-only artists (Kito in "Two
 # Voices", Salt & Pepper Duo) are listed under their own names too; this is the
 # album artist list on the Artists tab.
 artist_order = [
   "Ana Reyes",
   "Copper Kettle",
+  "Driftwood Choir",
   "Grüne Wiese",
   "Harbour Lights",
   "Jiří Kůň",
+  "DJ Kestrel",
   "Kito",
+  "Lantern Club",
   "Les Étoiles",
   "Los Niños del Mañana",
   "Mira Sol",
   "Night Ferry",
+  "Orchid Static",
   "Paper Moths",
   "The Quiet Hours",
+  "Saltmarsh",
   "Slow Orbit",
   "Tape Hiss",
   "Test Pattern",
+  "Mr Wren",
   "Žabí Hlasy",
   "Северный Ветер",
   "Тёплый Ветер",
