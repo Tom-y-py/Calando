@@ -22,6 +22,9 @@ Sizes are checked in pixels at a scale factor of 1.
 
 Needs xclip, to read what Copy path put on the clipboard.
 
+If Calando dies during the check, the exit signal is named and its core dump, if the kernel
+wrote one, is kept in target/ui-check-crash/.
+
 Run outside the sandbox (session D-Bus, X display, PipeWire). Build first:
 cargo build --release -p calando-desktop
 
@@ -30,7 +33,9 @@ cargo build --release -p calando-desktop
 
 import argparse
 import os
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -47,6 +52,7 @@ from audio import SINK, VirtualOutputs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / "target" / "release" / "calando"
+CRASH = ROOT / "target" / "ui-check-crash"
 FOLDER = ROOT / "test-data" / "sounds" / "gapless" / "flac"
 PLAYING = "Now playing: "
 ALBUM = "Gapless Sweep (flac)"
@@ -1340,6 +1346,26 @@ def add_albums(music, home):
             f.save()
 
 
+def cores_on():
+    resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+
+
+def exit_text(code):
+    if code < 0:
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            pass
+    return f"exit code {code}"
+
+
+def keep_cores(home):
+    for core in Path(home).glob("core*"):
+        CRASH.mkdir(parents=True, exist_ok=True)
+        shutil.move(core, CRASH / core.name)
+        print(f"core dump kept: {CRASH / core.name}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
@@ -1360,9 +1386,9 @@ def main():
         (Path(home) / "calando" / "config.toml").write_text(
             f'music_folders = ["{music}", "{broken}"]\n')
         env = dict(os.environ, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
-                   SLINT_BACKEND="winit-software")
+                   SLINT_BACKEND="winit-software", RUST_BACKTRACE="1")
         with VirtualOutputs((SINK,)), atspi.accessibility_enabled(), xtest.closed():
-            proc = subprocess.Popen([str(BINARY)], env=env)
+            proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
             try:
                 app = wait_for(lambda: own_app(proc.pid), 10)
                 if report("window registered with AT-SPI", app is not None):
@@ -1375,8 +1401,8 @@ def main():
                     proc.terminate()
                     proc.wait(timeout=10)
                 elif proc.returncode != 0:
-                    report("Calando kept running until Ctrl+Q", False,
-                           f"exit code {proc.returncode}")
+                    report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                    keep_cores(home)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)
