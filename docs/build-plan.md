@@ -221,7 +221,7 @@ From the earlier Phase 2 steps; listed here so no step forgets them.
 
 Steps approved by the owner 2026-12-25, with `rubato` and `symphonia-adapter-libopus`. The milestone 2 review loop (reviewer agents, report afterwards) carries on. The owner has no `.m4a` files but wants broad format support, so step 3.6 stays.
 
-Confirmed by the owner 2026-12-26: the step 3.1 Previous and repeat choices; the step 3.3 multichannel downmix scaled so it never clips; the step 3.4 choices (cube volume curve, start at 100% not muted, no boost without a peak tag, volume saved with the queue, Opus header gain applied) and its test change to "The first start reports nothing".
+Confirmed by the owner 2026-12-26: the step 3.1 Previous and repeat choices; the step 3.3 multichannel downmix scaled so it never clips; the step 3.4 choices (cube volume curve, start at 100% not muted, no boost without a peak tag, volume saved with the queue, Opus header gain applied) and its test change to "The first start reports nothing". Also confirmed 2026-12-26: the step 3.5 test change (the broken-file scenario wants the `Unplayable` event instead of `Error`, and "finished").
 
 ### Step 3.1: Queue in the core
 
