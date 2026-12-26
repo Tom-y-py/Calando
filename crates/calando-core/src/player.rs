@@ -297,12 +297,16 @@ fn watch_outputs(output: Arc<OutputWatch>, sink: Sink) {
 
 /// Whether an output someone can hear exists. With none left PipeWire offers a "Dummy
 /// Output" (auto_null) that plays into nothing; it and cpal's stand-ins for "the default
-/// output" do not count.
+/// output" do not count. cpal also lists the apps playing on PipeWire as outputs; real outputs
+/// differ from them by also offering capture of what they play.
 fn real_output_present() -> bool {
-    let Ok(devices) = cpal::default_host().output_devices() else {
+    let host = cpal::default_host();
+    let pipewire = host.id() == cpal::HostId::PipeWire;
+    let Ok(devices) = host.output_devices() else {
         return false;
     };
     devices
+        .filter(|d| !pipewire || d.supports_input())
         .filter_map(|d| d.id().ok())
         .any(|id| !matches!(id.id(), "sink_default" | "output_default" | "auto_null"))
 }
