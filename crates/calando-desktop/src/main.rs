@@ -1,6 +1,8 @@
+mod album;
 mod art;
 mod grid;
 mod history;
+mod info;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,20 +13,22 @@ use std::time::Duration;
 use calando_core::Track;
 use calando_core::config::{self, Env};
 use calando_core::control::{self, Command, Event, QueueView, Repeat};
-use slint::{ComponentHandle, Timer, TimerMode, Weak};
+use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, Field } from "src/ui.slint";
 }
 
+use album::{AlbumKey, AlbumPage};
 use grid::Grid;
 use history::{History, Visit};
 
-/// The pages of the main area. More come with the album page (step 4.6).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The pages of the main area.
+#[derive(Debug, Clone, PartialEq)]
 enum Page {
     Library,
+    Album(AlbumKey),
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -46,6 +50,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
+    ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
@@ -56,10 +61,79 @@ fn main() -> Result<(), slint::PlatformError> {
             c.send(command);
         }
     });
-    let c = core.clone();
+    let (c, w) = (core.clone(), app.as_weak());
     app.on_add_album(move |pos| {
         if let Some(command) = with_grid(|g| g.add_to_queue(pos as usize)).flatten() {
+            add_to_queue(&w.unwrap(), &c, command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_open_album(move |pos| {
+        let app = w.unwrap();
+        if let Some(key) = with_grid(|g| {
+            g.album_at(pos as usize)
+                .map(|a| album::key_of(&g.albums()[a]))
+        })
+        .flatten()
+        {
+            open(&app, Page::Album(key));
+        }
+    });
+    let w = app.as_weak();
+    app.on_open_library(move || open(&w.unwrap(), Page::Library));
+    let w = app.as_weak();
+    app.on_card_info(move |pos| {
+        let found = with_grid(|g| {
+            g.album_at(pos as usize)
+                .map(|a| (g.albums()[a].clone(), g.tracks().clone()))
+        });
+        if let Some(Some((album, tracks))) = found {
+            show_info(&w.unwrap(), move || info::album(&album, &tracks));
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_album_play_pause(move || {
+        if let Some(command) = with_album(|a| a.play_pause(&w.unwrap())).flatten() {
             c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_album_add(move || {
+        if let Some(command) = with_album(|a| a.add_all()).flatten() {
+            add_to_queue(&w.unwrap(), &c, command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_album_info(move || {
+        let found = with_album(|a| a.album().cloned()).flatten();
+        let tracks = with_grid(|g| g.tracks().clone());
+        if let (Some(album), Some(tracks)) = (found, tracks) {
+            show_info(&w.unwrap(), move || info::album(&album, &tracks));
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_play_track(move |row| {
+        let row = row as usize;
+        // A missing file cannot play: Enter shows its last known path instead, as in playlists.
+        if with_album(|a| a.is_missing(row)).unwrap_or(false) {
+            w.unwrap().invoke_track_info(row as i32);
+        } else if let Some(command) = with_album(|a| a.play_row(row)).flatten() {
+            c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_add_track(move |row| {
+        if let Some(command) = with_album(|a| a.add_row(row as usize)).flatten() {
+            add_to_queue(&w.unwrap(), &c, command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_track_info(move |row| {
+        let track = with_album(|a| a.track_of(row as usize))
+            .flatten()
+            .and_then(|t| with_grid(|g| g.tracks().get(t).cloned()).flatten());
+        if let Some(track) = track {
+            show_info(&w.unwrap(), move || info::track(&track));
         }
     });
     let w = app.as_weak();
@@ -113,23 +187,23 @@ fn main() -> Result<(), slint::PlatformError> {
             start_message_timer(w.clone());
         }
     });
-    let history = Rc::new(RefCell::new(History::<Page>::default()));
-    let leaving = || Visit {
-        page: Page::Library,
-        focus: 0,
-        scroll: 0.0,
-    };
-    let (h, w) = (history.clone(), app.as_weak());
+    let w = app.as_weak();
     app.global::<Input>().on_back(move || {
-        // With the Library the only page, there is nowhere to go yet (step 4.6).
-        let _ = h.borrow_mut().back(leaving());
-        update_history_buttons(&w.unwrap(), &h.borrow());
+        let app = w.unwrap();
+        let leaving = leaving(&app);
+        let to = NAV.with(|n| n.borrow_mut().history.back(leaving));
+        if let Some(to) = to {
+            arrive(&app, to, false);
+        }
     });
-    let (h, w) = (history.clone(), app.as_weak());
+    let w = app.as_weak();
     app.global::<Input>().on_forward(move || {
-        // With the Library the only page, there is nowhere to go yet (step 4.6).
-        let _ = h.borrow_mut().forward(leaving());
-        update_history_buttons(&w.unwrap(), &h.borrow());
+        let app = w.unwrap();
+        let leaving = leaving(&app);
+        let to = NAV.with(|n| n.borrow_mut().history.forward(leaving));
+        if let Some(to) = to {
+            arrive(&app, to, false);
+        }
     });
     app.on_quit(|| {
         let _ = slint::quit_event_loop();
@@ -161,10 +235,133 @@ fn main() -> Result<(), slint::PlatformError> {
 
 thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
+    static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
+    static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library });
+}
+
+struct Nav {
+    history: History<Page>,
+    page: Page,
 }
 
 fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
     GRID.with(|g| g.borrow_mut().as_mut().map(f))
+}
+
+fn with_album<R>(f: impl FnOnce(&mut AlbumPage) -> R) -> Option<R> {
+    ALBUM.with(|a| a.borrow_mut().as_mut().map(f))
+}
+
+/// The page shown, with its focus item and scroll position, for the history.
+fn leaving(app: &AppWindow) -> Visit<Page> {
+    let page = NAV.with(|n| n.borrow().page.clone());
+    let (focus, scroll) = match page {
+        Page::Library => (app.get_grid_focus(), app.get_grid_scroll()),
+        Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
+    };
+    Visit {
+        page,
+        focus,
+        scroll,
+    }
+}
+
+/// Opens a page, as a card or the sidebar does; the page shown goes into the history.
+fn open(app: &AppWindow, page: Page) {
+    if NAV.with(|n| n.borrow().page == page) {
+        return;
+    }
+    if let Page::Album(key) = &page
+        && with_grid(|g| album::find(g, key)).flatten().is_none()
+    {
+        return;
+    }
+    let leaving = leaving(app);
+    NAV.with(|n| n.borrow_mut().history.open(leaving));
+    let (focus, scroll) = match page {
+        // The Library keeps its own selected card and scroll position.
+        Page::Library => (app.get_grid_focus(), app.get_grid_scroll()),
+        Page::Album(_) => (-1, 0.0),
+    };
+    arrive(
+        app,
+        Visit {
+            page,
+            focus,
+            scroll,
+        },
+        true,
+    );
+}
+
+/// Shows the page of a visit. An album no longer in the library shows the Library instead.
+fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
+    let mut to = to;
+    if let Page::Album(key) = &to.page {
+        let shown =
+            with_grid(|g| album::find(g, key).map(|a| with_album(|page| page.show(app, g, a))))
+                .flatten();
+        if shown.is_none() {
+            to = Visit {
+                page: Page::Library,
+                focus: app.get_grid_focus(),
+                scroll: app.get_grid_scroll(),
+            };
+        }
+    }
+    let name = match to.page {
+        Page::Library => "library",
+        Page::Album(_) => "album",
+    };
+    app.invoke_show_page(name.into(), to.focus, to.scroll, fresh);
+    INFO_ASKED.set(INFO_ASKED.get() + 1);
+    NAV.with(|n| {
+        let mut n = n.borrow_mut();
+        n.page = to.page;
+        update_history_buttons(app, &n.history);
+    });
+}
+
+/// Sends Add to queue and confirms it in the status strip (docs/design.md section 14).
+fn add_to_queue(app: &AppWindow, core: &control::CoreHandle, command: Command) {
+    if let Command::AddToQueue(tracks) = &command {
+        let text = match tracks.len() {
+            1 => "Added 1 track to queue".to_string(),
+            n => format!("Added {} tracks to queue", thousands(n)),
+        };
+        app.set_message(text.into());
+        start_message_timer(app.as_weak());
+    }
+    core.send(command);
+}
+
+/// Reads the dialog's details on a thread of its own, as they open files, then shows it.
+/// Reading many files can take a while: a dialog whose answer comes after another request, a
+/// page change or focus leaving the main area is dropped.
+fn show_info(app: &AppWindow, read: impl FnOnce() -> info::Info + Send + 'static) {
+    let asked = INFO_ASKED.get() + 1;
+    INFO_ASKED.set(asked);
+    let w = app.as_weak();
+    std::thread::spawn(move || {
+        let info = read();
+        let _ = w.upgrade_in_event_loop(move |app| {
+            if app.get_dialog_open() || INFO_ASKED.get() != asked || !app.get_main_focused() {
+                return;
+            }
+            app.set_dialog_heading(info.heading.into());
+            let fields: Vec<Field> = info
+                .fields
+                .into_iter()
+                .map(|(label, value)| Field {
+                    label: label.into(),
+                    value: value.into(),
+                })
+                .collect();
+            app.set_dialog_fields(ModelRc::from(Rc::new(VecModel::from(fields))));
+            app.set_dialog_path(info.path.into());
+            app.set_dialog_open(true);
+        });
+    });
 }
 
 /// How long a status strip message stays (docs/design.md section 14).
@@ -173,6 +370,8 @@ const MESSAGE_TIME: Duration = Duration::from_secs(10);
 thread_local! {
     static MESSAGE_TIMER: Timer = Timer::default();
     static STRIP_HOVERED: Cell<bool> = const { Cell::new(false) };
+    /// Counts info dialog requests and page changes, so a late answer is known.
+    static INFO_ASKED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Clears the message after [`MESSAGE_TIME`]; a new start replaces the countdown. Hovering the
@@ -186,6 +385,38 @@ fn start_message_timer(window: Weak<AppWindow>) {
             if let Some(app) = window.upgrade() {
                 app.set_message("".into());
             }
+        })
+    });
+}
+
+/// A new track list while an album page is shown: its rows again, or the Library when the
+/// album is gone.
+fn refresh_album_page(app: &AppWindow) {
+    if !NAV.with(|n| matches!(n.borrow().page, Page::Album(_))) {
+        return;
+    }
+    let found = with_grid(|g| with_album(|a| a.refresh(app, g))).flatten();
+    if found != Some(true) {
+        let to = Visit {
+            page: Page::Library,
+            focus: app.get_grid_focus(),
+            scroll: app.get_grid_scroll(),
+        };
+        arrive(app, to, false);
+    }
+}
+
+/// Visits to albums no longer in the library go from the history.
+fn prune_history(app: &AppWindow) {
+    with_grid(|g| {
+        NAV.with(|n| {
+            let mut n = n.borrow_mut();
+            let current = n.page.clone();
+            n.history.retain(&current, |p| match p {
+                Page::Library => true,
+                Page::Album(key) => album::find(g, key).is_some(),
+            });
+            update_history_buttons(app, &n.history);
         })
     });
 }
@@ -237,6 +468,9 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                             g.set_tracks(&app, list);
                             g.set_playing(&app, None);
                         });
+                        with_album(|a| a.set_current(&app, None));
+                        refresh_album_page(&app);
+                        prune_history(&app);
                     })
                 }
                 Event::TrackChanged(number) => {
@@ -253,6 +487,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     Box::new(move |app| {
                         app.set_current(number as i32);
                         with_grid(|g| g.set_playing(&app, Some(number)));
+                        with_album(|a| a.set_current(&app, Some(number)));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
                         }
@@ -301,6 +536,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_window_title("Calando".into());
                         app.set_current(-1);
                         with_grid(|g| g.set_playing(&app, None));
+                        with_album(|a| a.set_current(&app, None));
                         app.set_position(0.0);
                         app.set_length(0.0);
                         app.set_can_play(false);

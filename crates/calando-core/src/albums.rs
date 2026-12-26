@@ -320,6 +320,12 @@ pub(crate) fn trimmed(text: &Option<String>) -> Option<&str> {
     text.as_deref().map(str::trim).filter(|t| !t.is_empty())
 }
 
+/// What tells albums apart (rules 4-9): title and artist with case ignored, so an album keeps
+/// it when a retag changes which spelling is shown.
+pub fn key(album: &Album) -> (String, String) {
+    (fold_case(&album.title), fold_case(&album.artist))
+}
+
 pub(crate) fn fold_case(text: &str) -> String {
     text.trim().to_lowercase()
 }

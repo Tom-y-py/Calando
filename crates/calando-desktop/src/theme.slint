@@ -48,6 +48,8 @@ export global Input {
     // Set by any key press and cleared by any click: the focus outline shows only while set.
     in-out property <bool> keyboard;
     in-out property <Region> region: Region.main;
+    // A dialog is open: nothing behind it may take focus.
+    in-out property <bool> modal;
     callback back();
     callback forward();
 

@@ -435,3 +435,84 @@ export component SidebarItem inherits Rectangle {
         Tip { text: root.name; }
     }
 }
+
+// A button with a text label, and an icon before it if given; `primary` is the accent one (Play).
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <Region> region;
+    out property <bool> has-focus: fs.has-focus;
+    callback clicked;
+    callback focused;
+    // Keys the button does not take itself.
+    callback key(KeyEvent) -> EventResult;
+
+    property <bool> has-icon: self.icon.width > 0;
+
+    height: Theme.button;
+    // Slint keeps the place of a hidden item in a layout.
+    width: !self.visible ? 0 : label.preferred-width + 2 * Theme.s3 + (root.has-icon ? Theme.icon + Theme.s1 : 0);
+    border-radius: Theme.button / 2;
+    background: root.primary
+        ? (ta.pressed ? Theme.text : Theme.accent)
+        : (ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent);
+    border-width: root.primary ? 0 : 1px;
+    border-color: Theme.control-edge;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s1;
+        alignment: center;
+        if root.has-icon: Image {
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            colorize: root.primary ? Theme.on-accent : Theme.text;
+            width: Theme.icon;
+            height: Theme.icon;
+            accessible-role: none;
+        }
+        label := Text {
+            text: root.text;
+            color: root.primary ? Theme.on-accent : Theme.text;
+            font-size: Theme.font-body;
+            font-weight: 700;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-action-default => { root.clicked(); }
+        focus-on-click: false;
+        focus-gained => {
+            Input.region = root.region;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: root.border-radius;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}

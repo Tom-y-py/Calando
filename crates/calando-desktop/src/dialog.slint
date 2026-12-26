@@ -1,0 +1,148 @@
+import { Theme, Input, Region } from "theme.slint";
+import { TextButton } from "widgets.slint";
+
+export struct Field {
+    label: string,
+    value: string,
+}
+
+// Album info and Track info (docs/design.md sections 2 and 14): a small dialog that blocks the
+// window until closed. Slint 1.19 has no dialog role, so screen readers get a group named for it.
+export component InfoDialog inherits Rectangle {
+    in property <string> heading;
+    in property <[Field]> fields;
+    // Track info only; an empty path hides it and Copy path.
+    in property <string> path;
+    callback close;
+
+    property <bool> copied;
+
+    // The first control: Copy path, or Close with no path.
+    public function focus-start() {
+        root.copied = false;
+        if root.path != "" {
+            copy.focus-it();
+        } else {
+            close.focus-it();
+        }
+    }
+
+    background: #000000a0;
+
+    // Takes every click, side buttons included, so nothing behind the dialog is reached.
+    TouchArea { }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            Input.keyboard = true;
+            if e.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            // Tab stays inside the dialog.
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                if root.path != "" && close.has-focus {
+                    copy.focus-it();
+                } else if root.path != "" {
+                    close.focus-it();
+                }
+                return accept;
+            }
+            reject
+        }
+        // Keys the buttons did not take stop here: the window's shortcuts wait.
+        key-pressed(e) => { accept }
+
+        box := Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(560px, root.width - 2 * Theme.s4);
+            height: layout.preferred-height;
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-card;
+            accessible-role: groupbox;
+            accessible-label: root.heading;
+
+            layout := VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s2;
+                Text {
+                    text: root.heading;
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+                for field in root.fields: HorizontalLayout {
+                    spacing: Theme.s3;
+                    Text {
+                        width: 120px;
+                        text: field.label;
+                        color: Theme.muted;
+                        accessible-role: none;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: field.value;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: field.label + ": " + field.value;
+                    }
+                }
+                if root.path != "": HorizontalLayout {
+                    spacing: Theme.s3;
+                    Text {
+                        width: 120px;
+                        text: "File";
+                        color: Theme.muted;
+                        accessible-role: none;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.path;
+                        color: Theme.text;
+                        wrap: char-wrap;
+                        accessible-role: text;
+                        accessible-label: "File: " + root.path;
+                    }
+                }
+                Rectangle { height: Theme.s1; }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    alignment: end;
+                    copy := TextButton {
+                        visible: root.path != "";
+                        region: Region.main;
+                        text: root.copied ? "Path copied" : "Copy path";
+                        clicked => {
+                            // TextInput is Slint's way to the clipboard.
+                            clipboard.text = root.path;
+                            clipboard.select-all();
+                            clipboard.copy();
+                            clipboard.clear-selection();
+                            root.copied = true;
+                        }
+                    }
+                    close := TextButton {
+                        text: "Close";
+                        region: Region.main;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+
+        clipboard := TextInput {
+            visible: false;
+            width: 0;
+            height: 0;
+            read-only: true;
+            accessible-role: none;
+        }
+    }
+}

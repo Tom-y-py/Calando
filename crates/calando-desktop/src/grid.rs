@@ -303,6 +303,24 @@ impl Grid {
         ))
     }
 
+    pub fn albums(&self) -> &[Album] {
+        &self.albums
+    }
+
+    pub fn tracks(&self) -> &Arc<Vec<Track>> {
+        &self.tracks
+    }
+
+    /// The place in `albums` of the card at `pos`.
+    pub fn album_at(&self, pos: usize) -> Option<usize> {
+        self.order.get(pos).copied()
+    }
+
+    /// The thumbnail, if it is in memory.
+    pub fn thumbnail(&self, hash: &str) -> Option<Image> {
+        self.cache.get(hash)
+    }
+
     pub fn art_report(&self) -> String {
         let s = self.cache.stats;
         format!(

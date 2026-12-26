@@ -133,7 +133,27 @@ fn write_thumbnails(
     Ok(())
 }
 
+/// The art decoded from its original at `size` px on its longer side, RGBA row by row, with
+/// its width and height: for big art such as the album page header (docs/design.md section 16).
+pub fn read_big(art: &Art, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let pixels = decoded(art)?
+        .resize(size, size, FilterType::Triangle)
+        .to_rgba8();
+    Some((pixels.width(), pixels.height(), pixels.into_raw()))
+}
+
 fn thumbnail(art: &Art) -> Option<Vec<u8>> {
+    let small = decoded(art)?
+        .resize(THUMBNAIL_SIZE, THUMBNAIL_SIZE, FilterType::Triangle)
+        .to_rgb8();
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), JPEG_QUALITY)
+        .encode_image(&small)
+        .ok()?;
+    Some(jpeg)
+}
+
+fn decoded(art: &Art) -> Option<image::DynamicImage> {
     let bytes = match &art.source {
         Source::Embedded(path) => scan::embedded_art(path)?,
         Source::Image(path) => read_image(path)?,
@@ -150,16 +170,7 @@ fn thumbnail(art: &Art) -> Option<Vec<u8>> {
         .with_guessed_format()
         .ok()?;
     reader.limits(limits);
-    let small = reader
-        .decode()
-        .ok()?
-        .resize(THUMBNAIL_SIZE, THUMBNAIL_SIZE, FilterType::Triangle)
-        .to_rgb8();
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), JPEG_QUALITY)
-        .encode_image(&small)
-        .ok()?;
-    Some(jpeg)
+    reader.decode().ok()
 }
 
 /// A thumbnail's pixels, RGBA row by row, with its width and height; `None` when the file is

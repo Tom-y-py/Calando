@@ -2,14 +2,37 @@ import { Theme, Input, Region } from "theme.slint";
 import { BottomBar, StatusStrip } from "bottombar.slint";
 import { IconButton, MenuButton, SearchField, SidebarItem } from "widgets.slint";
 import { AlbumGrid, Card, GridRow } from "grid.slint";
+import { AlbumPage, TrackRow } from "album.slint";
+import { InfoDialog, Field } from "dialog.slint";
 
-export { Input, Region, Card, GridRow }
+export { Input, Region, Card, GridRow, TrackRow, Field }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
     in property <int> album-count;
     in property <string> sort: "Artist";
     out property <int> grid-columns: grid.columns;
+    // The selected card, or -1 while the sort button has the grid's focus.
+    out property <int> grid-focus: grid.sort-focused ? -1 : grid.selected;
+    out property <length> grid-scroll: grid.scroll;
+    // The page in the main area: "library" or "album".
+    in-out property <string> page: "library";
+    in property <string> album-title;
+    in property <string> album-byline;
+    in property <string> album-totals;
+    in property <image> album-art;
+    in property <int> album-art-state;
+    in property <[TrackRow]> album-rows;
+    in property <bool> album-show-artist;
+    in property <bool> album-has-current;
+    out property <int> album-focus: album.focus-item;
+    out property <length> album-scroll: album.scroll;
+    // Focus is in the main area, so a page opened or restored takes it.
+    out property <bool> main-focused: Input.region == Region.main;
+    in-out property <bool> dialog-open;
+    in property <string> dialog-heading;
+    in property <[Field]> dialog-fields;
+    in property <string> dialog-path;
     // The track list number of the playing track.
     in property <int> current: -1;
     in property <image> track-art;
@@ -36,6 +59,15 @@ export component AppWindow inherits Window {
     in property <bool> can-forward;
     callback play-album(int);
     callback add-album(int);
+    callback open-album(int);
+    callback card-info(int);
+    callback open-library;
+    callback album-play-pause;
+    callback album-add;
+    callback album-info;
+    callback play-track(int);
+    callback add-track(int);
+    callback track-info(int);
     callback set-sort(string);
     callback rows-shown(int, int);
     callback columns-changed(int);
@@ -55,6 +87,7 @@ export component AppWindow inherits Window {
     property <bool> narrow: root.width < 1000px;
     property <bool> side-panel-open: root.panel-tab != "";
     property <bool> status-shown: root.status != "" || root.message != "";
+    changed dialog-open => { Input.modal = root.dialog-open; }
     // Slint drops the focus of a hidden or removed item, which leaves every key dead.
     changed side-panel-open => {
         if !root.side-panel-open && Input.region == Region.side-panel {
@@ -130,11 +163,7 @@ export component AppWindow inherits Window {
         } else if r == Region.sidebar {
             library.focus-it();
         } else if r == Region.main {
-            if root.album-count > 0 {
-                grid.focus-start();
-            } else {
-                keys.focus();
-            }
+            root.focus-page();
         } else if r == Region.side-panel {
             panel-heading.focus();
         } else if r == Region.status {
@@ -144,7 +173,54 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The item of the shown page that had focus last, or its start item.
+    function focus-page() {
+        Input.region = Region.main;
+        if root.page == "album" {
+            album.focus-last();
+        } else if root.album-count > 0 {
+            grid.focus-start();
+        } else {
+            keys.focus();
+        }
+    }
+
     init => { grid.focus-start(); }
+
+    // Shows a page with the focus item and scroll position of its visit; it takes focus when
+    // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
+    // album page starts on Play.
+    public function show-page(page: string, item: int, scroll: length, fresh: bool) {
+        let take = Input.region == Region.main && !root.dialog-open;
+        grid.close-menus();
+        album.close-menus();
+        root.page = page;
+        if page == "album" {
+            if fresh {
+                album.reset();
+                if take {
+                    album.focus-start();
+                }
+            } else {
+                album.restore(item, scroll, take);
+            }
+        } else {
+            grid.restore(item, scroll, take);
+            if take && root.album-count == 0 {
+                keys.focus();
+            }
+        }
+    }
+
+    // Rust made the album page's rows again for the same album.
+    public function album-rows-changed() {
+        album.rows-changed();
+    }
+
+    public function close-dialog() {
+        root.dialog-open = false;
+        root.focus-page();
+    }
 
     // Rust made the grid's rows again: a new album list, sort or width.
     public function grid-rows-changed(new-width: bool) {
@@ -165,7 +241,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open {
+            if menu.is-open || grid.menu-open || album.menu-open || root.dialog-open {
                 return reject;
             }
             if e.text == Key.F6 {
@@ -312,7 +388,8 @@ export component AppWindow inherits Window {
                         library := SidebarItem {
                             text: "Library";
                             icon: @image-url("/usr/share/icons/Adwaita/symbolic/places/folder-music-symbolic.svg");
-                            current: true;
+                            current: root.page == "library";
+                            activated => { root.open-library(); }
                             narrow: root.narrow;
                             moved(step) => {
                                 if step > 0 && root.problems > 0 {
@@ -343,17 +420,38 @@ export component AppWindow inherits Window {
                     accessible-role: AccessibleRole.main;
                     accessible-label: "Main area";
                     grid := AlbumGrid {
+                        visible: root.page == "library";
+                        active: self.visible;
                         rows: root.grid-rows;
                         count: root.album-count;
                         sort: root.sort;
-                        // Until the album page of step 4.6, opening a card plays the album.
-                        open(pos) => { root.play-album(pos); }
+                        open(pos) => { root.open-album(pos); }
                         play(pos) => { root.play-album(pos); }
                         add-to-queue(pos) => { root.add-album(pos); }
+                        info(pos) => { root.card-info(pos); }
                         set-sort(name) => { root.set-sort(name); }
                         rows-shown(first, last) => { root.rows-shown(first, last); }
                         columns-changed(n) => { root.columns-changed(n); }
                         emptied => { root.enter(Region.main); }
+                    }
+                    album := AlbumPage {
+                        visible: root.page == "album";
+                        active: self.visible;
+                        title: root.album-title;
+                        byline: root.album-byline;
+                        totals: root.album-totals;
+                        art: root.album-art;
+                        art-state: root.album-art-state;
+                        rows: root.album-rows;
+                        show-artist: root.album-show-artist;
+                        has-current: root.album-has-current;
+                        playing: root.playing;
+                        play-pause => { root.album-play-pause(); }
+                        add-to-queue => { root.album-add(); }
+                        album-info => { root.album-info(); }
+                        play-track(i) => { root.play-track(i); }
+                        add-track(i) => { root.add-track(i); }
+                        track-info(i) => { root.track-info(i); }
                     }
                 }
 
@@ -421,6 +519,18 @@ export component AppWindow inherits Window {
                 toggle-mute => { root.toggle-mute(); }
                 show-tab(tab) => { root.panel-tab = root.panel-tab == tab ? "" : tab; }
             }
+        }
+
+        if root.dialog-open: InfoDialog {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            heading: root.dialog-heading;
+            fields: root.dialog-fields;
+            path: root.dialog-path;
+            init => { self.focus-start(); }
+            close => { root.close-dialog(); }
         }
     }
 }

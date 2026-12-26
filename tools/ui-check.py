@@ -4,17 +4,23 @@
 Starts target/release/calando with a temporary config whose music folders are
 a copy of test-data/sounds/gapless/flac (four 30 s tracks, "Sweep part 1" to "4",
 artist "Calando Test", no art), six one-track albums made from it with art (see
-EXTRA), and a temporary folder holding one broken file, so the last scan has a
+EXTRA), 18 one-second albums with art that fill the grid past the screen
+(FILLERS), and a temporary folder holding one broken file, so the last scan has a
 failed file and the status strip stays. Sound goes to a silent PipeWire output.
-Keys are sent only while Calando's window is the active one. Until the album page
-of step 4.6, a track is reached by playing its album and pressing Next.
+Keys are sent only while Calando's window is the active one. A track is played
+from its row on the album page.
 
 Step 4.3 checks: landmarks and their F6 order, Back and Forward with no history,
 the Space rule, the search field keys, the window title, the narrow sidebar, the
 main menu and Ctrl+Q. Step 1.5 checks are kept: an album plays, Pause/Play, Next.
 Step 4.5 checks: the album grid's names, keys, sort, card menu and playing mark.
+Step 4.6 checks: the album page (start focus, Tab order, row names, Enter, q, the
+playing mark), Album info and Track info, Back and Forward by keys and by mouse
+buttons 8 and 9 over each region, and a page opened from the sidebar.
 
 Sizes are checked in pixels at a scale factor of 1.
+
+Needs xclip, to read what Copy path put on the clipboard.
 
 Run outside the sandbox (session D-Bus, X display, PipeWire). Build first:
 cargo build --release -p calando-desktop
@@ -56,9 +62,18 @@ EXTRA = [
     ("Harbor Elm", "Copper Sky", 2002, "993366"),
     ("Iris Fox", "Lantern Bay", 2004, "669933"),
 ]
+# Albums of one-second tracks, no year, by "Kestrel 01" to "19": by artist and by year they
+# come last, after the test album. The last has two discs, its second track by another artist.
+FILLERS = [(f"Kestrel {n:02d}", f"Filler {n:02d}", f"{(n * 37) % 256:02x}6699")
+           for n in range(1, 20)]
+GUEST = "Guest Singer"
+FILLER = [album for _, album, _ in FILLERS]
+LAST = FILLER[-1]
 BY_ARTIST = [ALBUM, "Zinc Hours", "Amber Road", "Quiet Field", "Morning Tide", "Copper Sky",
-             "Lantern Bay"]
+             "Lantern Bay", *FILLER]
 COLUMNS = 5
+# Full rows a Page Down moves at 1280 x 800.
+PAGE_ROWS = 2
 BUTTON = {"button", "push button"}
 LANDMARKS = ("Top bar", "Sidebar", "Main area", "Side panel", "Status", "Player")
 # The broken file is a failed file; the test album has no art, a second problem.
@@ -168,10 +183,10 @@ def checked(a):
 
 def pause_now(app):
     """Pause through the Pause button, so seek checks are exact and no track ends meanwhile."""
-    pause = button(app, "Pause")
+    pause = player_button(app, "Pause")
     if pause:
         atspi.do_action(pause, *atspi.OPERATE_ACTIONS)
-    return wait_for(lambda: button(app, "Play") is not None, 3)
+    return wait_for(lambda: player_button(app, "Play") is not None, 3)
 
 
 def card(app, album):
@@ -182,19 +197,46 @@ def focus_starts(app, prefix):
     return (focus_name(app) or "").startswith(prefix)
 
 
-def play_track(app, n):
-    """Plays the test album from its card, then Next until "Sweep part n" plays."""
-    found = wait_for(lambda: card(app, ALBUM), 5)
+def album_page(app, album):
+    """The album page's title, when that album's page is shown."""
+    return find(app, name="Album " + album)
+
+
+def open_album(app, album):
+    """Opens the album's page through its card's screen-reader action. Only cards on screen
+    can be reached, so the grid goes back to its start first if the card is not."""
+    if not wait_for(lambda: card(app, album), 2):
+        focus_region(app, "Main area")
+        send(app, "Home")
+    found = wait_for(lambda: card(app, album), 5)
     if found is None:
         return False
     atspi.do_action(found, *atspi.OPERATE_ACTIONS)
-    if not title_becomes(app, "Sweep part 1"):
+    return wait_for(lambda: album_page(app, album), 5) is not None
+
+
+def track_row(app, n):
+    return find(app, roles={"list item"}, prefix=f"{n}, Sweep part {n},")
+
+
+def back_to_library(app):
+    """Back through the Back button, until the grid shows again."""
+    back = wait_for(lambda: button(app, "Back") if enabled(button(app, "Back")) else None, 3)
+    if back is None:
         return False
-    for k in range(2, n + 1):
-        atspi.do_action(button(app, "Next"), *atspi.OPERATE_ACTIONS)
-        if not title_becomes(app, f"Sweep part {k}"):
-            return False
-    return True
+    atspi.do_action(back, *atspi.OPERATE_ACTIONS)
+    return wait_for(lambda: card(app, ALBUM) is not None, 5)
+
+
+def play_track(app, n):
+    """Plays "Sweep part n" from its row on the test album's page, then goes Back."""
+    if not open_album(app, ALBUM):
+        return False
+    row = wait_for(lambda: track_row(app, n), 5)
+    if row is None:
+        return False
+    atspi.do_action(row, *atspi.OPERATE_ACTIONS)
+    return title_becomes(app, f"Sweep part {n}") and back_to_library(app)
 
 
 def title_becomes(app, title, timeout=5):
@@ -202,7 +244,13 @@ def title_becomes(app, title, timeout=5):
 
 
 def play_button(app):
-    return find(app, roles=BUTTON, name="Pause") or find(app, roles=BUTTON, name="Play")
+    return player_button(app, "Pause") or player_button(app, "Play")
+
+
+def player_button(app, name):
+    """A bottom bar button: the album page has Play and Pause buttons of its own."""
+    player = landmark(app, "Player")
+    return find(player, roles=BUTTON, name=name) if player else None
 
 
 def window_title(app):
@@ -308,10 +356,18 @@ def check_playing(app):
     if not report("album card found by name", found is not None):
         return False
     error, how = operate(app, found)
-    if not report("album card started", error is None, error or how):
+    if not report("album card opens the album page",
+                  error is None and wait_for(lambda: album_page(app, ALBUM), 5) is not None,
+                  error or how):
         return False
+    row = wait_for(lambda: track_row(app, 1), 5)
+    if not report("the album page lists 'Sweep part 1'", row is not None):
+        return False
+    atspi.do_action(row, *atspi.OPERATE_ACTIONS)
     report("playing title shows the album's first track", title_becomes(app, "Sweep part 1"),
            f"title is {playing_title(app)!r}")
+    if not report("Back returns to the grid", back_to_library(app)):
+        return False
     check_now_playing(app)
     expected = f"Sweep part 1 - {ARTIST} - Calando"
     report("window title follows the playing track",
@@ -365,10 +421,10 @@ def check_space(app):
            f"title {playing_title(app)!r}, button {play_button(app).get_name()!r}")
 
     field = search_field(app)
-    focus_region(app, "Top bar")
+    # F6 into the top bar starts on Back or Forward once there is history.
+    send(app, "ctrl+l")
     if not wait_for(lambda: has(field, Atspi.StateType.FOCUSED), 2):
-        return report("F6 to the top bar moved focus to the search field", False,
-                      repr(focus_name(app)))
+        return report("Ctrl+L moved focus to the search field", False, repr(focus_name(app)))
     for k in ("a", "space", "b"):
         send(app, k)
     time.sleep(0.5)
@@ -400,6 +456,10 @@ def check_search_keys(app):
            field_text(field) == "/ab" and before == after == 3
            and has(field, Atspi.StateType.FOCUSED),
            f"text {field_text(field)!r}, caret {before} -> {after}")
+    # Alt+Left went Back a page if there was one; Alt+Right comes forward again.
+    send(app, "alt+Right")
+    report("Alt+Right from the field returns to the Library",
+           wait_for(lambda: find(app, name="Library, current page") is not None, 3))
     clear_field(app)
 
 
@@ -658,13 +718,17 @@ def check_messages(app, proc, folder):
         focus_region(app, "Main area")
         # On the last card: the grid keeps the selected place, not the album, so this card is
         # the one that keeps its album when an album above it goes.
+        if not report("Sweep part 1 started for the message checks", play_track(app, 1)):
+            return
+        focus_region(app, "Main area")
         send(app, "End")
-        on_last = wait_for(lambda: focus_starts(app, "Lantern Bay,"), 2)
+        on_last = wait_for(lambda: focus_starts(app, LAST + ","), 2)
         report("End focuses the last card", on_last, repr(focus_name(app)))
         before = focus_name(app)
-        message = "Skipped 01 Sweep part 1.flac: file is missing"
-        (folder / "01 Sweep part 1.flac").unlink()
-        atspi.do_action(card(app, ALBUM), *atspi.OPERATE_ACTIONS)
+        # Next to a file deleted a moment ago, before the folder watcher drops it.
+        message = "Skipped 02 Sweep part 2.flac: file is missing"
+        (folder / "02 Sweep part 2.flac").unlink()
+        atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
         shown = wait_for(lambda: find(app, name=message), 5)
         shown_at = time.time()
         report("a skipped file's message shows in the status strip", shown is not None)
@@ -680,16 +744,15 @@ def check_messages(app, proc, folder):
                wait_for(lambda: focus_name(app) == before, 2), repr(focus_name(app)))
         send(app, "Left")
         report("keys still move focus in the new grid",
-               wait_for(lambda: focus_starts(app, "Copper Sky,"), 2), repr(focus_name(app)))
+               wait_for(lambda: focus_starts(app, FILLER[-2] + ","), 2), repr(focus_name(app)))
         gone = wait_for(lambda: find(app, name=message) is None, 13)
         stayed = time.time() - shown_at
         report("the message stays about 10 s", gone and 9 <= stayed <= 11.5, f"{stayed:.1f} s")
 
-        message = "Skipped 03 Sweep part 3.flac: file is missing"
-        (folder / "03 Sweep part 3.flac").unlink()
-        atspi.do_action(card(app, ALBUM), *atspi.OPERATE_ACTIONS)
-        title_becomes(app, "Sweep part 2")
-        atspi.do_action(button(app, "Next"), *atspi.OPERATE_ACTIONS)
+        message = "Skipped 04 Sweep part 4.flac: file is missing"
+        title_becomes(app, "Sweep part 3")
+        (folder / "04 Sweep part 4.flac").unlink()
+        atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
         if report("a second skip message shows", wait_for(lambda: find(app, name=message), 5)):
             atspi.do_action(button(app, "Close message"), *atspi.OPERATE_ACTIONS)
             report("Close message removes it at once",
@@ -718,6 +781,22 @@ def check_strip_hides(app, broken):
            str(seen))
 
 
+def order_by_keys(app, expected):
+    """Album names card by card, Home then Right to the end: rows past the screen are only
+    made when scrolled to, so the whole grid cannot be read at once."""
+    if not wait_for(lambda: cards_in_order(app)[:1] == expected[:1], 3):
+        return cards_in_order(app)[:1]
+    focus_region(app, "Main area")
+    send(app, "Home")
+    wait_for(lambda: focus_starts(app, expected[0] + ","), 2)
+    names = [(focus_name(app) or "").split(",")[0]]
+    for _ in expected[1:]:
+        send(app, "Right")
+        wait_for(lambda: (focus_name(app) or "").split(",")[0] != names[-1], 2)
+        names.append((focus_name(app) or "").split(",")[0])
+    return names
+
+
 def cards_in_order(app):
     """Album card names as laid out: by row, then column."""
     main = landmark(app, "Main area")
@@ -741,12 +820,13 @@ def check_grid(app):
            card(app, ALBUM) is not None
            and card(app, ALBUM).get_name() in (f"{ALBUM}, {ARTIST}", f"{ALBUM}, {ARTIST}, playing"),
            repr(card(app, ALBUM) and card(app, ALBUM).get_name()))
-    report("sorted by artist at start", cards_in_order(app) == BY_ARTIST, str(cards_in_order(app)))
+    order = order_by_keys(app, BY_ARTIST)
+    report("sorted by artist at start", order == BY_ARTIST, str(order))
 
     focus_region(app, "Main area")
     moves = [("Home", ALBUM), ("Right", "Zinc Hours"), ("Down", BY_ARTIST[1 + COLUMNS]),
-             ("Up", "Zinc Hours"), ("Left", ALBUM), ("End", "Lantern Bay"), ("Home", ALBUM),
-             ("Page_Down", "Lantern Bay"), ("Page_Up", ALBUM)]
+             ("Up", "Zinc Hours"), ("Left", ALBUM), ("End", LAST), ("Home", ALBUM),
+             ("Page_Down", BY_ARTIST[COLUMNS * PAGE_ROWS]), ("Page_Up", ALBUM)]
     for key, album in moves:
         send(app, key)
         report(f"{key} moves to {album}", wait_for(lambda: focus_starts(app, album + ","), 2),
@@ -759,17 +839,17 @@ def check_grid(app):
         if report("the sort menu lists Year", year is not None):
             atspi.do_action(year, *atspi.OPERATE_ACTIONS)
             by_year = ["Amber Road", "Morning Tide", "Lantern Bay", "Zinc Hours", "Copper Sky",
-                       "Quiet Field", ALBUM]
-            report("Year sorts newest first, no year last",
-                   wait_for(lambda: cards_in_order(app) == by_year, 3), str(cards_in_order(app)))
+                       "Quiet Field", ALBUM, *FILLER]
+            order = order_by_keys(app, by_year)
+            report("Year sorts newest first, no year last", order == by_year, str(order))
             report("the button reads 'Sort by: Year'",
                    wait_for(lambda: button(app, "Sort by: Year") is not None, 2))
         atspi.do_action(button(app, "Sort by: Year"), *atspi.OPERATE_ACTIONS)
         artist = wait_for(lambda: find(app, roles={"list item"}, name="Artist"), 3)
         if artist:
             atspi.do_action(artist, *atspi.OPERATE_ACTIONS)
-        report("back to the artist order", wait_for(lambda: cards_in_order(app) == BY_ARTIST, 3),
-               str(cards_in_order(app)))
+        order = order_by_keys(app, BY_ARTIST)
+        report("back to the artist order", order == BY_ARTIST, str(order))
 
     focus_region(app, "Main area")
     send(app, "Home")
@@ -791,8 +871,8 @@ def check_grid(app):
            wait_for(lambda: button(app, "Pause") is not None, 2)
            and focus_starts(app, "Amber Road,"), repr(focus_name(app)))
     send(app, "Right")
-    send(app, "Return")
-    report("Enter on a card plays its album until the album page comes (step 4.6)",
+    send(app, "shift+Return")
+    report("Shift+Enter on the next card plays that album",
            title_becomes(app, "Quiet Field track"), repr(playing_title(app)))
     amber, quiet = card(app, "Amber Road"), card(app, "Quiet Field")
     report("only the playing album is marked", amber is not None and quiet is not None
@@ -801,8 +881,9 @@ def check_grid(app):
 
     send(app, "Menu")
     play_item = wait_for(lambda: find(app, roles={"list item"}, name="Play"), 3)
-    report("the menu key opens the card menu with Play and Add to queue",
+    report("the menu key opens the card menu with Play, Add to queue and Album info",
            play_item is not None and find(app, roles={"list item"}, name="Add to queue") is not None
+           and find(app, roles={"list item"}, name="Album info") is not None
            and focus_name(app) == "Play", repr(focus_name(app)))
     send(app, "Down")
     report("Down moves to Add to queue", wait_for(lambda: focus_name(app) == "Add to queue", 2),
@@ -814,11 +895,310 @@ def check_grid(app):
     pause_now(app)
 
 
+def main_button(app, name):
+    """A button of the page in the main area."""
+    main = landmark(app, "Main area")
+    return find(main, roles=BUTTON, name=name) if main else None
+
+
+def row_name(n, playing=False):
+    return f"{n}, Sweep part {n}, {ARTIST}, 30 seconds" + (", playing" if playing else "")
+
+
+def check_album_page(app):
+    pause_now(app)
+    focus_region(app, "Main area")
+    send(app, "Home")
+    if not report("focus on the test album's card", wait_for(lambda: focus_starts(app, ALBUM + ","), 2),
+                  repr(focus_name(app))):
+        return
+    send(app, "Return")
+    report("Enter on a card opens its album page",
+           wait_for(lambda: album_page(app, ALBUM), 3) is not None)
+    report("the grid is hidden on the album page", card(app, ALBUM) is None)
+    report("start focus on Play when opened from the grid",
+           wait_for(lambda: focus_name(app) == "Play" and focus_landmark(app) == "Main area", 2),
+           f"{focus_name(app)!r} in {focus_landmark(app)!r}")
+    for text in (ARTIST, "4 tracks, 2 min"):
+        report(f"header reads {text!r}", find(app, name=text) is not None)
+    names = [a.get_name() for a in atspi.find_all(landmark(app, "Main area"), roles={"list item"})]
+    report("track rows: number, title, artist, length", names == [row_name(n) for n in (1, 2, 3, 4)],
+           str(names))
+    report("no disc headers on a one-disc album", find(app, prefix="Disc ") is None)
+
+    order = ["Add to queue", "Album menu", row_name(1)]
+    seen = []
+    for _ in order:
+        send(app, "Tab")
+        wait_for(lambda: focus_name(app) != (seen[-1] if seen else "Play"), 2)
+        seen.append(focus_name(app))
+    report("Tab order: Play, Add to queue, Album menu, then the track list", seen == order, str(seen))
+    send(app, "shift+Tab")
+    report("Shift+Tab from the list goes back to the album menu button",
+           wait_for(lambda: focus_name(app) == "Album menu", 2), repr(focus_name(app)))
+    send(app, "Tab")
+    send(app, "Tab")
+    report("the track list is one Tab stop: the next Tab leaves the main area",
+           wait_for(lambda: focus_landmark(app) in ("Status", "Player"), 2), repr(focus_name(app)))
+    focus_region(app, "Main area")
+    report("F6 back into the main area returns to the row",
+           wait_for(lambda: focus_name(app) == row_name(1), 2), repr(focus_name(app)))
+
+    send(app, "Down")
+    report("Down moves to the next row", wait_for(lambda: focus_name(app) == row_name(2), 2),
+           repr(focus_name(app)))
+    send(app, "Return")
+    report("Enter plays from that track", title_becomes(app, "Sweep part 2"), repr(playing_title(app)))
+    report("the playing row says 'playing'",
+           wait_for(lambda: focus_name(app) == row_name(2, playing=True), 2), repr(focus_name(app)))
+    report("the album's Play button turns into Pause",
+           wait_for(lambda: main_button(app, "Pause") is not None, 2))
+    send(app, "End")
+    report("End moves to the last row", wait_for(lambda: focus_name(app) == row_name(4), 2),
+           repr(focus_name(app)))
+    send(app, "q")
+    report("q confirms 'Added 1 track to queue'",
+           wait_for(lambda: find(app, name="Added 1 track to queue"), 2) is not None)
+    atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
+    report("q put the track next in the queue", title_becomes(app, "Sweep part 4"),
+           repr(playing_title(app)))
+    send(app, "Home")
+    report("Home moves to the first row", wait_for(lambda: focus_name(app) == row_name(1), 2),
+           repr(focus_name(app)))
+    send(app, "Up")
+    report("Up from the first row goes to Play",
+           wait_for(lambda: focus_name(app) in ("Play", "Pause"), 2), repr(focus_name(app)))
+    send(app, "Down")
+    report("Down from Play goes to the track list",
+           wait_for(lambda: focus_name(app) == row_name(1), 2), repr(focus_name(app)))
+
+    add = main_button(app, "Add to queue")
+    if report("the album page's 'Add to queue' button", add is not None):
+        atspi.do_action(add, *atspi.OPERATE_ACTIONS)
+        report("Add to queue confirms 'Added 4 tracks to queue'",
+               wait_for(lambda: find(app, name="Added 4 tracks to queue"), 2) is not None)
+        played = []
+        for n in (1, 2, 3, 4):
+            atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
+            if title_becomes(app, f"Sweep part {n}"):
+                played.append(n)
+        report("Add to queue queued the whole album in order", played == [1, 2, 3, 4], str(played))
+    pause = main_button(app, "Pause")
+    if report("the album's Pause button while it plays", pause is not None):
+        atspi.do_action(pause, *atspi.OPERATE_ACTIONS)
+        report("the album's Pause pauses, and the button turns back into Play",
+               wait_for(lambda: player_button(app, "Play") is not None
+                        and main_button(app, "Play") is not None, 2))
+    pause_now(app)
+
+
+def dialog(app, heading):
+    return find(app, roles={"grouping", "panel"}, name=heading)
+
+
+def field(app, prefix):
+    a = find(app, prefix=prefix)
+    return a.get_name() if a else None
+
+
+def clipboard():
+    try:
+        return subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True,
+                              text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def check_dialogs(app):
+    focus_region(app, "Main area")
+    send(app, "End")
+    if not report("focus on the last row for Track info",
+                  wait_for(lambda: focus_starts(app, "4, Sweep part 4,"), 2), repr(focus_name(app))):
+        return
+    row = focus_name(app)
+    send(app, "ctrl+i")
+    box = wait_for(lambda: dialog(app, "Track info"), 3)
+    report("Ctrl+I on a row opens Track info", box is not None)
+    report("Track info shows the format",
+           (field(app, "Format: ") or "").startswith("Format: FLAC "), repr(field(app, "Format: ")))
+    path = field(app, "File: ")
+    report("Track info shows the file path",
+           path is not None and path.endswith("/music/04 Sweep part 4.flac"), repr(path))
+    report("focus starts on Copy path", wait_for(lambda: focus_name(app) == "Copy path", 2),
+           repr(focus_name(app)))
+    send(app, "Tab")
+    report("Tab moves to Close", wait_for(lambda: focus_name(app) == "Close", 2), repr(focus_name(app)))
+    send(app, "Tab")
+    report("Tab stays inside the dialog", wait_for(lambda: focus_name(app) == "Copy path", 2),
+           repr(focus_name(app)))
+    send(app, "Return")
+    report("Copy path puts the path on the clipboard",
+           wait_for(lambda: path and clipboard() == path[len("File: "):], 2), repr(clipboard()))
+    report("the button then reads 'Path copied'",
+           wait_for(lambda: focus_name(app) == "Path copied", 2), repr(focus_name(app)))
+    send(app, "alt+Left")
+    send(app, "space")
+    time.sleep(0.5)
+    report("while it is open, Alt+Left and Space reach nothing behind it",
+           dialog(app, "Track info") is not None and album_page(app, ALBUM) is not None
+           and player_button(app, "Play") is not None)
+    send(app, "Escape")
+    report("Escape closes Track info", wait_for(lambda: dialog(app, "Track info") is None, 2))
+    report("focus returns to the row", wait_for(lambda: focus_name(app) == row, 2),
+           repr(focus_name(app)))
+
+    send(app, "Menu")
+    report("the menu key on a row opens its menu on Add to queue",
+           wait_for(lambda: focus_name(app) == "Add to queue", 2), repr(focus_name(app)))
+    send(app, "Down")
+    send(app, "Return")
+    report("its Track info opens the dialog", wait_for(lambda: dialog(app, "Track info"), 3) is not None)
+    send(app, "Escape")
+    report("closing it returns focus to the row",
+           wait_for(lambda: dialog(app, "Track info") is None and focus_name(app) == row, 2),
+           repr(focus_name(app)))
+
+    send(app, "shift+Tab")
+    if not report("Shift+Tab to the album menu button",
+                  wait_for(lambda: focus_name(app) == "Album menu", 2), repr(focus_name(app))):
+        return
+    send(app, "Return")
+    report("the album menu opens on Album info", wait_for(lambda: focus_name(app) == "Album info", 2),
+           repr(focus_name(app)))
+    send(app, "Return")
+    report("Album info opens", wait_for(lambda: dialog(app, "Album info"), 3) is not None)
+    report("Album info shows the album's format",
+           (field(app, "Format: ") or "").startswith("Format: FLAC "), repr(field(app, "Format: ")))
+    report("Album info has no file path or Copy path",
+           field(app, "File: ") is None and button(app, "Copy path") is None)
+    report("focus starts on Close", wait_for(lambda: focus_name(app) == "Close", 2),
+           repr(focus_name(app)))
+    send(app, "Escape")
+    report("Escape returns focus to the album menu button",
+           wait_for(lambda: dialog(app, "Album info") is None and focus_name(app) == "Album menu", 2),
+           repr(focus_name(app)))
+    close = None
+    send(app, "shift+Tab")
+    send(app, "shift+Tab")
+    if wait_for(lambda: focus_name(app) == "Play", 2):
+        send(app, "ctrl+i")
+        close = wait_for(lambda: dialog(app, "Album info") and button(app, "Close"), 3)
+    report("Ctrl+I on Play opens Album info", close is not None, repr(focus_name(app)))
+    if close is not None:
+        atspi.do_action(close, *atspi.OPERATE_ACTIONS)
+        report("its Close button closes it and focus returns to Play",
+               wait_for(lambda: dialog(app, "Album info") is None and focus_name(app) == "Play", 2),
+               repr(focus_name(app)))
+
+
+def click_over(app, region, button_number):
+    area = landmark(app, region)
+    if area is None:
+        return False
+    e = extents(area)
+    if not has(frame(app), Atspi.StateType.ACTIVE):
+        raise NotActive(f"mouse button {button_number}")
+    xtest.move_pointer(e.x + e.width // 2, e.y + min(e.height // 2, 20))
+    time.sleep(0.1)
+    xtest.click_button(button_number)
+    time.sleep(0.1)
+    return True
+
+
+def check_history(app):
+    # On the test album's page, opened from its card, focus on Play and the fourth row selected,
+    # from the checks before.
+    send(app, "Down")
+    send(app, "Up")
+    if not report("focus on the third row before leaving the page",
+                  wait_for(lambda: focus_name(app) == row_name(3), 2), repr(focus_name(app))):
+        return
+    send(app, "alt+Left")
+    report("Alt+Left goes back to the grid, on the card the album was opened from",
+           wait_for(lambda: card(app, ALBUM) is not None and focus_starts(app, ALBUM + ","), 3),
+           repr(focus_name(app)))
+    forward = button(app, "Forward")
+    report("Forward is enabled after Back", forward is not None and enabled(forward))
+    send(app, "Right")
+    wait_for(lambda: focus_starts(app, "Zinc Hours,"), 2)
+    send(app, "alt+Right")
+    report("Alt+Right goes forward to the album, focus back on the third row",
+           wait_for(lambda: album_page(app, ALBUM) is not None and focus_name(app) == row_name(3), 3),
+           repr(focus_name(app)))
+    send(app, "alt+Left")
+    report("Back again lands on the card that had focus when the grid was left",
+           wait_for(lambda: focus_starts(app, "Zinc Hours,"), 3), repr(focus_name(app)))
+
+    send(app, "End")
+    if not report("End focuses the last card, far down the grid",
+                  wait_for(lambda: focus_starts(app, LAST + ","), 2), repr(focus_name(app))):
+        return
+    time.sleep(0.3)
+    y = extents(card(app, LAST)).y
+    send(app, "Return")
+    report("Enter opens the far card's album", wait_for(lambda: album_page(app, LAST), 3) is not None)
+    report("a two-disc album has disc headers",
+           find(app, name="Disc 1") is not None and find(app, name="Disc 2") is not None)
+    first, guest = f"1, {LAST} track, Kestrel 19, 1 second", f"1, {LAST} guest, {GUEST}, 1 second"
+    send(app, "Down")
+    report("Down from Play goes to the first disc's row",
+           wait_for(lambda: focus_name(app) == first, 2), repr(focus_name(app)))
+    send(app, "Down")
+    report("Down passes over the disc header to the second disc's row",
+           wait_for(lambda: focus_name(app) == guest, 2), repr(focus_name(app)))
+    for i, region in enumerate(("Top bar", "Sidebar", "Main area", "Status", "Player")):
+        if i > 0:
+            click_over(app, region, 9)
+            report(f"mouse button 9 over {region} goes forward to the album",
+                   wait_for(lambda: album_page(app, LAST) is not None, 3))
+        click_over(app, region, 8)
+        back = wait_for(lambda: card(app, LAST) is not None and focus_starts(app, LAST + ","), 3)
+        time.sleep(0.3)
+        same = back and extents(card(app, LAST)).y == y
+        report(f"mouse button 8 over {region}: back on the far card at the same scroll position",
+               back and same, f"focus {focus_name(app)!r}, y {card(app, LAST) and extents(card(app, LAST)).y} vs {y}")
+    xtest.move_pointer(0, 0)
+
+    send(app, "alt+Right")
+    wait_for(lambda: album_page(app, LAST) is not None, 3)
+    focus_region(app, "Sidebar")
+    library = find(app, name="Library")
+    if not report("on an album page the sidebar's Library is not the current page",
+                  library is not None and has(library, Atspi.StateType.FOCUSED), repr(focus_name(app))):
+        return
+    send(app, "Return")
+    report("Library opened from the sidebar shows the grid",
+           wait_for(lambda: card(app, LAST) is not None, 3))
+    report("focus stays in the sidebar", wait_for(lambda: focus_name(app) == "Library, current page", 2),
+           repr(focus_name(app)))
+    send(app, "alt+Left")
+    report("Back from it goes to the album page, focus still in the sidebar",
+           wait_for(lambda: album_page(app, LAST) is not None, 3) and focus_landmark(app) == "Sidebar",
+           repr(focus_name(app)))
+    send(app, "Return")
+    report("Library from the sidebar again", wait_for(lambda: card(app, LAST) is not None, 3))
+    focus_region(app, "Main area")
+    send(app, "Home")
+    wait_for(lambda: focus_starts(app, ALBUM + ","), 2)
+    send(app, "Tab")
+    report("Tab from a card skips the hidden album page",
+           wait_for(lambda: focus_landmark(app) in ("Status", "Player"), 2), repr(focus_name(app)))
+    focus_region(app, "Main area")
+    report("F6 back to the card", wait_for(lambda: focus_starts(app, ALBUM + ","), 2),
+           repr(focus_name(app)))
+    send(app, "ctrl+i")
+    report("Ctrl+I on a card opens Album info", wait_for(lambda: dialog(app, "Album info"), 3) is not None)
+    send(app, "Escape")
+    report("Escape returns focus to the card",
+           wait_for(lambda: dialog(app, "Album info") is None and focus_starts(app, ALBUM + ","), 2),
+           repr(focus_name(app)))
+
+
 def check_empty_list(app, folder):
     focus_region(app, "Main area")
     for f in folder.rglob("*.flac"):
         f.unlink()
-    emptied = wait_for(lambda: card(app, ALBUM) is None and card(app, "Lantern Bay") is None, 5)
+    emptied = wait_for(lambda: card(app, ALBUM) is None and card(app, LAST) is None, 5)
     report("the folder watcher empties the grid", emptied)
     send(app, "F6")
     report("F6 still moves focus after the grid empties",
@@ -833,9 +1213,11 @@ def check_narrow(app, window):
     xtest.resize(window, 900, 600)
     narrow = wait_for(lambda: extents(frame(app)).width <= 900 and sidebar_width() == 64, 5)
     report("at 900 px wide the sidebar shrinks to 64 px", narrow, f"{sidebar_width()} px")
+    sidebar = landmark(app, "Sidebar")
+    names = [a.get_name() for a in atspi.find_all(sidebar, roles={"list item"})] if sidebar else []
     report("narrow sidebar keeps its names",
            find(app, name="Library, current page") is not None
-           and find(app, name=PROBLEMS) is not None)
+           and find(app, name=PROBLEMS) is not None, str(names))
     xtest.resize(window, 1280, 800)
     wide = wait_for(lambda: sidebar_width() == 240, 5)
     report("back at 1280 px the sidebar is 240 px", wide, f"{sidebar_width()} px")
@@ -879,16 +1261,19 @@ def run_checks(app, proc, music, broken):
            wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
     try:
         check_regions(app)
+        check_no_history(app)
         check_empty_queue_space(app)
         if check_playing(app):
             check_space(app)
         check_grid(app)
+        check_album_page(app)
+        check_dialogs(app)
+        check_history(app)
         check_shortcuts(app)
         check_end_of_queue(app)
         check_seek_keys(app)
         check_search_keys(app)
         check_text_field_first(app)
-        check_no_history(app)
         check_wheel(app)
         check_panel(app)
         if window is not None:
@@ -923,6 +1308,36 @@ def add_albums(music, home):
         picture.data = art.read_bytes()
         f.add_picture(picture)
         f.save()
+    second = home / "second.flac"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "anullsrc=r=44100:cl=stereo", "-t", "1", str(second)], check=True)
+    for artist, album, colour in FILLERS:
+        art = home / f"{colour}.jpg"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=c=0x{colour}:s=300x300", "-frames:v", "1", str(art)], check=True)
+        folder = music / f"{artist} - {album}"
+        folder.mkdir()
+        tracks = [("01 Track.flac", f"{album} track", artist, None)]
+        if album == LAST:
+            tracks = [("1-01 Track.flac", f"{album} track", artist, "1/2"),
+                      ("2-01 Guest.flac", f"{album} guest", GUEST, "2/2")]
+        for name, title, track_artist, disc in tracks:
+            path = folder / name
+            shutil.copy(second, path)
+            f = FLAC(path)
+            f["title"] = title
+            f["artist"] = track_artist
+            f["albumartist"] = artist
+            f["album"] = album
+            f["tracknumber"] = "1/1"
+            if disc:
+                f["discnumber"] = disc
+            picture = Picture()
+            picture.type = 3
+            picture.mime = "image/jpeg"
+            picture.data = art.read_bytes()
+            f.add_picture(picture)
+            f.save()
 
 
 def main():
@@ -959,6 +1374,9 @@ def main():
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=10)
+                elif proc.returncode != 0:
+                    report("Calando kept running until Ctrl+Q", False,
+                           f"exit code {proc.returncode}")
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)
