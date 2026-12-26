@@ -145,6 +145,7 @@ fn restart_core_schema_8(world: &mut Calando) {
     world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_8);
 }
 
+#[given(expr = "the file of {string} is deleted")]
 #[when(expr = "the file of {string} is deleted")]
 fn delete_track_file(world: &mut Calando, title: String) {
     let core = world.core();

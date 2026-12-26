@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use calando_core::player::{Player, PlayerEvent};
+use calando_core::player::{FileProblem, Player, PlayerEvent};
 use cucumber::{given, then, when};
 
 use crate::world::*;
@@ -95,7 +95,7 @@ fn test_sound(world: &mut Calando, file: String) {
     world.playback = Some(Playback::new(sound_path(&file)));
 }
 
-fn sound_path(file: &str) -> PathBuf {
+pub(crate) fn sound_path(file: &str) -> PathBuf {
     let path = PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../test-data/sounds"
@@ -266,22 +266,66 @@ fn finished_within(world: &mut Calando, secs: u64) {
     assert_eq!(event, Some(PlayerEvent::Finished));
 }
 
-#[then("an error names the file, and no sound starts")]
+#[then("an error names the file, and \"finished\" follows without sound")]
 fn error_names_file(world: &mut Calando) {
     let playback = world.playback();
-    let name = playback
-        .sound
-        .file_name()
-        .expect("file name")
-        .to_string_lossy()
-        .into_owned();
     let event = playback.wait_for(Duration::from_secs(1), |e| {
-        matches!(e, PlayerEvent::Started | PlayerEvent::Error(_))
+        matches!(
+            e,
+            PlayerEvent::Started | PlayerEvent::Unplayable { .. } | PlayerEvent::Error(_)
+        )
     });
-    match event {
-        Some(PlayerEvent::Error(message)) => assert!(message.contains(&name), "error: {message}"),
-        other => panic!("wanted an error, got {other:?}"),
-    }
+    let wanted = PlayerEvent::Unplayable {
+        path: playback.sound.clone(),
+        problem: FileProblem::Unreadable,
+    };
+    assert_eq!(event, Some(wanted));
+    let event = playback.wait_for(Duration::from_secs(1), |e| {
+        matches!(
+            e,
+            PlayerEvent::Started | PlayerEvent::Finished | PlayerEvent::Error(_)
+        )
+    });
+    assert_eq!(event, Some(PlayerEvent::Finished));
     let started = playback.wait_for(Duration::from_millis(500), |e| *e == PlayerEvent::Started);
     assert_eq!(started, None);
+}
+
+#[given(expr = "the first half of the test sound {string}")]
+fn first_half(world: &mut Calando, file: String) {
+    let bytes = std::fs::read(sound_path(&file)).expect("read test sound");
+    let half = world.home.0.join("first-half.flac");
+    std::fs::write(&half, &bytes[..bytes.len() / 2]).expect("write half");
+    world.playback = Some(Playback::new(half));
+}
+
+#[then(expr = "within {int} s an error says the rest of the file is damaged")]
+fn rest_damaged(world: &mut Calando, secs: u64) {
+    let playback = world.playback();
+    let event = playback.wait_for(Duration::from_secs(secs), |e| {
+        matches!(
+            e,
+            PlayerEvent::Unplayable { .. } | PlayerEvent::Error(_) | PlayerEvent::Finished
+        )
+    });
+    let wanted = PlayerEvent::Unplayable {
+        path: playback.sound.clone(),
+        problem: FileProblem::Damaged,
+    };
+    assert_eq!(event, Some(wanted));
+}
+
+#[then(expr = "\"finished\" arrives {float} to {float} s after the sound started")]
+fn finished_after_start(world: &mut Calando, low: f64, high: f64) {
+    let playback = world.playback();
+    let started = playback.started.expect("sound started");
+    let event = playback.wait_for(Duration::from_secs_f64(high + 1.0), |e| {
+        matches!(e, PlayerEvent::Finished | PlayerEvent::Error(_))
+    });
+    assert_eq!(event, Some(PlayerEvent::Finished));
+    let took = started.elapsed().as_secs_f64();
+    assert!(
+        (low..=high).contains(&took),
+        "finished {took:.3} s after the sound started"
+    );
 }

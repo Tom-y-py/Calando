@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,12 @@ use crate::gain;
 /// Room for about 2.7 s at 48 kHz (the output is always stereo).
 const BUFFER_SAMPLES: usize = 1 << 18;
 const POSITION_EVERY: Duration = Duration::from_secs(1);
+/// How often the outputs are looked at while none is left.
+const OUTPUT_RETRY: Duration = Duration::from_secs(1);
+/// cpal reports a device change before PipeWire's device list shows it, so the outputs are
+/// looked at again this often, for `OUTPUT_SETTLE` after each change.
+const OUTPUT_RECHECK: Duration = Duration::from_millis(250);
+const OUTPUT_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
@@ -35,7 +41,28 @@ pub enum PlayerEvent {
     Advanced(PathBuf),
     Position(Duration),
     Finished,
+    /// A file could not be played, or stopped partway; `Finished` or `Advanced` follows, as
+    /// at the end of any file.
+    Unplayable {
+        path: PathBuf,
+        problem: FileProblem,
+    },
+    /// No audio output is left to play into, or the one in use broke. Sent with play
+    /// number 0: it is about the player, not one play.
+    OutputLost,
+    /// An audio output can be used again after `OutputLost`; also sent with play number 0.
+    OutputBack,
     Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileProblem {
+    Missing,
+    NoPermission,
+    /// It could not be opened as audio.
+    Unreadable,
+    /// It opened but broke partway; what came before was played.
+    Damaged,
 }
 
 /// Receives the player's events, with the number of the play they belong to.
@@ -52,16 +79,24 @@ pub struct Player {
     /// The factor the output multiplies by, as f32 bits; kept across plays.
     volume: Arc<AtomicU32>,
     levelling: Levelling,
+    output: Arc<OutputWatch>,
 }
 
 impl Player {
     pub fn new(sink: impl Fn(u64, PlayerEvent) + Send + Sync + 'static) -> Self {
+        let sink: Sink = Arc::new(sink);
+        let output = Arc::new(OutputWatch::default());
+        {
+            let (output, sink) = (output.clone(), sink.clone());
+            std::thread::spawn(move || watch_outputs(output, sink));
+        }
         Self {
-            sink: Arc::new(sink),
+            sink,
             plays: 0,
             session: None,
             volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             levelling: Levelling::Off,
+            output,
         }
     }
 
@@ -82,11 +117,41 @@ impl Player {
         self.plays += 1;
         let (sink, play) = (self.sink.clone(), self.plays);
         let events: Events = Arc::new(move |event| sink(play, event));
-        match Session::start(path, events.clone(), self.volume.clone(), self.levelling) {
+        self.output.check();
+        let started = Session::start(
+            path,
+            events.clone(),
+            self.volume.clone(),
+            self.levelling,
+            self.output.clone(),
+        );
+        match started {
             Ok(session) => self.session = Some(session),
-            Err(e) => events(PlayerEvent::Error(e)),
+            Err(StartError::File(problem)) => {
+                let path = path.to_path_buf();
+                events(PlayerEvent::Unplayable { path, problem });
+                events(PlayerEvent::Finished);
+            }
+            // A real output that refuses a stream is not a lost output: waiting for one to
+            // come back would retry every second for ever.
+            Err(StartError::Output(reason)) if self.output.present() => {
+                events(PlayerEvent::Error(format!("audio output: {reason}")))
+            }
+            Err(StartError::Output(_)) => {
+                self.output.broken();
+                events(PlayerEvent::OutputLost);
+            }
         }
         play
+    }
+
+    /// Makes the player act as if no audio output were left (`false`) or one had come back.
+    #[cfg(feature = "test-internals")]
+    pub fn pretend_output(&self, present: bool) {
+        let mut state = self.output.state.lock().expect("outputs");
+        state.pretend = Some(present);
+        state.checks += 1;
+        self.output.wake.notify_all();
     }
 
     pub fn pause(&mut self) {
@@ -126,6 +191,125 @@ impl Player {
     pub fn position(&self) -> Option<Duration> {
         self.session.as_ref().map(|s| s.shared.position())
     }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop();
+        // Not joined: it may be waiting on PipeWire, and closing must not wait with it.
+        self.output.state.lock().expect("outputs").quit = true;
+        self.output.wake.notify_all();
+    }
+}
+
+/// Tells the player when no audio output is left, and when one is back.
+#[derive(Default)]
+struct OutputWatch {
+    state: Mutex<WatchState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct WatchState {
+    /// Counts the requests to look at the outputs again.
+    checks: u64,
+    /// The output in use broke: it counts as lost whatever the outputs look like, and is
+    /// looked at again after a while.
+    broken: bool,
+    quit: bool,
+    #[cfg(feature = "test-internals")]
+    pretend: Option<bool>,
+}
+
+impl OutputWatch {
+    fn check(&self) {
+        self.state.lock().expect("outputs").checks += 1;
+        self.wake.notify_all();
+    }
+
+    fn broken(&self) {
+        self.state.lock().expect("outputs").broken = true;
+        self.wake.notify_all();
+    }
+
+    fn present(&self) -> bool {
+        #[cfg(feature = "test-internals")]
+        if let Some(present) = self.state.lock().expect("outputs").pretend {
+            return present;
+        }
+        real_output_present()
+    }
+}
+
+/// Looks at the outputs when asked to, again for a while after that, and every
+/// `OUTPUT_RETRY` while none is left, and reports the changes.
+fn watch_outputs(output: Arc<OutputWatch>, sink: Sink) {
+    let mut lost = false;
+    let mut seen = 0;
+    let mut settle_until = Instant::now();
+    loop {
+        let broken = {
+            let mut state = output.state.lock().expect("outputs");
+            loop {
+                if state.quit {
+                    return;
+                }
+                if state.broken || state.checks != seen {
+                    settle_until = Instant::now() + OUTPUT_SETTLE;
+                    break;
+                }
+                let wait = if Instant::now() < settle_until {
+                    Some(OUTPUT_RECHECK)
+                } else if lost {
+                    Some(OUTPUT_RETRY)
+                } else {
+                    None
+                };
+                match wait {
+                    Some(wait) => {
+                        let (next, waited) =
+                            output.wake.wait_timeout(state, wait).expect("outputs");
+                        state = next;
+                        if waited.timed_out() {
+                            break;
+                        }
+                    }
+                    None => state = output.wake.wait(state).expect("outputs"),
+                }
+            }
+            seen = state.checks;
+            std::mem::take(&mut state.broken)
+        };
+        let present = !broken && output.present();
+        if present == lost {
+            lost = !present;
+            sink(
+                0,
+                if lost {
+                    PlayerEvent::OutputLost
+                } else {
+                    PlayerEvent::OutputBack
+                },
+            );
+        }
+    }
+}
+
+/// Whether an output someone can hear exists. With none left PipeWire offers a "Dummy
+/// Output" (auto_null) that plays into nothing; it and cpal's stand-ins for "the default
+/// output" do not count.
+fn real_output_present() -> bool {
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return false;
+    };
+    devices
+        .filter_map(|d| d.id().ok())
+        .any(|id| !matches!(id.id(), "sink_default" | "output_default" | "auto_null"))
+}
+
+enum StartError {
+    File(FileProblem),
+    Output(String),
 }
 
 enum Command {
@@ -186,9 +370,10 @@ impl Session {
         events: Events,
         volume: Arc<AtomicU32>,
         levelling: Levelling,
-    ) -> Result<Self, String> {
-        let file = OpenFile::open(path, levelling)?;
-        let (device, rate) = output_device()?;
+        output: Arc<OutputWatch>,
+    ) -> Result<Self, StartError> {
+        let file = OpenFile::open(path, levelling).map_err(StartError::File)?;
+        let (device, rate) = output_device().map_err(StartError::Output)?;
         let shared = Arc::new(Shared {
             rate,
             levelling,
@@ -204,7 +389,15 @@ impl Session {
             boundary: Mutex::new(None),
         });
         let (producer, consumer) = RingBuffer::<f32>::new(BUFFER_SAMPLES);
-        let stream = open_output(&device, rate, consumer, shared.clone(), events.clone())?;
+        let stream = open_output(
+            &device,
+            rate,
+            consumer,
+            shared.clone(),
+            events.clone(),
+            output,
+        )
+        .map_err(StartError::Output)?;
         let (commands, received) = mpsc::channel();
         let path = path.to_path_buf();
         let decoder = {
@@ -251,9 +444,13 @@ struct OpenFile {
 }
 
 impl OpenFile {
-    fn open(path: &Path, levelling: Levelling) -> Result<Self, String> {
-        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        let file = File::open(path).map_err(|e| fail(&e))?;
+    fn open(path: &Path, levelling: Levelling) -> Result<Self, FileProblem> {
+        let file = File::open(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => FileProblem::Missing,
+            std::io::ErrorKind::PermissionDenied => FileProblem::NoPermission,
+            _ => FileProblem::Unreadable,
+        })?;
+        let fail = |_| FileProblem::Unreadable;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -266,32 +463,30 @@ impl OpenFile {
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .map_err(|e| fail(&e))?;
+            .map_err(fail)?;
         let track = format
             .default_track(TrackType::Audio)
-            .ok_or_else(|| fail(&"no audio track"))?;
+            .ok_or(FileProblem::Unreadable)?;
         let params = track
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or_else(|| fail(&"no audio codec parameters"))?;
-        let rate = params
-            .sample_rate
-            .ok_or_else(|| fail(&"unknown sample rate"))?;
+            .ok_or(FileProblem::Unreadable)?;
+        let rate = params.sample_rate.ok_or(FileProblem::Unreadable)?;
         // A broken header could claim gigahertz, which would make the resampler huge.
         if !(1..=768_000).contains(&rate) {
-            return Err(fail(&format!("unsupported sample rate {rate} Hz")));
+            return Err(FileProblem::Unreadable);
         }
         let layout = params
             .channels
             .clone()
             .filter(|c| c.count() > 0)
-            .ok_or_else(|| fail(&"unknown channels"))?;
+            .ok_or(FileProblem::Unreadable)?;
         let channels = layout.count();
         let header_gain = params.extra_data.as_deref().map_or(1.0, gain::opus_header);
         let decoder = codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .map_err(|e| fail(&e))?;
+            .map_err(fail)?;
         let (track_id, time_base) = (track.id, track.time_base);
         Ok(Self {
             format,
@@ -341,6 +536,7 @@ fn open_output(
     mut consumer: Consumer<f32>,
     shared: Arc<Shared>,
     events: Events,
+    output: Arc<OutputWatch>,
 ) -> Result<cpal::Stream, String> {
     let channels = OUT_CHANNELS;
     // The factor last used; a change fades from it to the new one over one block.
@@ -392,8 +588,14 @@ fn open_output(
                     .played
                     .fetch_add((available / channels) as u64, Ordering::AcqRel);
             },
-            move |err| {
-                events(PlayerEvent::Error(format!("audio output: {err}")));
+            move |err: cpal::Error| match err.kind() {
+                // PipeWire moved the sound to another output, perhaps the Dummy Output.
+                cpal::ErrorKind::DeviceChanged => output.check(),
+                cpal::ErrorKind::DeviceNotAvailable
+                | cpal::ErrorKind::StreamInvalidated
+                | cpal::ErrorKind::HostUnavailable => output.broken(),
+                cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied => {}
+                _ => events(PlayerEvent::Error(format!("audio output: {err}"))),
             },
             None,
         )
@@ -448,11 +650,23 @@ fn decode(
     let fail = |path: &Path, e: &dyn std::fmt::Display| {
         events(PlayerEvent::Error(format!("{}: {e}", path.display())))
     };
+    // What was decoded before the break plays; the file ends there.
+    let damaged = |path: &Path, frames: u64| {
+        events(PlayerEvent::Unplayable {
+            path: path.to_path_buf(),
+            problem: match frames {
+                0 => FileProblem::Unreadable,
+                _ => FileProblem::Damaged,
+            },
+        })
+    };
     // The file being decoded and the one the output plays differ between going on with the
     // next file and the output reaching it.
     let mut decoding = path.clone();
     let mut playing = path;
     let mut pushed: u64 = 0;
+    // Frames decoded from the file being decoded: a file that breaks before any is unreadable.
+    let mut file_frames: u64 = 0;
     let mut samples: Vec<f32> = Vec::new();
     let mut skip_frames: u64 = 0;
     let mut decoded_all = false;
@@ -480,12 +694,14 @@ fn decode(
                     decoding = playing.clone();
                     match OpenFile::open(&playing, shared.levelling) {
                         Ok(opened) => {
+                            file_frames = 0;
                             convert = opened.converter(shared.rate);
                             gains = Gains::new(opened.gain);
                             file = opened;
                         }
-                        Err(e) => {
-                            fail(&playing, &e);
+                        Err(problem) => {
+                            let path = playing.clone();
+                            events(PlayerEvent::Unplayable { path, problem });
                             pushed = end_here(&shared);
                             (decoded_all, ended) = (true, false);
                             // The converter holds the file gone on with; nothing may follow in it.
@@ -571,6 +787,7 @@ fn decode(
                     taken_version = version;
                     skip_frames = 0;
                     file = opened;
+                    file_frames = 0;
                     decoding = next;
                     decoded_all = false;
                     continue;
@@ -608,7 +825,11 @@ fn decode(
                 decoded_all = true;
                 continue;
             }
-            Err(e) => return fail(&decoding, &e),
+            Err(_) => {
+                damaged(&decoding, file_frames);
+                decoded_all = true;
+                continue;
+            }
         };
         if packet.track_id != file.track_id {
             continue;
@@ -616,12 +837,17 @@ fn decode(
         let decoded = match file.decoder.decode(&packet) {
             Ok(d) => d,
             Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => continue,
-            Err(e) => return fail(&decoding, &e),
+            Err(_) => {
+                damaged(&decoding, file_frames);
+                decoded_all = true;
+                continue;
+            }
         };
         let channels = file.channels;
         samples.resize(decoded.samples_interleaved(), 0.0);
         decoded.copy_to_slice_interleaved::<f32, _>(&mut samples[..]);
         let frames = samples.len() / channels;
+        file_frames += frames as u64;
         let skip = (skip_frames as usize).min(frames);
         skip_frames -= skip as u64;
         converted.clear();

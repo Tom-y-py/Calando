@@ -5,6 +5,7 @@ use world::Calando;
 mod art;
 mod commands;
 mod config;
+mod errors;
 mod grouping;
 mod library;
 mod playback;

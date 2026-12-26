@@ -11,7 +11,7 @@ use crate::art;
 use crate::config::Config;
 use crate::gain;
 use crate::library::Database;
-use crate::player::{Player, PlayerEvent};
+use crate::player::{FileProblem, Player, PlayerEvent};
 use crate::problems::{self, Found, Key, Problem};
 use crate::queue::{Previous, Queue};
 use crate::scan::{self, Library, Progress, Track};
@@ -56,6 +56,9 @@ pub enum Command {
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
+    /// Acts as if no audio output were left (`false`) or one had come back.
+    #[cfg(feature = "test-internals")]
+    PretendOutput(bool),
 }
 
 /// What the core tells a front-end.
@@ -286,6 +289,13 @@ struct Core {
     volume_changed: bool,
     /// A volume save failed and was reported; the next failures are not.
     volume_unsaved: bool,
+    /// Tracks that could not be played since a track last started; meeting one again means
+    /// none in the queue can be played.
+    skipped: HashSet<PathBuf>,
+    /// A play was asked for and its sound has not started yet.
+    starting: bool,
+    /// Losing the output paused the playing track; it goes on when an output comes back.
+    resume_when_back: bool,
 }
 
 impl Core {
@@ -332,6 +342,9 @@ impl Core {
             muted: false,
             volume_changed: false,
             volume_unsaved: false,
+            skipped: HashSet::new(),
+            starting: false,
+            resume_when_back: false,
         }
     }
 
@@ -353,6 +366,9 @@ impl Core {
         for input in inputs {
             match input {
                 Input::Command(command) => self.command(command),
+                Input::Player(_, event @ (PlayerEvent::OutputLost | PlayerEvent::OutputBack)) => {
+                    self.player_event(event)
+                }
                 Input::Player(play, event) if play == self.play => self.player_event(event),
                 Input::Player(..) => {}
                 Input::Partial(tracks) => self.set_tracks(tracks, false),
@@ -522,6 +538,8 @@ impl Core {
     fn command(&mut self, command: Command) {
         match command {
             Command::Scan => self.scan(),
+            #[cfg(feature = "test-internals")]
+            Command::PretendOutput(present) => self.player.pretend_output(present),
             Command::Play(number) => {
                 if number >= self.tracks.len() {
                     self.send(Event::Error(format!("There is no track {number}")));
@@ -533,6 +551,7 @@ impl Core {
                 }
             }
             Command::Pause => {
+                self.resume_when_back = false;
                 if self.state == State::Playing {
                     self.player.pause();
                     self.set_state(State::Paused);
@@ -540,6 +559,7 @@ impl Core {
                 }
             }
             Command::Resume => {
+                self.resume_when_back = false;
                 if self.state == State::Paused {
                     if self.loaded {
                         self.player.resume();
@@ -826,6 +846,7 @@ impl Core {
         if let Some(number) = self.number_of(path) {
             self.send(Event::TrackChanged(number));
         }
+        self.starting = true;
         self.play = self.player.play(path);
         if start > Duration::ZERO {
             self.player.seek(start);
@@ -838,6 +859,8 @@ impl Core {
     }
 
     fn stop_at_end(&mut self) {
+        self.skipped.clear();
+        self.starting = false;
         self.player.stop();
         self.loaded = false;
         self.position = Duration::ZERO;
@@ -871,39 +894,110 @@ impl Core {
     fn player_event(&mut self, event: PlayerEvent) {
         match event {
             // A new play always starts unpaused, even if the previous track was paused.
-            PlayerEvent::Started => self.set_state(State::Playing),
+            PlayerEvent::Started => {
+                self.starting = false;
+                self.skipped.clear();
+                self.set_state(State::Playing);
+            }
             PlayerEvent::Position(position) => {
                 self.position = position;
                 self.send(Event::Position(position));
             }
-            PlayerEvent::Advanced(path) => match self.queue.advance(true) {
-                Some(next) if next == path => {
-                    if let Some(number) = self.number_of(&path) {
-                        self.send(Event::TrackChanged(number));
+            PlayerEvent::Advanced(path) => {
+                self.skipped.clear();
+                match self.queue.advance(true) {
+                    Some(next) if next == path => {
+                        if let Some(number) = self.number_of(&path) {
+                            self.send(Event::TrackChanged(number));
+                        }
+                        self.position = Duration::ZERO;
+                        self.queue_changed();
                     }
-                    self.position = Duration::ZERO;
-                    self.queue_changed();
+                    // The queue changed after the player had gone on: play what it says now.
+                    Some(next) => self.play(&next),
+                    None => self.stop_at_end(),
                 }
-                // The queue changed after the player had gone on: play what it says now.
-                Some(next) => self.play(&next),
-                None => self.stop_at_end(),
-            },
+            }
             PlayerEvent::Finished => match self.queue.advance(true) {
+                Some(path) if self.skipped.contains(&path) => {
+                    self.stop_at_end();
+                    self.send(Event::Error(
+                        "Stopped: no track in the queue could be played".to_string(),
+                    ));
+                }
                 Some(path) => self.play(&path),
                 None => self.stop_at_end(),
             },
+            PlayerEvent::Unplayable { path, problem } => {
+                self.send(Event::Error(skipped_message(&path, problem)));
+                // A damaged file played its first part, so it can come round again.
+                if problem != FileProblem::Damaged {
+                    self.skipped.insert(path);
+                }
+            }
+            PlayerEvent::OutputLost => self.output_lost(),
+            PlayerEvent::OutputBack => {
+                let paused_by_loss = std::mem::take(&mut self.resume_when_back);
+                if paused_by_loss
+                    && self.state == State::Paused
+                    && !self.loaded
+                    && let Some(path) = self.queue.current().map(Path::to_path_buf)
+                {
+                    self.play_at(&path, self.position);
+                }
+            }
             PlayerEvent::Error(message) => {
                 self.send(Event::Error(message));
-                // A file that could not be opened leaves nothing playing; the queue keeps it
-                // until skipping broken files comes in step 3.5.
-                if self.player.position().is_none() {
+                // The play could not start: the track stays, paused, and Resume tries again.
+                if self.loaded && self.player.position().is_none() {
                     self.loaded = false;
-                    self.queue.playing = None;
-                    self.set_state(State::Stopped);
-                    self.queue_changed();
+                    self.starting = false;
+                    self.set_state(State::Paused);
                 }
             }
         }
+    }
+
+    /// Stops the player, so nothing plays unheard into PipeWire's Dummy Output, and keeps the
+    /// track paused where it was. Resume still plays: a wrong judgement must never lock
+    /// playback out.
+    fn output_lost(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        // Just after a play started the player has not reached its start yet.
+        if self.state == State::Playing
+            && let Some(position) = self.player.position()
+        {
+            self.position = position;
+        }
+        self.resume_when_back = self.state == State::Playing || self.starting;
+        self.starting = false;
+        self.player.stop();
+        // Events still on their way from the stopped play are dropped: play numbers start at 1.
+        self.play = 0;
+        self.loaded = false;
+        self.set_state(State::Paused);
+        self.store_queue();
+        if self.resume_when_back {
+            self.send(Event::Error(
+                "No audio output: paused until one comes back".to_string(),
+            ));
+        }
+    }
+}
+
+/// The status strip's message for a file that could not be played.
+fn skipped_message(path: &Path, problem: FileProblem) -> String {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    match problem {
+        FileProblem::Missing => format!("Skipped {name}: file is missing"),
+        FileProblem::NoPermission => format!("Skipped {name}: no permission to read the file"),
+        FileProblem::Unreadable => format!("Skipped {name}: file could not be read"),
+        FileProblem::Damaged => format!("Skipped the rest of {name}: file is damaged"),
     }
 }
 

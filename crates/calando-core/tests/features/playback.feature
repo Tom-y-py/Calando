@@ -63,10 +63,18 @@ Feature: Playback in the core
       When I play it
       Then sound starts within 0.5 s
 
-    Scenario: A file that cannot be played gives an error
+    Scenario: A file that cannot be played gives an error, then "finished"
       Given "Misc/broken.mp3" from the messy library
       When I play it
-      Then an error names the file, and no sound starts
+      Then an error names the file, and "finished" follows without sound
+
+    Scenario: A file cut short plays what it has, then reports "finished"
+      # The first half of a 10 s file: the FLAC reader stops with an error.
+      Given the first half of the test sound "seek/noise-48000-24.flac"
+      When I play it
+      Then sound starts within 0.5 s
+      And within 5 s an error says the rest of the file is damaged
+      And "finished" arrives 4.5 to 5.6 s after the sound started
 
   Rule: Any sample rate and channel count
 
