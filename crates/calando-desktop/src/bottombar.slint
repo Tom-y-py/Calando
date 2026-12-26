@@ -1,0 +1,532 @@
+import { Theme, Input, Region } from "theme.slint";
+import { FocusRing, IconButton, Tip } from "widgets.slint";
+
+export global Format {
+    // "1:23"
+    public pure function time(seconds: float) -> string {
+        let total = floor(max(seconds, 0));
+        let minutes = floor(total / 60);
+        let rest = total - minutes * 60;
+        return minutes + ":" + (rest < 10 ? "0" : "") + rest;
+    }
+}
+
+component Bar inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 1;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> dragging: ta.pressed && root.enabled;
+    out property <float> drag-value;
+    out property <bool> hovered: ta.has-hover && root.enabled;
+    out property <length> pointer-x: ta.mouse-x;
+    callback moved(float);
+    callback released(float);
+    callback key(KeyEvent) -> EventResult;
+    callback wheel(PointerScrollEvent) -> EventResult;
+
+    property <float> shown: root.dragging ? root.drag-value : root.value;
+    property <float> ratio: root.maximum > 0 ? clamp(root.shown / root.maximum, 0, 1) : 0;
+
+    height: 16px;
+
+    function value-at(x: length) -> float {
+        return clamp(x / max(root.width, 1px), 0, 1) * root.maximum;
+    }
+
+    Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.control-edge : Theme.selected;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.ratio;
+            border-radius: 2px;
+            background: !root.enabled ? Theme.faint : root.hovered || root.dragging ? Theme.accent : Theme.text;
+        }
+    }
+
+    if root.enabled && (root.hovered || root.dragging || fs.has-focus): Rectangle {
+        x: root.width * root.ratio - 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.text;
+    }
+
+    ta := TouchArea {
+        pointer-event(e) => {
+            Input.pointer(e);
+            if root.enabled && e.button == PointerEventButton.left {
+                if e.kind == PointerEventKind.down {
+                    root.drag-value = root.value-at(self.mouse-x);
+                    root.moved(root.drag-value);
+                } else if e.kind == PointerEventKind.up {
+                    root.released(root.drag-value);
+                }
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.drag-value = root.value-at(self.mouse-x);
+                root.moved(root.drag-value);
+            }
+        }
+        scroll-event(e) => {
+            if root.enabled {
+                return root.wheel(e);
+            }
+            reject
+        }
+    }
+
+    fs := FocusScope {
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained => { Input.region = Region.player; }
+        key-pressed(e) => { root.key(e) }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: 8px;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+// Jumps on release, not while dragging (docs/design.md section 14).
+component SeekBar inherits HorizontalLayout {
+    in property <float> position;
+    in property <float> length;
+    in property <bool> enabled;
+    callback seek(float);
+
+    property <float> shown: bar.dragging ? bar.drag-value : root.position;
+
+    spacing: Theme.s1;
+
+    Text {
+        width: 40px;
+        text: Format.time(root.shown);
+        color: Theme.muted;
+        font-size: Theme.font-small;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    bar := Bar {
+        y: (parent.height - self.height) / 2;
+        horizontal-stretch: 1;
+        value: root.position;
+        maximum: max(root.length, 1);
+        enabled: root.enabled;
+        label: Format.time(root.shown) + " of " + Format.time(root.length);
+        released(v) => { root.seek(v); }
+        key(e) => {
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                return reject;
+            }
+            if e.text == Key.RightArrow {
+                root.seek(min(root.position + 5, root.length));
+                return accept;
+            }
+            if e.text == Key.LeftArrow {
+                root.seek(max(root.position - 5, 0));
+                return accept;
+            }
+            if e.text == Key.Home {
+                root.seek(0);
+                return accept;
+            }
+            if e.text == Key.End {
+                root.seek(root.length);
+                return accept;
+            }
+            reject
+        }
+        // The wheel never seeks, so scrolling past the bar never jumps in a song.
+        wheel(e) => { reject }
+
+        if bar.hovered && !bar.dragging: Tip {
+            x: clamp(bar.pointer-x - self.width / 2, 0, bar.width - self.width);
+            y: -self.height - Theme.s0;
+            text: Format.time(bar.pointer-x / max(bar.width, 1px) * root.length);
+        }
+    }
+
+    Text {
+        width: 40px;
+        text: Format.time(root.length);
+        color: Theme.muted;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+component TrackInfo inherits Rectangle {
+    in property <bool> has-track;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+
+    property <string> by: root.artist == "" ? "" : " by " + root.artist;
+    property <string> from: root.album == "" ? "" : ", from " + root.album;
+    property <string> second-line: root.artist != "" && root.album != "" ? root.artist + " - " + root.album : root.artist + root.album;
+
+    accessible-role: groupbox;
+    accessible-label: root.has-track ? "Now playing: " + root.title + root.by + root.from : "Nothing playing";
+
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 56px;
+            height: 56px;
+            border-radius: Theme.radius-card;
+            background: Theme.hover;
+            Image {
+                source: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
+                colorize: Theme.muted;
+                width: 24px;
+                height: 24px;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.has-track ? root.title : "Nothing playing";
+                color: root.has-track ? Theme.text : Theme.muted;
+                font-size: Theme.font-body;
+                font-weight: root.has-track ? 700 : 400;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if root.has-track: Text {
+                text: root.second-line;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    if root.has-track: Tooltip {
+        Tip { text: root.second-line == "" ? root.title : root.title + "\n" + root.second-line; }
+    }
+}
+
+export component BottomBar inherits Rectangle {
+    in property <bool> has-track;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <bool> playing;
+    in property <bool> can-play;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <string> repeat: "off";
+    in property <float> position;
+    in property <float> length;
+    in property <int> volume: 100;
+    in property <bool> muted;
+    in property <string> panel-tab;
+    callback previous;
+    callback play-pause;
+    callback next;
+    callback cycle-repeat;
+    callback seek(float);
+    callback set-volume(int);
+    callback toggle-mute;
+    callback show-tab(string);
+
+    public function focus-start() {
+        if root.can-play {
+            play.focus-it();
+        } else {
+            repeat-button.focus-it();
+        }
+    }
+
+    height: Theme.bottombar-height;
+    background: Theme.raised-bg;
+    accessible-role: region;
+    accessible-label: "Player";
+
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s4;
+
+        TrackInfo {
+            width: 28%;
+            has-track: root.has-track;
+            title: root.title;
+            artist: root.artist;
+            album: root.album;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.s0;
+            HorizontalLayout {
+                alignment: center;
+                spacing: Theme.s2;
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-backward-symbolic.svg");
+                    name: "Previous";
+                    tip: "Previous (Ctrl+Left)";
+                    enabled: root.can-previous;
+                    region: Region.player;
+                    clicked => { root.previous(); }
+                }
+                play := IconButton {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: !root.can-play ? Theme.selected : Theme.accent;
+                    icon: root.playing
+                        ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg")
+                        : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
+                    on-accent: true;
+                    name: root.playing ? "Pause" : "Play";
+                    tip: root.playing ? "Pause (Space)" : "Play (Space)";
+                    enabled: root.can-play;
+                    region: Region.player;
+                    clicked => { root.play-pause(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-forward-symbolic.svg");
+                    name: "Next";
+                    tip: "Next (Ctrl+Right)";
+                    enabled: root.can-next;
+                    region: Region.player;
+                    clicked => { root.next(); }
+                }
+                repeat-button := IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: root.repeat == "one"
+                        ? @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-repeat-song-symbolic.svg")
+                        : @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-repeat-symbolic.svg");
+                    name: "Repeat: " + root.repeat;
+                    tip: "Repeat: " + root.repeat + " (Ctrl+R)";
+                    active: root.repeat != "off";
+                    badge: root.repeat == "one" ? "1" : "";
+                    region: Region.player;
+                    clicked => { root.cycle-repeat(); }
+                }
+            }
+            SeekBar {
+                position: root.position;
+                length: root.length;
+                enabled: root.has-track;
+                seek(v) => { root.seek(v); }
+            }
+        }
+
+        HorizontalLayout {
+            width: 28%;
+            alignment: end;
+            spacing: Theme.s1;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
+                name: "Now playing";
+                checkable: true;
+                checked: root.panel-tab == "now-playing";
+                region: Region.player;
+                clicked => { root.show-tab("now-playing"); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-list-symbolic.svg");
+                name: "Queue";
+                checkable: true;
+                checked: root.panel-tab == "queue";
+                region: Region.player;
+                clicked => { root.show-tab("queue"); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: root.muted || root.volume == 0
+                    ? @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-muted-symbolic.svg")
+                    : root.volume < 34
+                        ? @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-low-symbolic.svg")
+                        : root.volume < 67
+                            ? @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-medium-symbolic.svg")
+                            : @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-high-symbolic.svg");
+                name: root.muted ? "Unmute" : "Mute";
+                tip: root.muted ? "Unmute (Ctrl+M)" : "Mute (Ctrl+M)";
+                region: Region.player;
+                clicked => { root.toggle-mute(); }
+            }
+            Bar {
+                y: (parent.height - self.height) / 2;
+                width: 96px;
+                value: root.volume;
+                maximum: 100;
+                label: "Volume " + root.volume + " percent";
+                moved(v) => { root.set-volume(round(v)); }
+                released(v) => { root.set-volume(round(v)); }
+                key(e) => {
+                    if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                        return reject;
+                    }
+                    if e.text == Key.RightArrow || e.text == Key.UpArrow {
+                        root.set-volume(min(root.volume + 5, 100));
+                        return accept;
+                    }
+                    if e.text == Key.LeftArrow || e.text == Key.DownArrow {
+                        root.set-volume(max(root.volume - 5, 0));
+                        return accept;
+                    }
+                    if e.text == Key.Home {
+                        root.set-volume(0);
+                        return accept;
+                    }
+                    if e.text == Key.End {
+                        root.set-volume(100);
+                        return accept;
+                    }
+                    reject
+                }
+                wheel(e) => {
+                    if e.delta-y > 0 {
+                        root.set-volume(min(root.volume + 5, 100));
+                    } else if e.delta-y < 0 {
+                        root.set-volume(max(root.volume - 5, 0));
+                    }
+                    accept
+                }
+            }
+        }
+    }
+}
+
+// Shown while a scan runs, when the last scan had failed files, or while a message shows
+// (docs/design.md sections 1 and 14).
+export component StatusStrip inherits Rectangle {
+    // Scan progress, the failed-file count, or a notice that stays.
+    in property <string> text;
+    // What a screen reader hears on it: "Scanning, 4,210 of 20,000 files".
+    in property <string> spoken;
+    // 0 to 1 while a scan runs, otherwise below 0.
+    in property <float> progress: -1;
+    in property <string> message;
+    callback close-message;
+    callback hover(bool);
+
+    property <bool> hovered: hover.has-hover || close.hovered;
+    changed hovered => { root.hover(self.hovered); }
+    // Slint drops the focus of a hidden item, so focus moves to the part that stays. When both
+    // go the whole strip hides, and the window moves focus on.
+    changed message => {
+        if root.message == "" && root.text != "" && Input.region == Region.status && !left.has-focus {
+            left.focus();
+        }
+    }
+    changed text => {
+        if root.text == "" && root.message != "" && Input.region == Region.status {
+            close.focus-it();
+        }
+    }
+
+    public function focus-start() {
+        if root.text != "" {
+            left.focus();
+        } else {
+            close.focus-it();
+        }
+    }
+
+    background: Theme.raised-bg;
+    accessible-role: region;
+    accessible-label: "Status";
+
+    hover := TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s1;
+        spacing: Theme.s2;
+
+        left := FocusScope {
+            visible: root.text != "";
+            width: self.visible ? self.preferred-width : 0;
+            focus-on-click: false;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.spoken != "" ? root.spoken : root.text;
+            focus-gained => { Input.region = Region.status; }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Text {
+                    text: root.text;
+                    color: root.progress < 0 ? Theme.error : Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if root.progress >= 0: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 160px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.control-edge;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            if left.has-focus && Input.keyboard: Rectangle {
+                border-width: Theme.focus-width;
+                border-color: Theme.accent;
+                border-radius: Theme.radius-small;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        Text {
+            text: root.message;
+            color: Theme.text;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-live-region: polite;
+        }
+
+        close := IconButton {
+            visible: root.message != "";
+            y: (parent.height - self.height) / 2;
+            width: self.visible ? 24px : 0;
+            height: 24px;
+            icon: @image-url("/usr/share/icons/Adwaita/symbolic/ui/window-close-symbolic.svg");
+            name: "Close message";
+            region: Region.status;
+            clicked => { root.close-message(); }
+        }
+    }
+}

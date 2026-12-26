@@ -21,6 +21,7 @@ cargo build --release -p calando-desktop
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,16 +31,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atspi  # noqa: E402
 import xtest  # noqa: E402
-from atspi import Atspi, find, operate, report, states, wait_for  # noqa: E402
+from atspi import Atspi, GLib, find, operate, report, states, wait_for  # noqa: E402
 from audio import SINK, VirtualOutputs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / "target" / "release" / "calando"
 FOLDER = ROOT / "test-data" / "sounds" / "gapless" / "flac"
-PLAYING = "Playing: "
+PLAYING = "Now playing: "
+ALBUM = "Gapless Sweep (flac)"
 ARTIST = "Calando Test"
 BUTTON = {"button", "push button"}
-LANDMARKS = ("Top bar", "Sidebar", "Main area", "Status", "Player")
+LANDMARKS = ("Top bar", "Sidebar", "Main area", "Side panel", "Status", "Player")
 # The broken file is a failed file; the test album has no art, a second problem.
 PROBLEMS = "Problems, 2"
 STATUS = "1 file failed"
@@ -114,8 +116,51 @@ def enabled(a):
 
 
 def playing_title(app):
-    label = find(app, prefix=PLAYING)
-    return label.get_name()[len(PLAYING):] if label else None
+    group = find(app, prefix=PLAYING)
+    return group.get_name()[len(PLAYING):].split(" by ")[0] if group else None
+
+
+def button(app, name):
+    return find(app, roles=BUTTON | {"toggle button"}, name=name)
+
+
+def seek_bar(app):
+    return next((a for a in atspi.find_all(app, roles={"slider"}) if " of " in (a.get_name() or "")),
+                None)
+
+
+def seek_seconds(app):
+    """The seek bar's position in seconds, from its name "1:23 of 4:56"."""
+    bar = seek_bar(app)
+    if bar is None:
+        return None
+    minutes, seconds = bar.get_name().split(" of ")[0].split(":")
+    return int(minutes) * 60 + int(seconds)
+
+
+def volume_name(app):
+    bar = find(app, roles={"slider"}, prefix="Volume ")
+    return bar.get_name() if bar else None
+
+
+def checked(a):
+    return a is not None and (has(a, Atspi.StateType.CHECKED) or has(a, Atspi.StateType.PRESSED))
+
+
+def pause_now(app):
+    """Pause through the Pause button, so seek checks are exact and no track ends meanwhile."""
+    pause = button(app, "Pause")
+    if pause:
+        atspi.do_action(pause, *atspi.OPERATE_ACTIONS)
+    return wait_for(lambda: button(app, "Play") is not None, 3)
+
+
+def play_row(app, title):
+    row = wait_for(lambda: find(app, roles={"list item"}, prefix=title + ","), 5)
+    if row is None:
+        return False
+    atspi.do_action(row, *atspi.OPERATE_ACTIONS)
+    return title_becomes(app, title)
 
 
 def title_becomes(app, title, timeout=5):
@@ -166,7 +211,7 @@ def clear_field(app):
 
 
 def check_frame(app):
-    for name in LANDMARKS:
+    for name in ("Top bar", "Sidebar", "Main area", "Status", "Player"):
         report(f"landmark {name!r}", wait_for(lambda: landmark(app, name), 10) is not None)
     report("no side panel while it is closed", landmark(app, "Side panel") is None)
     for name in ("Back", "Forward"):
@@ -182,6 +227,17 @@ def check_frame(app):
     report(f"status strip says {STATUS!r}", status is not None)
     report("window title is 'Calando' with nothing playing", window_title(app) == "Calando",
            repr(window_title(app)))
+    report("track info reads 'Nothing playing'", find(app, name="Nothing playing") is not None)
+    for name in ("Previous", "Play", "Next"):
+        b = button(app, name)
+        report(f"{name} disabled with an empty queue", b is not None and not enabled(b),
+               "missing" if b is None else "")
+    for name in ("Repeat: off", "Mute", "Now playing", "Queue"):
+        report(f"button {name!r}", button(app, name) is not None)
+    report("volume reads 'Volume 100 percent'",
+           wait_for(lambda: volume_name(app) == "Volume 100 percent"), repr(volume_name(app)))
+    report("seek bar reads '0:00 of 0:00'", seek_bar(app) is not None
+           and seek_bar(app).get_name() == "0:00 of 0:00")
 
 
 def check_regions(app):
@@ -223,6 +279,7 @@ def check_playing(app):
         return False
     report("playing title shows the track", title_becomes(app, "Sweep part 2"),
            f"title is {playing_title(app)!r}")
+    check_now_playing(app)
     expected = f"Sweep part 2 - {ARTIST} - Calando"
     report("window title follows the playing track",
            wait_for(lambda: window_title(app) == expected), repr(window_title(app)))
@@ -336,6 +393,309 @@ def check_no_history(app):
            back is not None and forward is not None and not enabled(back) and not enabled(forward))
 
 
+def check_empty_queue_space(app):
+    focus_region(app, "Main area")
+    send(app, "space")
+    time.sleep(1)
+    report("Space with an empty queue changes nothing",
+           find(app, name="Nothing playing") is not None and button(app, "Pause") is None)
+
+
+def check_now_playing(app):
+    group = find(app, prefix=PLAYING)
+    expected = f"{PLAYING}Sweep part 2 by {ARTIST}, from {ALBUM}"
+    report("track info group names track, artist and album",
+           group is not None and group.get_name() == expected,
+           repr(group.get_name() if group else None))
+    report("Previous, Pause and Next enabled while playing",
+           all(button(app, n) is not None and enabled(button(app, n))
+               for n in ("Previous", "Pause", "Next")))
+    first = seek_seconds(app)
+    later = wait_for(lambda: (seek_seconds(app) or 0) > (first or 0), 3)
+    report("seek bar reads 'm:ss of 0:29' and moves while playing",
+           seek_bar(app).get_name().endswith(" of 0:29") and later,
+           repr(seek_bar(app).get_name()))
+
+
+def check_shortcuts(app):
+    if not report("Sweep part 1 started for the shortcut checks", play_row(app, "Sweep part 1")):
+        return
+    focus_region(app, "Main area")
+    send(app, "ctrl+Right")
+    report("Ctrl+Right: next track", title_becomes(app, "Sweep part 2", 3), playing_title(app))
+    send(app, "ctrl+Left")
+    report("Ctrl+Left within 3 s: previous track", title_becomes(app, "Sweep part 1", 3),
+           playing_title(app))
+    wait_for(lambda: (seek_seconds(app) or 0) >= 4, 6)
+    send(app, "ctrl+Left")
+    restarted = wait_for(lambda: (seek_seconds(app) or 99) <= 1, 3)
+    report("Ctrl+Left after 3 s restarts the track", restarted and playing_title(app) == "Sweep part 1",
+           f"{playing_title(app)!r} at {seek_seconds(app)} s")
+
+    pause_now(app)
+    focus_region(app, "Main area")
+    start = seek_seconds(app)
+    send(app, "shift+Right")
+    report("Shift+Right: forward 5 s", wait_for(lambda: seek_seconds(app) == start + 5, 2),
+           f"{start} -> {seek_seconds(app)}")
+    send(app, "shift+Left")
+    report("Shift+Left: back 5 s", wait_for(lambda: seek_seconds(app) == start, 2),
+           f"-> {seek_seconds(app)}")
+
+    send(app, "ctrl+Down")
+    report("Ctrl+Down: volume down 5", wait_for(lambda: volume_name(app) == "Volume 95 percent", 2),
+           repr(volume_name(app)))
+    send(app, "ctrl+Up")
+    report("Ctrl+Up: volume up 5", wait_for(lambda: volume_name(app) == "Volume 100 percent", 2),
+           repr(volume_name(app)))
+    send(app, "ctrl+m")
+    muted = wait_for(lambda: button(app, "Unmute") is not None, 2)
+    send(app, "ctrl+m")
+    report("Ctrl+M mutes ('Unmute') and unmutes ('Mute')",
+           muted and wait_for(lambda: button(app, "Mute") is not None, 2))
+    seen = []
+    for _ in range(3):
+        send(app, "ctrl+r")
+        time.sleep(0.3)
+        seen.append(next((n for n in ("Repeat: all", "Repeat: one", "Repeat: off")
+                          if button(app, n)), None))
+    report("Ctrl+R cycles Repeat: all, one, off",
+           seen == ["Repeat: all", "Repeat: one", "Repeat: off"], str(seen))
+
+
+def check_end_of_queue(app):
+    if not report("Sweep part 4 (last) started", play_row(app, "Sweep part 4")):
+        return
+    next_button = lambda: button(app, "Next")  # noqa: E731
+    report("Next disabled at the end of the queue, repeat off",
+           wait_for(lambda: not enabled(next_button()), 2))
+    focus_region(app, "Main area")
+    send(app, "ctrl+r")
+    report("Next enabled with repeat all", wait_for(lambda: enabled(next_button()), 2))
+    send(app, "ctrl+r")
+    report("Next disabled again with repeat one", wait_for(lambda: not enabled(next_button()), 2))
+    send(app, "ctrl+r")
+    wait_for(lambda: button(app, "Repeat: off") is not None, 2)
+
+
+def check_seek_keys(app):
+    if not report("Sweep part 1 started for the seek bar checks", play_row(app, "Sweep part 1")):
+        return
+    pause_now(app)
+    focus_region(app, "Player")
+    for _ in range(6):
+        if seek_bar(app) is not None and has(seek_bar(app), Atspi.StateType.FOCUSED):
+            break
+        send(app, "Tab")
+    if not report("Tab reaches the seek bar", has(seek_bar(app), Atspi.StateType.FOCUSED),
+                  repr(focus_name(app))):
+        return
+    start = seek_seconds(app)
+    send(app, "Right")
+    report("Right on the seek bar: forward 5 s",
+           wait_for(lambda: seek_seconds(app) == start + 5, 2), f"{start} -> {seek_seconds(app)}")
+    send(app, "Left")
+    report("Left on the seek bar: back 5 s",
+           wait_for(lambda: seek_seconds(app) == start, 2), f"-> {seek_seconds(app)}")
+    send(app, "Home")
+    report("Home on the seek bar: start", wait_for(lambda: seek_seconds(app) == 0, 2)
+           and playing_title(app) == "Sweep part 1", f"{seek_seconds(app)} s")
+    atspi.do_action(button(app, "Play"), *atspi.OPERATE_ACTIONS)
+    wait_for(lambda: button(app, "Pause") is not None, 3)
+    send(app, "End")
+    report("End on the seek bar (playing): the end, so the next track follows",
+           title_becomes(app, "Sweep part 2", 5), repr(playing_title(app)))
+    pause_now(app)
+
+
+def check_text_field_first(app):
+    field = search_field(app)
+    focus_region(app, "Main area")
+    send(app, "ctrl+l")
+    for k in ("a", "b", "c"):
+        send(app, k)
+    text = field.get_text_iface()
+    title, position = playing_title(app), seek_seconds(app)
+    send(app, "ctrl+Left")
+    caret = Atspi.Text.get_caret_offset(text)
+    send(app, "shift+Right")
+    selected = Atspi.Text.get_n_selections(text)
+    report("in the search field Ctrl+Left and Shift+Right edit text, not the playback",
+           caret == 0 and selected >= 1 and playing_title(app) == title
+           and seek_seconds(app) == position,
+           f"caret {caret}, selections {selected}, {playing_title(app)!r} at {seek_seconds(app)}")
+    send(app, "ctrl+m")
+    muted = wait_for(lambda: button(app, "Unmute") is not None, 2)
+    send(app, "ctrl+m")
+    report("Ctrl+M still mutes from the search field",
+           muted and wait_for(lambda: button(app, "Mute") is not None, 2))
+    clear_field(app)
+
+
+def wheel_over(app, a, button_number):
+    e = extents(a)
+    if not has(frame(app), Atspi.StateType.ACTIVE):
+        raise NotActive("the mouse wheel")
+    xtest.move_pointer(e.x + e.width // 2, e.y + e.height // 2)
+    time.sleep(0.2)
+    xtest.click_button(button_number)
+    time.sleep(0.3)
+
+
+def check_wheel(app):
+    volume = find(app, roles={"slider"}, prefix="Volume ")
+    wheel_over(app, volume, 5)
+    down = wait_for(lambda: volume_name(app) == "Volume 95 percent", 2)
+    wheel_over(app, volume, 4)
+    up = wait_for(lambda: volume_name(app) == "Volume 100 percent", 2)
+    report("mouse wheel over the volume changes it", down and up, repr(volume_name(app)))
+    start = seek_seconds(app)
+    for b in (4, 5, 5):
+        wheel_over(app, seek_bar(app), b)
+    report("mouse wheel over the seek bar does not seek (paused)",
+           down and up and seek_seconds(app) == start, f"{start} -> {seek_seconds(app)}")
+    xtest.move_pointer(0, 0)
+
+
+def check_panel(app):
+    def press_named(name):
+        atspi.do_action(button(app, name), *atspi.OPERATE_ACTIONS)
+        time.sleep(0.3)
+
+    def panel():
+        return landmark(app, "Side panel")
+
+    press_named("Queue")
+    report("Queue opens the side panel and shows pressed",
+           wait_for(lambda: panel() is not None, 2) and checked(button(app, "Queue")))
+    focus_region(app, "Main area")
+    send(app, "F6")
+    report("F6 from the main area enters the open side panel",
+           wait_for(lambda: focus_landmark(app) == "Side panel", 2), repr(focus_name(app)))
+    press_named("Queue")
+    report("Queue again closes it",
+           wait_for(lambda: panel() is None, 2) and not checked(button(app, "Queue")))
+    report("closing it with focus inside moves focus to the main area",
+           wait_for(lambda: focus_landmark(app) == "Main area", 2), repr(focus_name(app)))
+    press_named("Now playing")
+    opened = wait_for(lambda: panel() is not None, 2) and checked(button(app, "Now playing"))
+    press_named("Queue")
+    switched = (panel() is not None and checked(button(app, "Queue"))
+                and not checked(button(app, "Now playing")))
+    press_named("Queue")
+    report("Now playing opens it; Queue then switches tab; Queue closes",
+           opened and switched and wait_for(lambda: panel() is None, 2))
+
+
+class Announcements:
+    """Collects AT-SPI announcement events (live regions) from Calando's process."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.texts = []
+        self.listener = Atspi.EventListener.new(self.on_event)
+        self.listener.register("object:announcement")
+
+    def on_event(self, event):
+        try:
+            if event.source.get_process_id() == self.pid:
+                self.texts.append(str(event.any_data))
+        except Exception:  # noqa: BLE001 - a vanished object must not stop the check
+            pass
+
+    def wait_for_text(self, text, timeout):
+        context = GLib.MainContext.default()
+        end = time.time() + timeout
+        while time.time() < end:
+            while context.pending():
+                context.iteration(False)
+            if text in self.texts:
+                return True
+            time.sleep(0.05)
+        return text in self.texts
+
+    def close(self):
+        self.listener.deregister("object:announcement")
+
+
+def check_messages(app, proc, folder):
+    xtest.move_pointer(0, 0)
+    announcements = Announcements(proc.pid)
+    try:
+        row = find(app, roles={"list item"}, prefix="Sweep part 1,")
+        focus_region(app, "Main area")
+        # On the last row: the list keeps the selected place, not the track, so this row is the
+        # one that keeps its track when the folder watcher's new list drops part 1 above it.
+        send(app, "End")
+        on_last = wait_for(lambda: (focus_name(app) or "").startswith("Sweep part 4,"), 2)
+        report("End focuses the last row", on_last, repr(focus_name(app)))
+        before = focus_name(app)
+        message = "Skipped 01 Sweep part 1.flac: file is missing"
+        (folder / "01 Sweep part 1.flac").unlink()
+        atspi.do_action(row, *atspi.OPERATE_ACTIONS)
+        shown = wait_for(lambda: find(app, name=message), 5)
+        shown_at = time.time()
+        report("a skipped file's message shows in the status strip", shown is not None)
+        report("it reaches AT-SPI as an announcement", announcements.wait_for_text(message, 3),
+               str(announcements.texts[-3:]))
+        report("focus stays where it was", focus_name(app) == before, repr(focus_name(app)))
+        # The new list replaces every row, and the selected place moves up one row: focus
+        # was once lost here, which left every key dead.
+        dropped = wait_for(lambda: find(app, roles={"list item"}, prefix="Sweep part 1,") is None, 5)
+        report("the folder watcher's new list drops the deleted file's row", dropped)
+        report("focus stays on the same row when the list gets shorter",
+               wait_for(lambda: focus_name(app) == before, 2), repr(focus_name(app)))
+        send(app, "Up")
+        report("keys still move focus in the new list",
+               wait_for(lambda: (focus_name(app) or "").startswith("Sweep part 3,"), 2),
+               repr(focus_name(app)))
+        gone = wait_for(lambda: find(app, name=message) is None, 13)
+        stayed = time.time() - shown_at
+        report("the message stays about 10 s", gone and 9 <= stayed <= 11.5, f"{stayed:.1f} s")
+
+        message = "Skipped 03 Sweep part 3.flac: file is missing"
+        row = find(app, roles={"list item"}, prefix="Sweep part 3,")
+        (folder / "03 Sweep part 3.flac").unlink()
+        atspi.do_action(row, *atspi.OPERATE_ACTIONS)
+        if report("a second skip message shows", wait_for(lambda: find(app, name=message), 5)):
+            atspi.do_action(button(app, "Close message"), *atspi.OPERATE_ACTIONS)
+            report("Close message removes it at once",
+                   wait_for(lambda: find(app, name=message) is None, 1))
+    finally:
+        announcements.close()
+    pause_now(app)
+
+
+def check_strip_hides(app, broken):
+    report("F6 reaches the status strip's failed count", focus_region(app, "Status"),
+           repr(focus_name(app)))
+    broken.unlink()
+    gone = wait_for(lambda: landmark(app, "Status") is None, 10)
+    report("with no failed files and no message the status strip hides", gone)
+    report("focus on the strip moves to the bottom bar when it hides",
+           wait_for(lambda: focus_landmark(app) == "Player", 2), repr(focus_name(app)))
+    focus_region(app, "Main area")
+    seen = []
+    for _ in range(4):
+        send(app, "F6")
+        wait_for(lambda: focus_landmark(app) not in (seen[-1:] or ["Main area"]), 2)
+        seen.append(focus_landmark(app))
+    order = ["Player", "Top bar", "Sidebar", "Main area"]
+    report("F6 order without the strip: Player, Top bar, Sidebar, Main area", seen == order,
+           str(seen))
+
+
+def check_empty_list(app, folder):
+    focus_region(app, "Main area")
+    for f in folder.rglob("*.flac"):
+        f.unlink()
+    emptied = wait_for(lambda: find(app, roles={"list item"}, prefix="Sweep part") is None, 5)
+    report("the folder watcher empties the list", emptied)
+    send(app, "F6")
+    report("F6 still moves focus after the list empties",
+           wait_for(lambda: focus_landmark(app) is not None, 2), repr(focus_name(app)))
+
+
 def check_narrow(app, window):
     def sidebar_width():
         s = landmark(app, "Sidebar")
@@ -352,7 +712,7 @@ def check_narrow(app, window):
     report("back at 1280 px the sidebar is 240 px", wide, f"{sidebar_width()} px")
 
 
-def check_menu(app, proc):
+def check_menu(app):
     menu_button = find(app, roles=BUTTON, name="Main menu")
     report("'Main menu' button", menu_button is not None)
     focus_region(app, "Main area")
@@ -370,6 +730,9 @@ def check_menu(app, proc):
         report("Escape closes the menu", wait_for(lambda: find(app, name="Quit") is None, 3))
         report("focus goes back to the main area",
                wait_for(lambda: focus_landmark(app) == "Main area", 2), repr(focus_name(app)))
+
+
+def check_quit(app, proc):
     send(app, "ctrl+q")
     try:
         code = proc.wait(timeout=5)
@@ -378,7 +741,7 @@ def check_menu(app, proc):
     report("Ctrl+Q quits", code == 0, f"exit code {code}")
 
 
-def run_checks(app, proc):
+def run_checks(app, proc, music, broken):
     check_frame(app)
     window = xtest.window_of(proc.pid)
     report("X window found", window is not None)
@@ -387,13 +750,24 @@ def run_checks(app, proc):
            wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
     try:
         check_regions(app)
+        check_empty_queue_space(app)
         if check_playing(app):
             check_space(app)
+        check_shortcuts(app)
+        check_end_of_queue(app)
+        check_seek_keys(app)
         check_search_keys(app)
+        check_text_field_first(app)
         check_no_history(app)
+        check_wheel(app)
+        check_panel(app)
         if window is not None:
             check_narrow(app, window)
-        check_menu(app, proc)
+        check_messages(app, proc, music)
+        check_strip_hides(app, broken)
+        check_menu(app)
+        check_empty_list(app, music)
+        check_quit(app, proc)
     except NotActive as e:
         report(f"Calando's window lost focus before {e}; no key sent", False)
 
@@ -408,12 +782,14 @@ def main():
             sys.exit(f"{path} is missing; run: {hint}")
 
     with tempfile.TemporaryDirectory() as home:
+        music = Path(home) / "music"
+        shutil.copytree(FOLDER, music)
         broken = Path(home) / "broken"
         broken.mkdir()
         (broken / "broken.flac").write_bytes(b"not audio " * 400)
         (Path(home) / "calando").mkdir()
         (Path(home) / "calando" / "config.toml").write_text(
-            f'music_folders = ["{FOLDER}", "{broken}"]\n')
+            f'music_folders = ["{music}", "{broken}"]\n')
         env = dict(os.environ, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
                    SLINT_BACKEND="winit-software")
         with VirtualOutputs((SINK,)), atspi.accessibility_enabled(), xtest.closed():
@@ -424,7 +800,7 @@ def main():
                     if args.dump:
                         wait_for(lambda: find(app, prefix="Sweep part 1,"), 10)
                         atspi.dump(app)
-                    run_checks(app, proc)
+                    run_checks(app, proc, music, broken / "broken.flac")
             finally:
                 if proc.poll() is None:
                     proc.terminate()

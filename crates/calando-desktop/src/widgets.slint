@@ -7,7 +7,7 @@ export struct Row {
     album: string,
 }
 
-component FocusRing inherits Rectangle {
+export component FocusRing inherits Rectangle {
     in property <length> radius;
     in property <length> target-width;
     in property <length> target-height;
@@ -20,7 +20,7 @@ component FocusRing inherits Rectangle {
     border-radius: self.radius + Theme.focus-width + Theme.focus-offset;
 }
 
-component Tip inherits Rectangle {
+export component Tip inherits Rectangle {
     in property <string> text;
     background: Theme.popup-bg;
     border-width: 1px;
@@ -45,13 +45,22 @@ export component IconButton inherits Rectangle {
     in property <string> tip: self.name;
     in property <bool> enabled: true;
     in property <Region> region;
+    // A toggle that shows pressed while on, such as the side panel's buttons.
+    in property <bool> checkable;
+    in property <bool> checked;
+    // Accent colour, for a mode that is on (Repeat).
+    in property <bool> active;
+    // Dark icon on an accent background (Play).
+    in property <bool> on-accent;
+    in property <string> badge;
     out property <bool> has-focus: fs.has-focus;
+    out property <bool> hovered: ta.has-hover;
     callback clicked;
 
     width: Theme.button;
     height: Theme.button;
     border-radius: Theme.radius-small;
-    background: !root.enabled ? transparent : ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    background: !root.enabled ? transparent : ta.pressed || root.checked ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
 
     public function focus-it() {
         fs.focus();
@@ -59,9 +68,19 @@ export component IconButton inherits Rectangle {
 
     Image {
         source: root.icon;
-        colorize: root.enabled ? Theme.text : Theme.faint;
+        colorize: !root.enabled ? Theme.faint : root.on-accent ? Theme.on-accent : root.active ? Theme.accent : Theme.text;
         width: Theme.icon;
         height: Theme.icon;
+        accessible-role: none;
+    }
+
+    if root.badge != "": Text {
+        x: parent.width - self.width - 2px;
+        y: parent.height - self.height;
+        text: root.badge;
+        color: root.active ? Theme.accent : Theme.text;
+        font-size: 10px;
+        font-weight: 700;
         accessible-role: none;
     }
 
@@ -78,6 +97,8 @@ export component IconButton inherits Rectangle {
         accessible-role: button;
         accessible-label: root.name;
         accessible-enabled: root.enabled;
+        accessible-checkable: root.checkable;
+        accessible-checked: root.checked;
         accessible-action-default => {
             if root.enabled {
                 root.clicked();
@@ -87,10 +108,13 @@ export component IconButton inherits Rectangle {
         focus-on-click: false;
         focus-gained => { Input.region = root.region; }
         key-pressed(e) => {
+            // A button disabled while it has focus keeps it in Slint, so Space must go on to
+            // play and pause.
+            if !root.enabled {
+                return reject;
+            }
             if e.text == Key.Return || e.text == " " {
-                if root.enabled {
-                    root.clicked();
-                }
+                root.clicked();
                 return accept;
             }
             reject
@@ -405,7 +429,9 @@ component TrackRow inherits Rectangle {
     in property <bool> selected;
     // The list bumps this to move focus to its selected row.
     in property <int> request;
-    in property <bool> pending;
+    // The last focused region is the main area, so a selected row takes focus when made or
+    // selected.
+    in property <bool> in-main;
     callback play;
     callback focused;
     callback key(KeyEvent) -> EventResult;
@@ -419,12 +445,12 @@ component TrackRow inherits Rectangle {
         }
     }
     changed selected => {
-        if root.selected && root.pending {
+        if root.selected && root.in-main {
             fs.focus();
         }
     }
     init => {
-        if root.selected && root.pending {
+        if root.selected && root.in-main {
             fs.focus();
         }
     }
@@ -499,16 +525,15 @@ export component TrackList inherits Rectangle {
     in property <int> current: -1;
     in-out property <int> selected: 0;
     property <int> request;
-    // A focus move waiting for its row to be made.
-    property <bool> pending;
     property <int> page: max(1, floor(list.visible-height / Theme.row));
     callback play(int);
+    // The list became empty while the main area had focus: no row is left to hold it.
+    callback emptied;
 
     // The start item, or the row that had focus when focus left the list.
     public function focus-start() {
         root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
         root.show(root.selected);
-        root.pending = true;
         root.request += 1;
     }
 
@@ -528,11 +553,16 @@ export component TrackList inherits Rectangle {
 
     // A new list replaces every row, so the row that had focus is made again and focused,
     // without scrolling to it: the list may come while the user scrolls during a scan.
+    // The old rows still exist while this runs and one of them may take focus first; it does
+    // not matter, because the new selected row takes focus when it is made.
     changed tracks => {
         root.selected = clamp(root.selected, 0, max(0, root.tracks.length - 1));
         if Input.region == Region.main {
-            root.pending = true;
-            root.request += 1;
+            if root.tracks.length == 0 {
+                root.emptied();
+            } else {
+                root.request += 1;
+            }
         }
     }
 
@@ -547,11 +577,11 @@ export component TrackList inherits Rectangle {
             playing: i == root.current;
             selected: i == root.selected;
             request: root.request;
-            pending: root.pending && Input.region == Region.main;
+            // An old row past the end of a new, shorter list is about to go: it must not take focus.
+            in-main: Input.region == Region.main && i < root.tracks.length;
             play => { root.play(i); }
             focused => {
                 root.selected = i;
-                root.pending = false;
             }
             key(e) => {
                 if e.text == Key.DownArrow {

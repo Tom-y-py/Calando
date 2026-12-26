@@ -1,5 +1,5 @@
-import { Slider } from "std-widgets.slint";
 import { Theme, Input, Region } from "theme.slint";
+import { BottomBar, StatusStrip } from "bottombar.slint";
 import { IconButton, MenuButton, Row, SearchField, SidebarItem, TrackList } from "widgets.slint";
 
 export { Input, Region, Row }
@@ -7,26 +7,59 @@ export { Input, Region, Row }
 export component AppWindow inherits Window {
     in property <[Row]> tracks;
     in property <int> current: -1;
-    in property <string> playing-title: "Nothing playing";
+    in property <string> track-title;
+    in property <string> track-artist;
+    in property <string> track-album;
     in property <bool> playing;
-    in property <string> status;
-    in property <int> problems;
+    in property <bool> can-play;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <string> repeat: "off";
     in property <float> length;
-    in-out property <float> position;
-    in property <string> time-text;
+    in property <float> position;
+    in property <int> volume: 100;
+    in property <bool> muted;
+    in property <string> status;
+    in property <string> status-spoken;
+    in property <float> progress: -1;
+    in property <string> message;
+    in property <int> problems;
     in property <string> window-title: "Calando";
     in property <bool> can-back;
     in property <bool> can-forward;
-    out property <bool> seeking;
     callback play-track(int);
     callback play-pause;
+    callback previous;
     callback next;
+    callback cycle-repeat;
     callback seek(float);
+    callback set-volume(int);
+    callback toggle-mute;
+    callback close-message;
+    callback message-hover(bool);
     callback quit;
 
+    // "queue" or "now-playing" while the side panel is open, else empty.
+    property <string> panel-tab;
     property <bool> narrow: root.width < 1000px;
-    property <bool> side-panel-open: false;
-    property <bool> status-shown: root.status != "";
+    property <bool> side-panel-open: root.panel-tab != "";
+    property <bool> status-shown: root.status != "" || root.message != "";
+    // Slint drops the focus of a hidden or removed item, which leaves every key dead.
+    changed side-panel-open => {
+        if !root.side-panel-open && Input.region == Region.side-panel {
+            root.enter(Region.main);
+        }
+    }
+    changed status-shown => {
+        if !root.status-shown && Input.region == Region.status {
+            root.enter(Region.player);
+        }
+    }
+    changed problems => {
+        if root.problems == 0 && Input.region == Region.sidebar {
+            library.focus-it();
+        }
+    }
 
     title: root.window-title;
     preferred-width: 1280px;
@@ -91,10 +124,12 @@ export component AppWindow inherits Window {
             } else {
                 keys.focus();
             }
+        } else if r == Region.side-panel {
+            panel-heading.focus();
         } else if r == Region.status {
-            status-text.focus();
+            status.focus-start();
         } else if r == Region.player {
-            play.focus-it();
+            player.focus-start();
         }
     }
 
@@ -134,6 +169,45 @@ export component AppWindow inherits Window {
                 }
                 if e.text == "q" {
                     root.quit();
+                    return accept;
+                }
+            }
+            // Text field first (docs/design.md section 12): in the search field these keys edit.
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !search.has-focus {
+                if e.text == Key.LeftArrow {
+                    root.previous();
+                    return accept;
+                }
+                if e.text == Key.RightArrow {
+                    root.next();
+                    return accept;
+                }
+            }
+            if e.modifiers.shift && !e.modifiers.alt && !e.modifiers.control && !search.has-focus && root.current >= 0 {
+                if e.text == Key.LeftArrow {
+                    root.seek(max(root.position - 5, 0));
+                    return accept;
+                }
+                if e.text == Key.RightArrow {
+                    root.seek(min(root.position + 5, root.length));
+                    return accept;
+                }
+            }
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                if e.text == Key.UpArrow {
+                    root.set-volume(min(root.volume + 5, 100));
+                    return accept;
+                }
+                if e.text == Key.DownArrow {
+                    root.set-volume(max(root.volume - 5, 0));
+                    return accept;
+                }
+                if e.text == "m" {
+                    root.toggle-mute();
+                    return accept;
+                }
+                if e.text == "r" {
+                    root.cycle-repeat();
                     return accept;
                 }
             }
@@ -252,116 +326,71 @@ export component AppWindow inherits Window {
                         tracks: root.tracks;
                         current: root.current;
                         play(i) => { root.play-track(i); }
+                        emptied => { root.enter(Region.main); }
                     }
                 }
 
-                // Its Queue and Now playing tabs come in steps 4.9 and 4.10.
+                // Its contents come in steps 4.9 and 4.10.
                 Rectangle {
                     visible: root.side-panel-open;
                     width: self.visible ? Theme.side-panel-width : 0;
                     background: Theme.raised-bg;
                     accessible-role: complementary;
                     accessible-label: "Side panel";
+                    panel-heading := FocusScope {
+                        x: Theme.s3;
+                        y: Theme.s3;
+                        width: heading.preferred-width;
+                        height: heading.preferred-height;
+                        focus-on-click: false;
+                        accessible-role: text;
+                        accessible-label: heading.text;
+                        focus-gained => { Input.region = Region.side-panel; }
+                        heading := Text {
+                            text: root.panel-tab == "queue" ? "Queue" : "Now playing";
+                            color: Theme.text;
+                            font-size: Theme.font-subtitle;
+                            font-weight: 700;
+                            accessible-role: none;
+                        }
+                    }
                 }
             }
 
-            Rectangle {
+            status := StatusStrip {
                 visible: root.status-shown;
                 height: self.visible ? Theme.status-height : 0;
-                background: Theme.raised-bg;
-                accessible-role: region;
-                accessible-label: "Status";
-                status-text := FocusScope {
-                    x: Theme.s2;
-                    width: parent.width - 2 * Theme.s2;
-                    focus-on-click: false;
-                    accessible-role: text;
-                    accessible-label: root.status;
-                    focus-gained => { Input.region = Region.status; }
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: root.status;
-                        color: Theme.muted;
-                        font-size: Theme.font-small;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: none;
-                    }
-                    if status-text.has-focus && Input.keyboard: Rectangle {
-                        border-width: Theme.focus-width;
-                        border-color: Theme.accent;
-                        border-radius: Theme.radius-small;
-                    }
-                }
+                text: root.status;
+                spoken: root.status-spoken;
+                progress: root.progress;
+                message: root.message;
+                close-message => { root.close-message(); }
+                hover(on) => { root.message-hover(on); }
             }
 
-            Rectangle {
-                height: Theme.bottombar-height;
-                background: Theme.raised-bg;
-                accessible-role: region;
-                accessible-label: "Player";
-                TouchArea {
-                    pointer-event(e) => { Input.pointer(e); }
-                }
-                HorizontalLayout {
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s3;
-                    spacing: Theme.s2;
-                    Text {
-                        width: 30%;
-                        text: root.playing-title;
-                        color: root.current >= 0 ? Theme.text : Theme.muted;
-                        font-size: Theme.font-body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: text;
-                        accessible-label: "Playing: " + root.playing-title;
-                    }
-                    play := IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: root.playing
-                            ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg")
-                            : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
-                        name: root.playing ? "Pause" : "Play";
-                        tip: root.playing ? "Pause (Space)" : "Play (Space)";
-                        region: Region.player;
-                        clicked => { root.play-pause(); }
-                    }
-                    IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-forward-symbolic.svg");
-                        name: "Next";
-                        tip: "Next (Ctrl+Right)";
-                        region: Region.player;
-                        clicked => { root.next(); }
-                    }
-                    Slider {
-                        accessible-label: "Seek";
-                        minimum: 0;
-                        maximum: max(root.length, 1);
-                        enabled: root.current >= 0;
-                        value <=> root.position;
-                        changed has-focus => {
-                            if self.has-focus {
-                                Input.region = Region.player;
-                            }
-                        }
-                        changed => { root.seeking = true; }
-                        released(v) => {
-                            root.seeking = false;
-                            root.seek(v);
-                        }
-                    }
-                    Text {
-                        width: 96px;
-                        text: root.time-text;
-                        color: Theme.muted;
-                        font-size: Theme.font-small;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                    }
-                }
+            player := BottomBar {
+                has-track: root.current >= 0;
+                title: root.track-title;
+                artist: root.track-artist;
+                album: root.track-album;
+                playing: root.playing;
+                can-play: root.can-play;
+                can-previous: root.can-previous;
+                can-next: root.can-next;
+                repeat: root.repeat;
+                position: root.position;
+                length: root.length;
+                volume: root.volume;
+                muted: root.muted;
+                panel-tab: root.panel-tab;
+                previous => { root.previous(); }
+                play-pause => { root.play-pause(); }
+                next => { root.next(); }
+                cycle-repeat => { root.cycle-repeat(); }
+                seek(v) => { root.seek(v); }
+                set-volume(v) => { root.set-volume(v); }
+                toggle-mute => { root.toggle-mute(); }
+                show-tab(tab) => { root.panel-tab = root.panel-tab == tab ? "" : tab; }
             }
         }
     }
