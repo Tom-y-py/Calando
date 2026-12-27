@@ -893,7 +893,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Jumping to a track** (Enter or double-click)
 
-- **In "Next in queue"** only the chosen track is taken out and played; the other hand-added tracks stay. Why: they were added on purpose.
+- **In "Next in queue"** the hand-added tracks above it are skipped, as in "Next from"; the ones below it stay. Why: jumping down a list means "play from here" (owner's choice, 2026-12-27).
 - **In "Next from"** the tracks above it are skipped; hand-added tracks still play next.
 
 **Editing**
