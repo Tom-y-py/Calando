@@ -6,11 +6,15 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use calando_core::control::{self, Album, Command, SearchIndex, SearchResults, Top};
+use std::sync::Arc;
+
+use calando_core::Track;
+use calando_core::control::{self, Album, Command, SearchIndex, SearchResults, Top, TrackHit};
 use slint::{ModelRc, VecModel};
 
 use crate::album::{spoken_time, time};
 use crate::grid::{Grid, play_album};
+use crate::rows::{AlbumLookup, ArtImages, OnDemand, Rows};
 use crate::{AppWindow, Piece, SearchRow, TopResult};
 
 /// The "Next from" name of tracks played from the results.
@@ -51,10 +55,9 @@ pub struct Search {
     /// None after the track list changed.
     index: Option<SearchIndex>,
     text: String,
+    /// The results but their tracks, which are in `rows`.
     results: SearchResults,
-    rows: Rc<VecModel<SearchRow>>,
-    /// The art hash of each row's album.
-    row_art: Vec<Option<String>>,
+    rows: Rc<OnDemand<SearchRows>>,
     /// Rows on screen.
     shown: (usize, usize),
     top_art: Option<String>,
@@ -65,14 +68,13 @@ pub struct Search {
 
 impl Search {
     pub fn new(app: &AppWindow) -> Self {
-        let rows = Rc::new(VecModel::default());
+        let rows = OnDemand::new(SearchRows::default());
         app.set_search_rows(ModelRc::from(rows.clone()));
         Search {
             index: None,
             text: String::new(),
             results: SearchResults::default(),
             rows,
-            row_art: Vec::new(),
             shown: (0, ALL_ROWS - 1),
             top_art: None,
             playing: None,
@@ -85,8 +87,7 @@ impl Search {
     pub fn stale(&mut self, app: &AppWindow) {
         self.index = None;
         self.results = SearchResults::default();
-        self.rows.set_vec(Vec::new());
-        self.row_art.clear();
+        self.rows.reset(|rows| *rows = SearchRows::default());
         self.top_art = None;
         self.playing = None;
         app.set_search_top(TopResult::default());
@@ -111,45 +112,20 @@ impl Search {
     }
 
     fn make(&mut self, app: &AppWindow, grid: &mut Grid) {
+        let hits = std::mem::take(&mut self.results.tracks);
+        let lookup = grid.lookup();
+        let art = ArtImages::of(grid, &lookup, hits.iter().map(|h| h.track));
         let tracks = grid.tracks().clone();
-        self.row_art.clear();
-        let rows: Vec<SearchRow> = self
-            .results
-            .tracks
-            .iter()
-            .map(|hit| {
-                let track = &tracks[hit.track];
-                let album = grid.album_of(hit.track);
-                let art = album.and_then(|a| a.art.as_ref()).map(|a| a.hash.clone());
-                let (image, state) = grid.art_for(art.as_deref());
-                self.row_art.push(art);
-                let artist = control::artist_text(track);
-                let (album_pieces, file, album_text) = match &hit.file_name {
-                    Some((name, marks)) => (pieces(name, marks), true, name.clone()),
-                    None => {
-                        let title = album.map(|a| a.title.clone()).unwrap_or_default();
-                        (pieces(&title, &[]), false, title)
-                    }
-                };
-                let mut name = format!("{}, {}", track.title, artist);
-                if !album_text.is_empty() {
-                    name.push_str(&format!(", {album_text}"));
-                }
-                name.push_str(&format!(", {}", spoken_time(track.length)));
-                SearchRow {
-                    title: pieces(&track.title, &hit.title_marks),
-                    artist: pieces(&artist, &hit.artist_marks),
-                    album: album_pieces,
-                    file,
-                    time: time(track.length).into(),
-                    name: name.into(),
-                    playing: self.playing == Some(hit.track),
-                    art: image,
-                    art_state: state,
-                }
-            })
-            .collect();
-        self.rows.set_vec(rows);
+        let playing = self.playing;
+        self.rows.reset(|rows| {
+            *rows = SearchRows {
+                tracks,
+                lookup,
+                hits,
+                playing,
+                art,
+            }
+        });
         grid.set_search(app, self.results.albums.iter().map(|h| h.album).collect());
         self.top_art = match self.results.top {
             Some(Top::Album(a)) => grid.albums()[a].art.as_ref().map(|a| a.hash.clone()),
@@ -183,7 +159,8 @@ impl Search {
             Some(Top::Track(t)) => {
                 let track = &grid.tracks()[t];
                 let artist = control::artist_text(track);
-                let hit = self.results.tracks.iter().find(|h| h.track == t);
+                let rows = self.rows.state();
+                let hit = rows.hits.iter().find(|h| h.track == t);
                 let none = Vec::new();
                 TopResult {
                     kind: "track".into(),
@@ -208,13 +185,13 @@ impl Search {
 
     fn want(&self, grid: &mut Grid) {
         let (first, last) = self.shown;
-        let rows = self
-            .row_art
-            .iter()
+        let rows = self.rows.state();
+        let shown = (rows.hits.iter())
             .skip(first)
             .take((last + 1).saturating_sub(first))
-            .flatten();
-        grid.set_search_art(self.top_art.iter().chain(rows).cloned().collect());
+            .filter_map(|h| rows.lookup.art(h.track))
+            .map(str::to_string);
+        grid.set_search_art(self.top_art.iter().cloned().chain(shown).collect());
     }
 
     /// The page is left: its art is no longer wanted.
@@ -224,15 +201,15 @@ impl Search {
 
     /// This art was loaded or dropped from memory.
     pub fn art_changed(&self, app: &AppWindow, grid: &Grid, hash: &str) {
-        for (row, art) in self.row_art.iter().enumerate() {
-            if art.as_deref() != Some(hash) {
-                continue;
+        self.rows.change(|rows| {
+            if !rows.art.update(grid, hash) {
+                return Vec::new();
             }
-            if let Some(mut data) = slint::Model::row_data(&*self.rows, row) {
-                (data.art, data.art_state) = grid.art_for(Some(hash));
-                slint::Model::set_row_data(&*self.rows, row, data);
-            }
-        }
+            (rows.hits.iter().enumerate())
+                .filter(|(_, h)| rows.lookup.art(h.track) == Some(hash))
+                .map(|(row, _)| row)
+                .collect()
+        });
         if self.top_art.as_deref() == Some(hash) {
             self.show_top(app, grid);
         }
@@ -242,30 +219,29 @@ impl Search {
         if track == self.playing {
             return;
         }
-        self.playing = track;
-        for (row, hit) in self.results.tracks.iter().enumerate() {
-            if let Some(mut data) = slint::Model::row_data(&*self.rows, row) {
-                let playing = Some(hit.track) == track;
-                if data.playing != playing {
-                    data.playing = playing;
-                    slint::Model::set_row_data(&*self.rows, row, data);
-                }
-            }
-        }
+        let old = std::mem::replace(&mut self.playing, track);
+        self.rows.change(|rows| {
+            rows.playing = track;
+            (rows.hits.iter().enumerate())
+                .filter(|(_, h)| [old, track].contains(&Some(h.track)))
+                .map(|(row, _)| row)
+                .collect()
+        });
         self.show_top(app, grid);
     }
 
     /// Plays from a row on through the other track results (docs/design.md section 14).
     pub fn play_row(&self, row: usize) -> Option<Command> {
-        (row < self.results.tracks.len()).then(|| Command::PlayList {
+        let rows = self.rows.state();
+        (row < rows.hits.len()).then(|| Command::PlayList {
             name: NEXT_FROM.to_string(),
-            tracks: self.results.tracks.iter().map(|h| h.track).collect(),
+            tracks: rows.hits.iter().map(|h| h.track).collect(),
             start: row,
         })
     }
 
     pub fn track_of(&self, row: usize) -> Option<usize> {
-        self.results.tracks.get(row).map(|h| h.track)
+        self.rows.state().hits.get(row).map(|h| h.track)
     }
 
     /// Enter on the top result: an album opens, a track plays, as a track row does.
@@ -284,7 +260,7 @@ impl Search {
     }
 
     fn play_track(&self, track: usize) -> Option<Command> {
-        let row = self.results.tracks.iter().position(|h| h.track == track)?;
+        let row = (self.rows.state().hits.iter()).position(|h| h.track == track)?;
         self.play_row(row)
     }
 
@@ -295,6 +271,53 @@ impl Search {
         }
         self.remembered = Some(self.text.clone());
         Some(Command::RememberSearch(self.text.clone()))
+    }
+}
+
+#[derive(Default)]
+struct SearchRows {
+    tracks: Arc<Vec<Track>>,
+    lookup: Rc<AlbumLookup>,
+    hits: Vec<TrackHit>,
+    playing: Option<usize>,
+    art: ArtImages,
+}
+
+impl Rows for SearchRows {
+    type Row = SearchRow;
+
+    fn count(&self) -> usize {
+        self.hits.len()
+    }
+
+    fn row(&self, row: usize) -> Option<SearchRow> {
+        let hit = self.hits.get(row)?;
+        let track = &self.tracks[hit.track];
+        let artist = control::artist_text(track);
+        let (album, file, album_text) = match &hit.file_name {
+            Some((name, marks)) => (pieces(name, marks), true, name.clone()),
+            None => {
+                let title = self.lookup.title(hit.track);
+                (pieces(&title, &[]), false, title.to_string())
+            }
+        };
+        let mut name = format!("{}, {}", track.title, artist);
+        if !album_text.is_empty() {
+            name.push_str(&format!(", {album_text}"));
+        }
+        name.push_str(&format!(", {}", spoken_time(track.length)));
+        let (art, art_state) = self.art.get(self.lookup.art(hit.track));
+        Some(SearchRow {
+            title: pieces(&track.title, &hit.title_marks),
+            artist: pieces(&artist, &hit.artist_marks),
+            album,
+            file,
+            time: time(track.length).into(),
+            name: name.into(),
+            playing: self.playing == Some(hit.track),
+            art,
+            art_state,
+        })
     }
 }
 

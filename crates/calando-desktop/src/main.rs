@@ -6,6 +6,7 @@ mod info;
 mod list;
 mod nowplaying;
 mod queue;
+mod rows;
 mod search;
 
 use std::cell::{Cell, RefCell};
@@ -57,6 +58,7 @@ fn tab_named(name: &str) -> Tab {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    limit_malloc_arenas();
     let Some(env) = Env::from_process() else {
         eprintln!("calando: no home folder found; the config is not read");
         std::process::exit(1);
@@ -136,7 +138,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_set_list_sort(move |name| {
         if let Some(sort) = list::sort_from_name(&name) {
             let app = w.unwrap();
-            with_grid(|g| with_list(|l| l.set_sort(&app, g.albums(), sort)));
+            with_grid(|g| with_list(|l| l.set_sort(&app, g, sort)));
             app.invoke_list_rows_changed(true, -1);
         }
     });
@@ -303,8 +305,27 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         eprintln!("{report}");
     }
+    if std::env::var_os("CALANDO_QUEUE_STATS").is_some() {
+        eprintln!("{}", queue_report());
+    }
     result
 }
+
+/// glibc gives each thread that allocates its own memory pool and keeps what is freed in it,
+/// which left about 25 MB behind the scan threads (step 4.11, `docs/measurements.md`). A
+/// limit given in GLIBC_TUNABLES is left alone, so other limits can be measured.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if !std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("arena_max")) {
+        // SAFETY: mallopt only sets a glibc option; it runs before other threads make pools.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENAS: libc::c_int = 2;
 
 thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
@@ -313,6 +334,7 @@ thread_local! {
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
     static NOW: RefCell<NowPlaying> = RefCell::new(NowPlaying::default());
+    static QUEUE_TIMES: RefCell<Vec<std::time::Duration>> = const { RefCell::new(Vec::new()) };
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
 }
 
@@ -404,6 +426,7 @@ fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
 
 /// Shows a new queue in the panel, or the same one after playback stopped.
 fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: bool) {
+    let started = std::time::Instant::now();
     let focus = with_grid(|g| with_queue(|q| q.set_queue(app, g, view, stopped)))
         .flatten()
         .flatten();
@@ -412,6 +435,22 @@ fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: bool
     if let Some((item, line)) = focus {
         app.invoke_queue_changed(item, line);
     }
+    if std::env::var_os("CALANDO_QUEUE_STATS").is_some() {
+        QUEUE_TIMES.with_borrow_mut(|t| t.push(started.elapsed()));
+    }
+}
+
+fn queue_report() -> String {
+    QUEUE_TIMES.with_borrow_mut(|t| {
+        t.sort();
+        let ms = |d: Option<&std::time::Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        format!(
+            "queue: {} rebuilds, median {:.1} ms, slowest {:.1} ms",
+            t.len(),
+            ms(t.get(t.len() / 2)),
+            ms(t.last())
+        )
+    })
 }
 
 fn open_card(app: &AppWindow, cards: Cards, pos: i32) {
@@ -605,10 +644,7 @@ fn go_back(app: &AppWindow) {
 /// The Tracks tab is about to show: its rows are made if they are not yet, keeping the
 /// selected track.
 fn show_list(app: &AppWindow) {
-    if let Some(select) = with_grid(|g| with_list(|l| l.show(g.albums())))
-        .flatten()
-        .flatten()
-    {
+    if let Some(select) = with_grid(|g| with_list(|l| l.show(g))).flatten().flatten() {
         app.invoke_list_rows_changed(false, select);
     }
 }
@@ -891,7 +927,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         let select = with_grid(|g| {
                             g.set_tracks(&app, list.clone());
                             g.set_playing(&app, None);
-                            with_list(|l| l.set_tracks(list, g.albums(), selected, shown))
+                            with_list(|l| l.set_tracks(list, g, selected, shown))
                         })
                         .flatten()
                         .flatten();

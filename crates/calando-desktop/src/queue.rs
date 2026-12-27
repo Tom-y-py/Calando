@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use calando_core::Track;
 use calando_core::control::{self, Command, QueuePart, QueueView};
-use slint::{Image, Model, ModelRc, VecModel};
+use slint::{Image, ModelRc};
 
 use crate::grid::Grid;
+use crate::rows::{AlbumLookup, ArtImages, OnDemand, Rows};
 use crate::{AppWindow, QueueRow};
 
 /// The panel's items, as `queue.slint` numbers them. A track of the column is `ADDED` or
@@ -48,9 +49,7 @@ pub struct QueuePanel {
     /// The queue's place of each track of `added` and `from`, which the commands name.
     added_places: Vec<usize>,
     from_places: Vec<usize>,
-    model: Rc<VecModel<QueueRow>>,
-    /// The art hash of each line; none for the headings.
-    art: Vec<Option<String>>,
+    model: Rc<OnDemand<QueueLines>>,
     /// Lines on screen, first and last, if any.
     shown: Option<(usize, usize)>,
     expect: Option<Expect>,
@@ -58,7 +57,7 @@ pub struct QueuePanel {
 
 impl QueuePanel {
     pub fn new(app: &AppWindow) -> Self {
-        let model = Rc::new(VecModel::default());
+        let model = OnDemand::new(QueueLines::default());
         app.set_queue_rows(ModelRc::from(model.clone()));
         QueuePanel {
             view: None,
@@ -70,7 +69,6 @@ impl QueuePanel {
             added_places: Vec::new(),
             from_places: Vec::new(),
             model,
-            art: Vec::new(),
             shown: None,
             expect: None,
         }
@@ -171,40 +169,17 @@ impl QueuePanel {
     /// The column: "Next in queue" under its heading (with Clear), then "Next from: name"
     /// under its heading with the count.
     fn fill(&mut self, grid: &Grid, from_name: &str) {
-        let mut lines = Vec::with_capacity(self.added.len() + self.from.len() + 2);
-        self.art.clear();
-        let heading = |kind: i32, title: String, artist: String| QueueRow {
-            kind,
-            position: 0,
-            title: title.into(),
-            artist: artist.into(),
-            art: Image::default(),
-            art_state: 0,
+        let lookup = grid.lookup();
+        let art = ArtImages::of(grid, &lookup, self.added.iter().chain(&self.from).copied());
+        let lines = QueueLines {
+            tracks: self.tracks.clone(),
+            lookup,
+            added: self.added.clone(),
+            from: self.from.clone(),
+            from_name: from_name.to_string(),
+            art,
         };
-        for (kind, numbers) in [(ADDED, &self.added), (FROM, &self.from)] {
-            if numbers.is_empty() {
-                continue;
-            }
-            if kind == ADDED {
-                lines.push(heading(-ADDED, "Next in queue".into(), String::new()));
-            } else {
-                let count = match numbers.len() {
-                    1 => "1 track".to_string(),
-                    n => format!("{} tracks", crate::thousands(n)),
-                };
-                lines.push(heading(-FROM, format!("Next from: {from_name}"), count));
-            }
-            self.art.push(None);
-            for (place, &number) in numbers.iter().enumerate() {
-                let art = art_hash(grid, number);
-                let mut line = row(&self.tracks[number], grid, art.as_deref());
-                line.kind = kind;
-                line.position = place as i32;
-                lines.push(line);
-                self.art.push(art);
-            }
-        }
-        self.model.set_vec(lines);
+        self.model.reset(|old| *old = lines);
     }
 
     fn show_now(&mut self, app: &AppWindow, grid: &Grid) {
@@ -248,12 +223,10 @@ impl QueuePanel {
         let mut hashes: Vec<String> = Vec::new();
         if let Some((first, last)) = self.shown {
             hashes.extend(self.now_art.iter().cloned());
-            let end = (last + 2).min(self.art.len());
-            for art in self.art[first.saturating_sub(1).min(end)..end]
-                .iter()
-                .flatten()
-            {
-                hashes.push(art.clone());
+            let lines = self.model.state();
+            let end = (last + 2).min(lines.count());
+            for line in first.saturating_sub(1).min(end)..end {
+                hashes.extend(lines.art_of(line).map(str::to_string));
             }
         }
         hashes.sort();
@@ -263,15 +236,14 @@ impl QueuePanel {
 
     /// This art was loaded or dropped from memory.
     pub fn art_changed(&self, app: &AppWindow, grid: &Grid, hash: &str) {
-        for (i, art) in self.art.iter().enumerate() {
-            if art.as_deref() != Some(hash) {
-                continue;
+        self.model.change(|lines| {
+            if !lines.art.update(grid, hash) {
+                return Vec::new();
             }
-            if let Some(mut data) = self.model.row_data(i) {
-                (data.art, data.art_state) = grid.art_for(Some(hash));
-                self.model.set_row_data(i, data);
-            }
-        }
+            (0..lines.count())
+                .filter(|&line| lines.art_of(line) == Some(hash))
+                .collect()
+        });
         if self.now_art.as_deref() == Some(hash) {
             let mut now = app.get_queue_now();
             (now.art, now.art_state) = grid.art_for(Some(hash));
@@ -358,6 +330,10 @@ fn art_hash(grid: &Grid, number: usize) -> Option<String> {
 
 fn row(track: &Track, grid: &Grid, art: Option<&str>) -> QueueRow {
     let (art, art_state) = grid.art_for(art);
+    track_row(track, art, art_state)
+}
+
+fn track_row(track: &Track, art: Image, art_state: i32) -> QueueRow {
     QueueRow {
         kind: 0,
         position: 0,
@@ -365,6 +341,95 @@ fn row(track: &Track, grid: &Grid, art: Option<&str>) -> QueueRow {
         artist: control::artist_text(track).into(),
         art,
         art_state,
+    }
+}
+
+/// The column's lines, made when Slint asks for them.
+#[derive(Default)]
+struct QueueLines {
+    tracks: Arc<Vec<Track>>,
+    lookup: Rc<AlbumLookup>,
+    added: Vec<usize>,
+    from: Vec<usize>,
+    from_name: String,
+    art: ArtImages,
+}
+
+/// A line of the column.
+enum Line {
+    Heading(i32),
+    Track(i32, usize),
+}
+
+impl QueueLines {
+    fn line(&self, line: usize) -> Option<Line> {
+        let mut at = line;
+        for (kind, numbers) in [(ADDED, &self.added), (FROM, &self.from)] {
+            if numbers.is_empty() {
+                continue;
+            }
+            if at == 0 {
+                return Some(Line::Heading(kind));
+            }
+            if at <= numbers.len() {
+                return Some(Line::Track(kind, at - 1));
+            }
+            at -= numbers.len() + 1;
+        }
+        None
+    }
+
+    fn number(&self, kind: i32, place: usize) -> usize {
+        if kind == ADDED {
+            self.added[place]
+        } else {
+            self.from[place]
+        }
+    }
+
+    fn art_of(&self, line: usize) -> Option<&str> {
+        match self.line(line)? {
+            Line::Heading(_) => None,
+            Line::Track(kind, place) => self.lookup.art(self.number(kind, place)),
+        }
+    }
+}
+
+impl Rows for QueueLines {
+    type Row = QueueRow;
+
+    fn count(&self) -> usize {
+        let part = |n: &Vec<usize>| if n.is_empty() { 0 } else { n.len() + 1 };
+        part(&self.added) + part(&self.from)
+    }
+
+    fn row(&self, line: usize) -> Option<QueueRow> {
+        let heading = |kind: i32, title: String, artist: String| QueueRow {
+            kind,
+            position: 0,
+            title: title.into(),
+            artist: artist.into(),
+            art: Image::default(),
+            art_state: 0,
+        };
+        Some(match self.line(line)? {
+            Line::Heading(ADDED) => heading(-ADDED, "Next in queue".into(), String::new()),
+            Line::Heading(_) => {
+                let count = match self.from.len() {
+                    1 => "1 track".to_string(),
+                    n => format!("{} tracks", crate::thousands(n)),
+                };
+                heading(-FROM, format!("Next from: {}", self.from_name), count)
+            }
+            Line::Track(kind, place) => {
+                let number = self.number(kind, place);
+                let (art, art_state) = self.art.get(self.lookup.art(number));
+                let mut row = track_row(&self.tracks[number], art, art_state);
+                row.kind = kind;
+                row.position = place as i32;
+                row
+            }
+        })
     }
 }
 
@@ -472,6 +537,32 @@ mod tests {
 
     fn shape<'a>(now: Option<usize>, added: &'a [usize], from: &'a [usize]) -> Shape<'a> {
         Shape { now, added, from }
+    }
+
+    fn lines_of(added: &[usize], from: &[usize]) -> Vec<String> {
+        let lines = QueueLines {
+            added: added.to_vec(),
+            from: from.to_vec(),
+            ..QueueLines::default()
+        };
+        (0..lines.count() + 1)
+            .map(|i| match lines.line(i) {
+                Some(Line::Heading(kind)) => format!("heading {kind}"),
+                Some(Line::Track(kind, place)) => format!("{kind}:{place}"),
+                None => "none".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_are_each_part_under_its_heading() {
+        assert_eq!(
+            lines_of(&[7, 8], &[5]),
+            ["heading 1", "1:0", "1:1", "heading 3", "3:0", "none"]
+        );
+        assert_eq!(lines_of(&[], &[5, 6]), ["heading 3", "3:0", "3:1", "none"]);
+        assert_eq!(lines_of(&[7], &[]), ["heading 1", "1:0", "none"]);
+        assert_eq!(lines_of(&[], &[]), ["none"]);
     }
 
     #[test]

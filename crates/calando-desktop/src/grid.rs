@@ -10,9 +10,10 @@ use calando_core::control::{self, Album, Command, Sort};
 use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::art::{Cache, Loaded, Loader};
+use crate::rows::AlbumLookup;
 use crate::{AppWindow, Card, GridRow};
 
-const NO_ART: i32 = 0;
+pub const NO_ART: i32 = 0;
 const LOADING: i32 = 1;
 const SHOWN: i32 = 2;
 
@@ -71,7 +72,7 @@ impl View {
 pub struct Grid {
     tracks: Arc<Vec<Track>>,
     albums: Vec<Album>,
-    album_of_track: Vec<usize>,
+    lookup: Rc<AlbumLookup>,
     sort: Sort,
     library: View,
     search: View,
@@ -100,7 +101,7 @@ impl Grid {
         Grid {
             tracks: Arc::new(Vec::new()),
             albums: Vec::new(),
-            album_of_track: Vec::new(),
+            lookup: Rc::default(),
             sort: Sort::Artist,
             library,
             search,
@@ -140,12 +141,7 @@ impl Grid {
     /// selected card.
     pub fn set_tracks(&mut self, app: &AppWindow, tracks: Arc<Vec<Track>>) {
         self.albums = control::albums(&tracks);
-        self.album_of_track = vec![usize::MAX; tracks.len()];
-        for (a, album) in self.albums.iter().enumerate() {
-            for &t in &album.tracks {
-                self.album_of_track[t] = a;
-            }
-        }
+        self.lookup = Rc::new(AlbumLookup::new(&self.albums, tracks.len()));
         self.tracks = tracks;
         self.playing = None;
         self.library.order = control::sorted(&self.albums, &self.tracks, self.sort);
@@ -383,7 +379,7 @@ impl Grid {
     /// The track list number playing, if any: marks its album and shows its art in the bar.
     pub fn set_playing(&mut self, app: &AppWindow, track: Option<usize>) {
         let album = track
-            .and_then(|t| self.album_of_track.get(t).copied())
+            .and_then(|t| self.lookup.of_track.get(t).copied())
             .filter(|&a| a != usize::MAX);
         if album != self.playing {
             let old = self.playing;
@@ -436,7 +432,11 @@ impl Grid {
     }
 
     pub fn album_of(&self, track: usize) -> Option<&Album> {
-        self.albums.get(*self.album_of_track.get(track)?)
+        self.albums.get(*self.lookup.of_track.get(track)?)
+    }
+
+    pub fn lookup(&self) -> Rc<AlbumLookup> {
+        self.lookup.clone()
     }
 
     /// The place in `albums` of the card at `pos`.

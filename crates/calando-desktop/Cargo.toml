@@ -12,3 +12,6 @@ path = "src/main.rs"
 [dependencies]
 calando-core = { path = "../calando-core" }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"

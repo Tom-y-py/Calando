@@ -7,10 +7,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use calando_core::Track;
-use calando_core::control::{self, Album, Command, TrackSort};
-use slint::{Model, ModelRc, VecModel};
+use calando_core::control::{self, Command, TrackSort};
+use slint::ModelRc;
 
 use crate::album::{spoken_time, time};
+use crate::grid::Grid;
+use crate::rows::{AlbumLookup, OnDemand, Rows};
 use crate::{AppWindow, ListRow};
 
 pub fn sort_name(sort: TrackSort) -> &'static str {
@@ -35,36 +37,61 @@ pub fn sort_from_name(name: &str) -> Option<TrackSort> {
 
 pub struct TrackList {
     tracks: Arc<Vec<Track>>,
-    /// Track list numbers, in the rows' order.
-    order: Vec<usize>,
     /// The row of each track.
     row_of: Vec<usize>,
     sort: TrackSort,
     reversed: bool,
-    rows: Rc<VecModel<ListRow>>,
+    rows: Rc<OnDemand<ListRows>>,
     /// The rows match the track list and order.
     made: bool,
-    playing: Option<usize>,
     /// The file of the row selected when the track list last changed, to select it again
     /// once the rows are made.
     keep: Option<PathBuf>,
 }
 
+#[derive(Default)]
+struct ListRows {
+    tracks: Arc<Vec<Track>>,
+    lookup: Rc<AlbumLookup>,
+    /// Track list numbers, in the rows' order.
+    order: Vec<usize>,
+    playing: Option<usize>,
+}
+
+impl Rows for ListRows {
+    type Row = ListRow;
+
+    fn count(&self) -> usize {
+        self.order.len()
+    }
+
+    fn row(&self, row: usize) -> Option<ListRow> {
+        let t = *self.order.get(row)?;
+        let track = &self.tracks[t];
+        Some(ListRow {
+            title: track.title.as_str().into(),
+            artist: control::artist_text(track).into(),
+            album: self.lookup.title(t),
+            time: time(track.length).into(),
+            spoken_time: spoken_time(track.length).into(),
+            playing: self.playing == Some(t),
+        })
+    }
+}
+
 impl TrackList {
     pub fn new(app: &AppWindow) -> Self {
-        let rows = Rc::new(VecModel::default());
+        let rows = OnDemand::new(ListRows::default());
         app.set_list_rows(ModelRc::from(rows.clone()));
         let sort = TrackSort::Artist;
         app.set_list_sort(sort_name(sort).into());
         TrackList {
             tracks: Arc::new(Vec::new()),
-            order: Vec::new(),
             row_of: Vec::new(),
             sort,
             reversed: false,
             rows,
             made: false,
-            playing: None,
             keep: None,
         }
     }
@@ -75,7 +102,7 @@ impl TrackList {
     pub fn set_tracks(
         &mut self,
         tracks: Arc<Vec<Track>>,
-        albums: &[Album],
+        grid: &Grid,
         selected: usize,
         shown: bool,
     ) -> Option<i32> {
@@ -83,18 +110,18 @@ impl TrackList {
             self.keep = self.track_of(selected).map(|t| self.tracks[t].path.clone());
         }
         self.tracks = tracks;
-        self.playing = None;
+        self.rows.reset(|rows| rows.playing = None);
         self.made = false;
-        shown.then(|| self.make(albums))
+        shown.then(|| self.make(grid))
     }
 
     /// The tab is about to show: the row to select if the rows were made again.
-    pub fn show(&mut self, albums: &[Album]) -> Option<i32> {
-        (!self.made).then(|| self.make(albums))
+    pub fn show(&mut self, grid: &Grid) -> Option<i32> {
+        (!self.made).then(|| self.make(grid))
     }
 
     /// A click on a column header: a new column sorts A-Z, the same one turns round.
-    pub fn set_sort(&mut self, app: &AppWindow, albums: &[Album], sort: TrackSort) {
+    pub fn set_sort(&mut self, app: &AppWindow, grid: &Grid, sort: TrackSort) {
         if sort == self.sort {
             self.reversed = !self.reversed;
         } else {
@@ -104,69 +131,56 @@ impl TrackList {
         app.set_list_sort(sort_name(self.sort).into());
         app.set_list_reversed(self.reversed);
         self.keep = None;
-        self.make(albums);
+        self.make(grid);
     }
 
     pub fn set_playing(&mut self, track: Option<usize>) {
-        if track == self.playing {
-            return;
-        }
-        let old = std::mem::replace(&mut self.playing, track);
-        if !self.made {
-            return;
-        }
-        for (t, playing) in [(old, false), (track, true)] {
-            let Some(row) = t.and_then(|t| self.row_of.get(t).copied()) else {
-                continue;
-            };
-            if let Some(mut data) = self.rows.row_data(row) {
-                data.playing = playing;
-                self.rows.set_row_data(row, data);
+        let made = self.made;
+        let row_of = &self.row_of;
+        self.rows.change(|rows| {
+            if track == rows.playing {
+                return Vec::new();
             }
-        }
+            let old = std::mem::replace(&mut rows.playing, track);
+            if !made {
+                return Vec::new();
+            }
+            [old, track]
+                .into_iter()
+                .flatten()
+                .filter_map(|t| row_of.get(t).copied())
+                .filter(|&row| row != usize::MAX)
+                .collect()
+        });
     }
 
     /// Plays from a row on through the list in its order (docs/design.md section 14).
     pub fn play_row(&self, row: usize) -> Option<Command> {
-        (row < self.order.len()).then(|| Command::PlayList {
+        let rows = self.rows.state();
+        (row < rows.order.len()).then(|| Command::PlayList {
             name: "Tracks".to_string(),
-            tracks: self.order.clone(),
+            tracks: rows.order.clone(),
             start: row,
         })
     }
 
     pub fn track_of(&self, row: usize) -> Option<usize> {
-        self.order.get(row).copied()
+        self.rows.state().order.get(row).copied()
     }
 
     /// Makes the rows; gives the new row of the kept track, or -1.
-    fn make(&mut self, albums: &[Album]) -> i32 {
-        self.order = control::sorted_tracks(albums, &self.tracks, self.sort, self.reversed);
+    fn make(&mut self, grid: &Grid) -> i32 {
+        let order = control::sorted_tracks(grid.albums(), &self.tracks, self.sort, self.reversed);
         self.row_of = vec![usize::MAX; self.tracks.len()];
-        let mut album_of = vec![""; self.tracks.len()];
-        for album in albums {
-            for &t in &album.tracks {
-                album_of[t] = album.title.as_str();
-            }
+        for (row, &t) in order.iter().enumerate() {
+            self.row_of[t] = row;
         }
-        let rows: Vec<ListRow> = self
-            .order
-            .iter()
-            .enumerate()
-            .map(|(row, &t)| {
-                self.row_of[t] = row;
-                let track = &self.tracks[t];
-                ListRow {
-                    title: track.title.as_str().into(),
-                    artist: control::artist_text(track).into(),
-                    album: album_of[t].into(),
-                    time: time(track.length).into(),
-                    spoken_time: spoken_time(track.length).into(),
-                    playing: self.playing == Some(t),
-                }
-            })
-            .collect();
-        self.rows.set_vec(rows);
+        let tracks = self.tracks.clone();
+        self.rows.reset(|rows| {
+            rows.tracks = tracks;
+            rows.lookup = grid.lookup();
+            rows.order = order;
+        });
         self.made = true;
         let keep = self.keep.take();
         keep.and_then(|path| self.tracks.iter().position(|t| t.path == path))
