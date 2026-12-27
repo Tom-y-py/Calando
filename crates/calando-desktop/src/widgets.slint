@@ -128,6 +128,10 @@ export component IconButton inherits Rectangle {
 export component SearchField inherits Rectangle {
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
+    // The text was typed, deleted or cleared by the user, not set by Calando.
+    callback edited(string);
+    // Keys the field does not take itself: Down, Enter and Escape.
+    callback key(KeyEvent) -> EventResult;
 
     height: Theme.button;
     border-radius: Theme.radius-small;
@@ -170,6 +174,16 @@ export component SearchField inherits Rectangle {
                         Input.region = Region.top;
                     }
                 }
+                edited => { root.edited(self.text); }
+                key-pressed(e) => {
+                    if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                        return reject;
+                    }
+                    if e.text == Key.DownArrow || e.text == Key.Return || e.text == Key.Escape {
+                        return root.key(e);
+                    }
+                    reject
+                }
             }
             if input.text == "": Text {
                 x: 0;
@@ -198,8 +212,10 @@ export component SearchField inherits Rectangle {
             name: "Clear search";
             region: Region.top;
             clicked => {
-                input.text = "";
+                // Focus first: the button goes with the text and would take focus with it.
                 input.focus();
+                input.text = "";
+                root.edited("");
             }
         }
     }
@@ -517,9 +533,13 @@ export component TextButton inherits Rectangle {
     }
 }
 
-component TabItem inherits Rectangle {
+export component TabItem inherits Rectangle {
     in property <string> text;
+    // What a screen reader hears: "Tracks, 23 results".
+    in property <string> spoken: self.text;
     in property <bool> current;
+    // A disabled tab stays in place, so the tab bar does not jump while typing.
+    in property <bool> enabled: true;
     out property <bool> has-focus: fs.has-focus;
     callback clicked;
     callback key(KeyEvent) -> EventResult;
@@ -527,7 +547,7 @@ component TabItem inherits Rectangle {
     height: Theme.button;
     width: label.preferred-width + 2 * Theme.s2;
     border-radius: Theme.radius-small;
-    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    background: !root.enabled ? transparent : ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
 
     public function focus-it() {
         fs.focus();
@@ -535,7 +555,7 @@ component TabItem inherits Rectangle {
 
     label := Text {
         text: root.text;
-        color: root.current ? Theme.text : Theme.muted;
+        color: !root.enabled ? Theme.faint : root.current ? Theme.text : Theme.muted;
         font-size: Theme.font-subtitle;
         font-weight: root.current ? 700 : 400;
         vertical-alignment: center;
@@ -554,16 +574,19 @@ component TabItem inherits Rectangle {
     }
 
     ta := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
         pointer-event(e) => { Input.pointer(e); }
     }
 
     fs := FocusScope {
         accessible-role: tab;
-        accessible-label: root.text;
+        accessible-label: root.spoken;
+        accessible-enabled: root.enabled;
         accessible-item-selectable: true;
         accessible-item-selected: root.current;
         accessible-action-default => { root.clicked(); }
+        enabled: root.enabled;
         focus-on-click: false;
         focus-on-tab-navigation: root.current;
         focus-gained => { Input.region = Region.main; }

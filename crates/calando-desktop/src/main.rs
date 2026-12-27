@@ -4,6 +4,7 @@ mod grid;
 mod history;
 mod info;
 mod list;
+mod search;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,19 +19,22 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
-use grid::Grid;
+use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
+use search::{Opened, Search};
 
 /// The pages of the main area.
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
     Library(Tab),
     Album(AlbumKey),
+    /// The search results for this text, on this tab.
+    Search(String, search::Tab),
 }
 
 /// The Library's tabs; each keeps its own focus item and scroll position.
@@ -63,40 +67,39 @@ fn main() -> Result<(), slint::PlatformError> {
     let w = app.as_weak();
     let loader = art::Loader::start(env.art_cache(), move |hash, loaded| {
         let _ = w.upgrade_in_event_loop(move |app| {
-            with_grid(|g| g.art_loaded(&app, hash, loaded));
+            let changed = with_grid(|g| g.art_loaded(&app, hash, loaded)).unwrap_or_default();
+            with_grid(|g| {
+                with_search(|s| {
+                    for hash in &changed {
+                        s.art_changed(&app, g, hash);
+                    }
+                })
+            });
         });
     });
     GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
     ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
     LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
+    SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
 
     let c = core.clone();
     app.on_play_album(move |pos| {
-        if let Some(command) = with_grid(|g| g.play(pos as usize)).flatten() {
+        if let Some(command) = with_grid(|g| g.play(Cards::Library, pos as usize)).flatten() {
             c.send(command);
         }
     });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_add_album(move |pos| {
-        if let Some(command) = with_grid(|g| g.add_to_queue(pos as usize)).flatten() {
+        if let Some(command) = with_grid(|g| g.add_to_queue(Cards::Library, pos as usize)).flatten()
+        {
             add_to_queue(&w.unwrap(), &c, command);
         }
     });
     let w = app.as_weak();
-    app.on_open_album(move |pos| {
-        let app = w.unwrap();
-        if let Some(key) = with_grid(|g| {
-            g.album_at(pos as usize)
-                .map(|a| album::key_of(&g.albums()[a]))
-        })
-        .flatten()
-        {
-            open(&app, Page::Album(key));
-        }
-    });
+    app.on_open_album(move |pos| open_card(&w.unwrap(), Cards::Library, pos));
     let w = app.as_weak();
     app.on_open_library(move || {
         let app = w.unwrap();
@@ -142,15 +145,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let w = app.as_weak();
-    app.on_card_info(move |pos| {
-        let found = with_grid(|g| {
-            g.album_at(pos as usize)
-                .map(|a| (g.albums()[a].clone(), g.tracks().clone()))
-        });
-        if let Some(Some((album, tracks))) = found {
-            show_info(&w.unwrap(), move || info::album(&album, &tracks));
-        }
-    });
+    app.on_card_info(move |pos| card_info(&w.unwrap(), Cards::Library, pos));
     let (c, w) = (core.clone(), app.as_weak());
     app.on_album_play_pause(move || {
         if let Some(command) = with_album(|a| a.play_pause(&w.unwrap())).flatten() {
@@ -203,12 +198,13 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     app.on_rows_shown(|first, last| {
-        with_grid(|g| g.rows_shown(first.max(0) as usize, last.max(0) as usize));
+        with_grid(|g| g.rows_shown(Cards::Library, first.max(0) as usize, last.max(0) as usize));
     });
     let w = app.as_weak();
     app.on_columns_changed(move |n| {
-        with_grid(|g| g.set_columns(&w.unwrap(), n.max(1) as usize));
+        with_grid(|g| g.set_columns(&w.unwrap(), Cards::Library, n.max(1) as usize));
     });
+    connect_search(&app, &core);
     let (c, w) = (core.clone(), app.as_weak());
     app.on_play_pause(move || {
         let app = w.unwrap();
@@ -297,6 +293,7 @@ thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
+    static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
 }
 
@@ -311,6 +308,198 @@ fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
 
 fn with_list<R>(f: impl FnOnce(&mut TrackList) -> R) -> Option<R> {
     LIST.with(|l| l.borrow_mut().as_mut().map(f))
+}
+
+fn with_search<R>(f: impl FnOnce(&mut Search) -> R) -> Option<R> {
+    SEARCH.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+fn open_card(app: &AppWindow, cards: Cards, pos: i32) {
+    if let Some(key) = with_grid(|g| {
+        g.album_at(cards, pos as usize)
+            .map(|a| album::key_of(&g.albums()[a]))
+    })
+    .flatten()
+    {
+        open(app, Page::Album(key));
+    }
+}
+
+fn card_info(app: &AppWindow, cards: Cards, pos: i32) {
+    let found = with_grid(|g| {
+        g.album_at(cards, pos as usize)
+            .map(|a| (g.albums()[a].clone(), g.tracks().clone()))
+    });
+    if let Some(Some((album, tracks))) = found {
+        show_info(app, move || info::album(&album, &tracks));
+    }
+}
+
+/// The search field and the results page (docs/design.md sections 5 and 14).
+fn connect_search(app: &AppWindow, core: &Rc<control::CoreHandle>) {
+    let w = app.as_weak();
+    app.on_search_edited(move |text| search_edited(&w.unwrap(), text.as_str()));
+    let w = app.as_weak();
+    app.on_search_escape(move || go_back(&w.unwrap()));
+    let c = core.clone();
+    app.on_search_remember(move || {
+        if let Some(command) = with_search(Search::remember).flatten() {
+            c.send(command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_search_switch_tab(move |name| {
+        let app = w.unwrap();
+        let tab = search::tab_named(&name);
+        if !NAV.with(|n| matches!(n.borrow().page, Page::Search(..))) {
+            return;
+        }
+        NAV.with(|n| {
+            if let Page::Search(_, t) = &mut n.borrow_mut().page {
+                *t = tab;
+            }
+        });
+        app.set_search_tab(search::tab_name(tab).into());
+        show_search_cards(tab);
+        app.invoke_search_tab_changed();
+    });
+    let c = core.clone();
+    app.on_search_play_row(move |row| {
+        if let Some(command) = with_search(|s| s.play_row(row as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_search_add_row(move |row| {
+        if let Some(t) = with_search(|s| s.track_of(row as usize)).flatten() {
+            add_to_queue(&w.unwrap(), &c, Command::AddToQueue(vec![t]));
+        }
+    });
+    let w = app.as_weak();
+    app.on_search_row_info(move |row| {
+        let track = with_search(|s| s.track_of(row as usize))
+            .flatten()
+            .and_then(|t| with_grid(|g| g.tracks().get(t).cloned()).flatten());
+        if let Some(track) = track {
+            show_info(&w.unwrap(), move || info::track(&track));
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_search_open_top(move || match with_search(|s| s.open_top()).flatten() {
+        Some(Opened::Album(a)) => {
+            if let Some(key) = with_grid(|g| album::key_of(&g.albums()[a])) {
+                open(&w.unwrap(), Page::Album(key));
+            }
+        }
+        Some(Opened::Play(command)) => c.send(command),
+        None => {}
+    });
+    let c = core.clone();
+    app.on_search_play_top(move || {
+        if let Some(command) = with_grid(|g| with_search(|s| s.play_top(g.albums())))
+            .flatten()
+            .flatten()
+        {
+            c.send(command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_search_open_card(move |pos| open_card(&w.unwrap(), Cards::Search, pos));
+    let c = core.clone();
+    app.on_search_play_card(move |pos| {
+        if let Some(command) = with_grid(|g| g.play(Cards::Search, pos as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_search_add_card(move |pos| {
+        if let Some(command) = with_grid(|g| g.add_to_queue(Cards::Search, pos as usize)).flatten()
+        {
+            add_to_queue(&w.unwrap(), &c, command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_search_card_info(move |pos| card_info(&w.unwrap(), Cards::Search, pos));
+    app.on_search_rows_shown(|first, last| {
+        with_grid(|g| {
+            with_search(|s| s.rows_shown(g, first.max(0) as usize, last.max(0) as usize))
+        });
+    });
+    app.on_search_cards_shown(|first, last| {
+        SEARCH_CARDS.set((first.max(0) as usize, last.max(0) as usize));
+        if let Some(Page::Search(_, tab)) = NAV.with(|n| Some(n.borrow().page.clone())) {
+            show_search_cards(tab);
+        }
+    });
+    let w = app.as_weak();
+    app.on_search_columns_changed(move |n| {
+        with_grid(|g| g.set_columns(&w.unwrap(), Cards::Search, n.max(1) as usize));
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_run_recent(move |text| {
+        search_edited(&w.unwrap(), text.as_str());
+        if let Some(command) = with_search(Search::remember).flatten() {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_forget_recent(move |text| {
+        with_search(Search::forget_remembered);
+        c.send(Command::ForgetSearch(text.to_string()));
+    });
+    let c = core.clone();
+    app.on_clear_recent(move || {
+        with_search(Search::forget_remembered);
+        c.send(Command::ClearSearches);
+    });
+}
+
+thread_local! {
+    /// The search grid's rows on screen, while its Albums tab shows.
+    static SEARCH_CARDS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// The search's cards on screen: the Albums tab's rows, or the All tab's one row.
+fn show_search_cards(tab: search::Tab) {
+    let (first, last) = match tab {
+        search::Tab::Albums => SEARCH_CARDS.get(),
+        _ => (0, 0),
+    };
+    with_grid(|g| g.rows_shown(Cards::Search, first, last));
+}
+
+/// Typing opens the results as one history entry and updates it on every key; a field emptied
+/// by typing goes back, as Escape does, leaving focus in the field.
+fn search_edited(app: &AppWindow, text: &str) {
+    let on_results = NAV.with(|n| matches!(n.borrow().page, Page::Search(..)));
+    if text.trim().is_empty() {
+        if on_results {
+            go_back(app);
+        }
+        return;
+    }
+    if !on_results {
+        open(app, Page::Search(text.to_string(), search::Tab::All));
+        return;
+    }
+    NAV.with(|n| {
+        if let Page::Search(t, _) = &mut n.borrow_mut().page {
+            *t = text.to_string();
+        }
+    });
+    if let Some(fresh) = with_grid(|g| with_search(|s| s.run(app, g, text))).flatten() {
+        app.invoke_search_results_changed(fresh);
+    }
+}
+
+/// Back, as the Back button; with no page before, the Library.
+fn go_back(app: &AppWindow) {
+    let leaving = leaving(app);
+    let to = NAV.with(|n| n.borrow_mut().history.back(leaving));
+    match to {
+        Some(to) => arrive(app, to, false),
+        None => arrive(app, library_visit(app), false),
+    }
 }
 
 /// The Tracks tab is about to show: its rows are made if they are not yet, keeping the
@@ -342,6 +531,7 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
     let (focus, scroll) = match page {
         Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
+        Page::Search(..) => (app.get_search_focus(), app.get_search_scroll()),
     };
     Visit {
         page,
@@ -365,7 +555,7 @@ fn open(app: &AppWindow, page: Page) {
     let (focus, scroll) = match page {
         // The Library's tabs keep their own focus item and scroll position.
         Page::Library(tab) => tab_state(app, tab),
-        Page::Album(_) => (-1, 0.0),
+        Page::Album(_) | Page::Search(..) => (0, 0.0),
     };
     arrive(
         app,
@@ -389,13 +579,38 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
             to = library_visit(app);
         }
     }
-    let name = match to.page {
-        Page::Library(Tab::Albums) => "library",
-        Page::Library(Tab::Tracks) => {
-            show_list(app);
-            "tracks"
+    // The field always matches the page: leaving the results clears it, coming back puts
+    // their text in it (docs/design.md section 14).
+    let name = match &to.page {
+        Page::Search(text, tab) => {
+            if app.get_search_text().as_str() != text {
+                app.set_search_text(text.as_str().into());
+            }
+            app.set_search_tab(search::tab_name(*tab).into());
+            let fresh = with_grid(|g| with_search(|s| s.run(app, g, text)))
+                .flatten()
+                .unwrap_or(true);
+            app.invoke_search_results_changed(fresh);
+            show_search_cards(*tab);
+            "search"
         }
-        Page::Album(_) => "album",
+        page => {
+            if !app.get_search_text().is_empty() {
+                app.set_search_text("".into());
+            }
+            with_grid(|g| {
+                g.hide(Cards::Search);
+                with_search(|s| s.hide(g));
+            });
+            match page {
+                Page::Library(Tab::Tracks) => {
+                    show_list(app);
+                    "tracks"
+                }
+                Page::Album(_) => "album",
+                _ => "library",
+            }
+        }
     };
     app.invoke_show_page(name.into(), to.focus, to.scroll, fresh);
     INFO_ASKED.set(INFO_ASKED.get() + 1);
@@ -484,6 +699,22 @@ fn start_message_timer(window: Weak<AppWindow>) {
     });
 }
 
+/// A new track list: the next search builds its index again, and results on screen are searched
+/// again with the same text.
+fn refresh_search(app: &AppWindow) {
+    with_search(|s| s.stale(app));
+    let page = NAV.with(|n| n.borrow().page.clone());
+    if let Page::Search(text, tab) = page {
+        let fresh = with_grid(|g| with_search(|s| s.run(app, g, &text)))
+            .flatten()
+            .unwrap_or(true);
+        app.invoke_search_results_changed(fresh);
+        show_search_cards(tab);
+    } else {
+        with_grid(|g| g.set_search(app, Vec::new()));
+    }
+}
+
 /// A new track list while an album page is shown: its rows again, or the Library when the
 /// album is gone.
 fn refresh_album_page(app: &AppWindow) {
@@ -503,7 +734,7 @@ fn prune_history(app: &AppWindow) {
             let mut n = n.borrow_mut();
             let current = n.page.clone();
             n.history.retain(&current, |p| match p {
-                Page::Library(_) => true,
+                Page::Library(_) | Page::Search(..) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
             });
             update_history_buttons(app, &n.history);
@@ -568,6 +799,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                             app.invoke_list_rows_changed(false, select);
                         }
                         with_album(|a| a.set_current(&app, None));
+                        refresh_search(&app);
                         refresh_album_page(&app);
                         prune_history(&app);
                     })
@@ -588,6 +820,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         with_grid(|g| g.set_playing(&app, Some(number)));
                         with_list(|l| l.set_playing(Some(number)));
                         with_album(|a| a.set_current(&app, Some(number)));
+                        with_grid(|g| with_search(|s| s.set_playing(&app, g, Some(number))));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
                         }
@@ -613,7 +846,11 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 Event::ThumbnailsReady(hashes) => Box::new(move |_| {
                     with_grid(|g| g.thumbnails_ready(&hashes));
                 }),
-                Event::RecentSearches(_) => continue,
+                Event::RecentSearches(list) => Box::new(move |app| {
+                    let items: Vec<slint::SharedString> =
+                        list.iter().map(|s| s.as_str().into()).collect();
+                    app.set_recent_searches(ModelRc::from(Rc::new(VecModel::from(items))));
+                }),
                 Event::Playing => {
                     let window_title = match current.and_then(|n| tracks.get(n)) {
                         Some(track) => window_title(track),
@@ -638,6 +875,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         with_grid(|g| g.set_playing(&app, None));
                         with_album(|a| a.set_current(&app, None));
                         with_list(|l| l.set_playing(None));
+                        with_grid(|g| with_search(|s| s.set_playing(&app, g, None)));
                         app.set_position(0.0);
                         app.set_length(0.0);
                         app.set_can_play(false);

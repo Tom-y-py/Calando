@@ -17,6 +17,13 @@ Step 4.5 checks: the album grid's names, keys, sort, card menu and playing mark.
 Step 4.6 checks: the album page (start focus, Tab order, row names, Enter, q, the
 playing mark), Album info and Track info, Back and Forward by keys and by mouse
 buttons 8 and 9 over each region, and a page opened from the sidebar.
+Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
+counts, Enter and Down into the results without playing, one history entry per search, Back
+and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
+clearing the field, Escape, track results playing on through the results, a top track, a
+disabled tab, no results, recent searches with Delete, Enter and Clear, a file without tags
+found by its file name), and Back and Forward onto the Library's Tracks tab. The step's
+"davis" is "sweep", "filler", "track", "guest" and "xyz" here, words the test library has.
 
 Sizes are checked in pixels at a scale factor of 1.
 
@@ -454,18 +461,16 @@ def check_search_keys(app):
            wait_for(lambda: field_text(field) == "/", 2), repr(field_text(field)))
     for k in ("a", "b"):
         send(app, k)
-    text_iface = field.get_text_iface()
-    before = Atspi.Text.get_caret_offset(text_iface)
+    # Typing opened the results for "/ab" (step 4.8): Alt+Left in the field goes Back from them,
+    # which clears the field, focus staying in it; Alt+Right brings them and the text back.
     send(app, "alt+Left")
-    after = Atspi.Text.get_caret_offset(text_iface)
-    report("Alt+Left in the field leaves text and caret alone",
-           field_text(field) == "/ab" and before == after == 3
-           and has(field, Atspi.StateType.FOCUSED),
-           f"text {field_text(field)!r}, caret {before} -> {after}")
-    # Alt+Left went Back a page if there was one; Alt+Right comes forward again.
+    report("Alt+Left in the field goes Back to the Library and clears the field, focus kept",
+           wait_for(lambda: card(app, ALBUM) is not None and field_text(field) == "", 3)
+           and has(field, Atspi.StateType.FOCUSED), f"text {field_text(field)!r}")
     send(app, "alt+Right")
-    report("Alt+Right from the field returns to the Library",
-           wait_for(lambda: find(app, name="Library, current page") is not None, 3))
+    report("Alt+Right from the field brings the results for '/ab' back, with the text",
+           wait_for(lambda: results_group(app, "/ab") is not None and field_text(field) == "/ab", 3)
+           and has(field, Atspi.StateType.FOCUSED), f"text {field_text(field)!r}")
     clear_field(app)
 
 
@@ -639,6 +644,311 @@ def check_tracks(app):
     send(app, "Tab")
     report("Tab from the tab bar passes Sort back to the selected card",
            wait_for(lambda: focus_name(app) == start, 2), repr(focus_name(app)))
+
+
+def results_group(app, text):
+    return find(app, prefix=f'Results for "{text}", ')
+
+
+def type_text(app, text):
+    """Types into the search field, which must have focus, letter by letter; gives whether
+    focus stayed in the field after every letter."""
+    field = search_field(app)
+    kept = True
+    for ch in text:
+        send(app, {" ": "space", "/": "slash"}.get(ch, ch))
+        kept = kept and has(field, Atspi.StateType.FOCUSED)
+    return kept
+
+
+def search_for(app, text):
+    """A new search from the field, as the user types it."""
+    send(app, "ctrl+l")
+    wait_for(lambda: has(search_field(app), Atspi.StateType.FOCUSED), 2)
+    kept = type_text(app, text)
+    return kept and wait_for(lambda: results_group(app, text) is not None, 3) is not None
+
+
+def search_row(n, title, artist, album):
+    return f"{title}, {artist}, {album}, {n}"
+
+
+def check_search(app, music):
+    # Starts on the Albums tab with focus on a card, nothing playing (check_tracks paused).
+    field = search_field(app)
+    focus_region(app, "Main area")
+    send(app, "ctrl+Page_Down")
+    # The Tracks tab gets back its last focus item, its tab bar: Tab to a header, Down to a row.
+    if wait_for(lambda: focus_name(app) == "Tracks", 2):
+        send(app, "Tab")
+        send(app, "Down")
+    send(app, "End")
+    wait_for(lambda: focus_name(app) is not None and focused(app).get_role_name() == "list item", 2)
+    time.sleep(0.3)
+    tracks_row, tracks_y = focus_name(app), focused_row_y(app)
+    first_tracks_y = extents(landmark(app, "Main area")).y
+    if not report("on the Tracks tab, focus on its last row, scrolled down",
+                  tracks_row is not None and tracks_y is not None and tracks_y > first_tracks_y + 300,
+                  f"{tracks_row!r} at y {tracks_y}"):
+        return
+    before = playing_title(app)
+
+    send(app, "ctrl+l")
+    report("typing 'sweep' keeps focus in the field after every letter", type_text(app, "sweep"))
+    report("the results page shows: 'Results for \"sweep\", 5 results'",
+           wait_for(lambda: find(app, name='Results for "sweep", 5 results'), 3) is not None)
+    tracks_tab, albums_tab = (find(app, roles={"page tab"}, prefix=p) for p in ("Tracks", "Albums"))
+    report("tabs with counts: 'Tracks, 4 results' and 'Albums, 1 result', both enabled",
+           tracks_tab is not None and tracks_tab.get_name() == "Tracks, 4 results" and enabled(tracks_tab)
+           and albums_tab is not None and albums_tab.get_name() == "Albums, 1 result" and enabled(albums_tab),
+           f"{tracks_tab and tracks_tab.get_name()!r}, {albums_tab and albums_tab.get_name()!r}")
+    report("the results have no Artists or Playlists tab yet",
+           find(app, roles={"page tab"}, prefix="Artists") is None
+           and find(app, roles={"page tab"}, prefix="Playlists") is None)
+    top = f"Top result: {ALBUM}, album, {ARTIST}"
+    send(app, "Return")
+    report("Enter in the field moves focus to the top result",
+           wait_for(lambda: focus_starts(app, top), 2), repr(focus_name(app)))
+    time.sleep(0.5)
+    report("Enter in the field neither plays nor opens the album",
+           playing_title(app) == before and album_page(app, ALBUM) is None
+           and results_group(app, "sweep") is not None, repr(playing_title(app)))
+    send(app, "Up")
+    report("Up from the top result returns to the field",
+           wait_for(lambda: has(field, Atspi.StateType.FOCUSED), 2), repr(focus_name(app)))
+    send(app, "Down")
+    report("Down in the field moves to the top result too",
+           wait_for(lambda: focus_starts(app, top), 2), repr(focus_name(app)))
+    row1 = search_row("30 seconds", "Sweep part 1", ARTIST, ALBUM)
+    send(app, "Down")
+    report("Down from the top result goes to the first track row",
+           wait_for(lambda: focus_starts(app, row1), 2), repr(focus_name(app)))
+
+    send(app, "Escape")
+    report("Escape on a result clears the field and returns to the Tracks tab",
+           wait_for(lambda: results_group(app, "sweep") is None and field_text(field) == "", 3),
+           repr(field_text(field)))
+    time.sleep(0.3)
+    report("back on the Tracks tab: focus on its last row, at the same scroll position",
+           wait_for(lambda: focus_name(app) == tracks_row, 2) and focused_row_y(app) == tracks_y,
+           f"{focus_name(app)!r} at y {focused_row_y(app)} vs {tracks_y}")
+    send(app, "alt+Right")
+    report("Forward brings the results back, with 'sweep' in the field and focus on its row",
+           wait_for(lambda: results_group(app, "sweep") is not None and field_text(field) == "sweep"
+                    and focus_starts(app, row1), 3), f"{field_text(field)!r}, {focus_name(app)!r}")
+    send(app, "alt+Left")
+    time.sleep(0.3)
+    report("Alt+Left from the results: the Tracks tab with its row and scroll, field cleared",
+           wait_for(lambda: focus_name(app) == tracks_row and field_text(field) == "", 3)
+           and focused_row_y(app) == tracks_y, f"{focus_name(app)!r} at y {focused_row_y(app)}")
+    send(app, "ctrl+Page_Up")
+    wait_for(lambda: card(app, ALBUM) is not None, 3)
+    start_card = focus_name(app)
+
+    if not report("a search for 'filler' from the Albums tab", search_for(app, "filler")):
+        return
+    send(app, "alt+Left")
+    report("one Back goes straight to the page before the search, field cleared",
+           wait_for(lambda: card(app, ALBUM) is not None and results_group(app, "filler") is None
+                    and field_text(field) == "", 3), repr(field_text(field)))
+    send(app, "alt+Right")
+    report("Forward brings 'filler' back", wait_for(lambda: results_group(app, "filler") is not None
+                                                     and field_text(field) == "filler", 3))
+    send(app, "Down")
+    wait_for(lambda: focus_starts(app, "Top result:"), 2)
+    send(app, "shift+Tab")
+    report("Shift+Tab from the top result reaches the tab bar on All",
+           wait_for(lambda: focus_name(app) == "All", 2), repr(focus_name(app)))
+    send(app, "Right")
+    send(app, "Right")
+    report("Right twice: the Albums tab, focus on it",
+           wait_for(lambda: focus_name(app) == "Albums, 19 results", 2), repr(focus_name(app)))
+    send(app, "Down")
+    report("Down from the tab bar goes to the first card",
+           wait_for(lambda: focus_starts(app, "Filler 01,"), 2), repr(focus_name(app)))
+    send(app, "shift+Tab")
+    report("Shift+Tab from the first card goes to the tab bar, past the grid's hidden header",
+           wait_for(lambda: focus_name(app) == "Albums, 19 results", 2), repr(focus_name(app)))
+    send(app, "Down")
+    wait_for(lambda: focus_starts(app, "Filler 01,"), 2)
+    time.sleep(0.3)
+    first_y = focused_row_y(app)
+    send(app, "Page_Down")
+    send(app, "Right")
+    time.sleep(0.4)
+    far, far_y = focus_name(app), focused_row_y(app)
+    # Unscrolled, the second row of cards sits a whole row (256 + 16 px) below the first.
+    report("Page Down and Right: a card in a lower row, the grid scrolled",
+           far is not None and far.startswith("Filler ") and not far.startswith("Filler 01,")
+           and far_y is not None and first_y is not None and first_y < far_y < first_y + 272 - 8,
+           f"{far!r} at y {far_y}, first card at {first_y}")
+    send(app, "Return")
+    far_album = (far or "").split(",")[0]
+    report("Enter opens the card's album; the field is cleared",
+           wait_for(lambda: album_page(app, far_album) is not None and field_text(field) == "", 3),
+           repr(field_text(field)))
+    send(app, "alt+Left")
+    time.sleep(0.4)
+    albums_tab = find(app, roles={"page tab"}, prefix="Albums")
+    report("Back: 'filler' in the field, the Albums tab, the same card at the same scroll",
+           wait_for(lambda: field_text(field) == "filler" and focus_name(app) == far, 3)
+           and albums_tab is not None and has(albums_tab, Atspi.StateType.SELECTED)
+           and focused_row_y(app) == far_y,
+           f"{field_text(field)!r}, {focus_name(app)!r} at y {focused_row_y(app)} vs {far_y}")
+    probe = music / "rescan-probe.flac"
+    shutil.copy(next(music.rglob("01 Track.flac")), probe)
+    time.sleep(2)
+    report("a rescan while a result card has focus leaves focus on it",
+           wait_for(lambda: focus_name(app) == far, 2) and field_text(field) == "filler",
+           f"{focus_name(app)!r}, field {field_text(field)!r}")
+    probe.unlink()
+    time.sleep(2)
+    report("and again when the file goes", wait_for(lambda: focus_name(app) == far, 2),
+           repr(focus_name(app)))
+    focus_region(app, "Sidebar")
+    send(app, "Return")
+    report("leaving by the sidebar's Library clears the field",
+           wait_for(lambda: card(app, ALBUM) is not None and field_text(field) == "", 3),
+           repr(field_text(field)))
+    send(app, "alt+Left")
+    report("Back brings the results and their text back",
+           wait_for(lambda: results_group(app, "filler") is not None and field_text(field) == "filler", 3))
+    send(app, "ctrl+l")
+    send(app, "Escape")
+    report("Escape in the field clears it and returns to the page before, focus in the field",
+           wait_for(lambda: results_group(app, "filler") is None and field_text(field) == ""
+                    and card(app, ALBUM) is not None, 3) and has(field, Atspi.StateType.FOCUSED),
+           repr(field_text(field)))
+
+    if search_for(app, "track"):
+        send(app, "Down")
+        wait_for(lambda: focus_starts(app, "Top result:"), 2)
+        send(app, "shift+Tab")
+        send(app, "Right")
+        send(app, "Down")
+        report("the Tracks tab of 'track', focus on its first row",
+               wait_for(lambda: focus_starts(app, "Zinc Hours track,"), 2), repr(focus_name(app)))
+        send(app, "Return")
+        report("Enter on a track row plays it", title_becomes(app, "Zinc Hours track", 3), playing_title(app))
+        send(app, "ctrl+Right")
+        report("Next plays the next result, from another album",
+               title_becomes(app, "Amber Road track", 3), playing_title(app))
+        pause_now(app)
+        send(app, "Escape")
+    else:
+        report("a search for 'track'", False)
+
+    if search_for(app, "guest"):
+        albums_tab = find(app, roles={"page tab"}, prefix="Albums")
+        report("a tab with no results is disabled: 'Albums, 0 results'",
+               albums_tab is not None and albums_tab.get_name() == "Albums, 0 results"
+               and not enabled(albums_tab), repr(albums_tab and albums_tab.get_name()))
+        send(app, "Down")
+        report("the top result can be a track",
+               wait_for(lambda: focus_name(app) == f"Top result: {LAST} guest, track, {GUEST}", 2),
+               repr(focus_name(app)))
+        send(app, "Return")
+        report("Enter on a top track plays it", title_becomes(app, f"{LAST} guest", 3), playing_title(app))
+        pause_now(app)
+        send(app, "Escape")
+    else:
+        report("a search for 'guest'", False)
+
+    if search_for(app, "xyz"):
+        report("no results: \"Nothing found for 'xyz'\" and the file-name hint",
+               find(app, name="Nothing found for 'xyz'") is not None
+               and find(app, name="Files without tags are searched by file name") is not None)
+        tabs = [find(app, roles={"page tab"}, prefix=p) for p in ("Tracks", "Albums")]
+        report("with no results the Tracks and Albums tabs are disabled",
+               all(t is not None and not enabled(t) for t in tabs))
+        send(app, "Return")
+        report("Enter with no results leaves focus in the field",
+               has(field, Atspi.StateType.FOCUSED), repr(focus_name(app)))
+        send(app, "Escape")
+    else:
+        report("a search for 'xyz'", False)
+
+    check_recent(app)
+    check_untagged(app, music)
+    focus_region(app, "Main area")
+    report("the search checks end on the Albums tab",
+           wait_for(lambda: card(app, ALBUM) is not None, 3) and field_text(field) == "")
+
+
+RECENT = {"sweep", "filler", "track", "guest"}
+
+
+def recent_items(app):
+    """The recent searches shown, top to bottom. No other list item has one of these names."""
+    items = [a for a in atspi.find_all(app, roles={"list item"}) if a.get_name() in RECENT]
+    return [a.get_name() for a in sorted(items, key=lambda a: extents(a).y)]
+
+
+def check_recent(app):
+    # Remembered when focus moved into their results: 'sweep', 'filler', 'track', 'guest'; not
+    # 'xyz', whose results focus never reached.
+    field = search_field(app)
+    send(app, "ctrl+l")
+    report("the empty field shows the recent searches, newest first",
+           wait_for(lambda: recent_items(app) == ["guest", "track", "filler", "sweep"], 3),
+           str(recent_items(app)))
+    named = find(app, name="Recent searches")
+    # Slint gives a list to AT-SPI as a list box, as the Library's lists.
+    report("they are a list named 'Recent searches'",
+           named is not None and named.get_role_name() == "list box",
+           repr(named and named.get_role_name()))
+    send(app, "Escape")
+    report("Escape closes them, focus staying in the field",
+           wait_for(lambda: recent_items(app) == [], 2) and has(field, Atspi.StateType.FOCUSED))
+    focus_region(app, "Main area")
+    send(app, "slash")
+    wait_for(lambda: recent_items(app) != [], 2)
+    send(app, "Down")
+    report("Down moves into the list",
+           wait_for(lambda: focus_name(app) == "guest", 2), repr(focus_name(app)))
+    send(app, "Down")
+    send(app, "Delete")
+    report("Delete removes 'track'; focus on the next one",
+           wait_for(lambda: recent_items(app) == ["guest", "filler", "sweep"]
+                    and focus_name(app) == "filler", 3), f"{recent_items(app)}, {focus_name(app)!r}")
+    send(app, "Down")
+    send(app, "Return")
+    report("Enter runs an older search, focus back in the field",
+           wait_for(lambda: results_group(app, "sweep") is not None and field_text(field) == "sweep", 3)
+           and has(field, Atspi.StateType.FOCUSED), repr(field_text(field)))
+    send(app, "Escape")
+    report("it is now the newest",
+           wait_for(lambda: recent_items(app) == ["sweep", "guest", "filler"], 3), str(recent_items(app)))
+    for _ in range(4):
+        send(app, "Down")
+    report("Down past the last search reaches Clear", wait_for(lambda: focus_name(app) == "Clear", 2),
+           repr(focus_name(app)))
+    send(app, "Return")
+    report("Clear empties the list, focus back in the field",
+           wait_for(lambda: recent_items(app) == [], 3) and has(field, Atspi.StateType.FOCUSED),
+           str(recent_items(app)))
+
+
+def check_untagged(app, music):
+    path = music / "untagged-memo-0427.flac"
+    shutil.copy(next(music.rglob("01 Track.flac")), path)
+    f = FLAC(path)
+    f.delete()
+    f.clear_pictures()
+    f.save()
+    try:
+        if not search_for(app, "memo"):
+            # The file may not be scanned yet; the results follow the rescan.
+            wait_for(lambda: results_group(app, "memo") is not None, 10)
+        row = wait_for(lambda: find(app, roles={"list item"}, desc=None, prefix="untagged-memo-0427"), 10)
+        report("a file without tags is found by its file name, shown in its row",
+               row is not None and "untagged-memo-0427.flac" in row.get_name(),
+               repr(row and row.get_name()))
+        send(app, "Escape")
+    finally:
+        path.unlink()
+    # The folder watcher rescans after the file goes.
+    time.sleep(1.5)
 
 
 def check_shortcuts(app):
@@ -1401,6 +1711,7 @@ def run_checks(app, proc, music, broken):
         check_dialogs(app)
         check_history(app)
         check_tracks(app)
+        check_search(app, music)
         check_shortcuts(app)
         check_end_of_queue(app)
         check_seek_keys(app)
@@ -1472,6 +1783,12 @@ def add_albums(music, home):
             f.save()
 
 
+def caps_lock_on():
+    """Keys sent with Caps Lock on arrive as capitals, so Ctrl+L is read as Ctrl+Shift+L."""
+    out = subprocess.run(["xset", "q"], capture_output=True, text=True).stdout
+    return "Caps Lock:   on" in out
+
+
 def cores_on():
     resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
 
@@ -1496,6 +1813,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
     args = parser.parse_args()
+    if caps_lock_on():
+        sys.exit("Caps Lock is on: turn it off, then run the check again.")
     for path, hint in ((BINARY, "cargo build --release -p calando-desktop"),
                        (FOLDER, "python3 tools/make-test-sounds.py")):
         if not path.exists():

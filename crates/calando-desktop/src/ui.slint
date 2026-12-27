@@ -5,8 +5,9 @@ import { AlbumGrid, Card, GridRow } from "grid.slint";
 import { AlbumPage, TrackRow } from "album.slint";
 import { TrackList, ListRow } from "tracks.slint";
 import { InfoDialog, Field } from "dialog.slint";
+import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, ListRow, Field }
+export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -16,7 +17,7 @@ export component AppWindow inherits Window {
     // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
     out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
-    // The page in the main area: "library" or "album".
+    // The page in the main area: "library", "album" or "search".
     in-out property <string> page: "library";
     // The Library's tab: "Albums" or "Tracks".
     in-out property <string> library-tab: "Albums";
@@ -42,6 +43,17 @@ export component AppWindow inherits Window {
     in property <string> dialog-heading;
     in property <[Field]> dialog-fields;
     in property <string> dialog-path;
+    in-out property <string> search-text <=> search.text;
+    // The results' tab: "All", "Tracks" or "Albums".
+    in-out property <string> search-tab: "All";
+    in property <TopResult> search-top;
+    in property <[SearchRow]> search-rows;
+    in property <[GridRow]> search-grid-rows;
+    in property <[Card]> search-first-cards;
+    in property <int> search-album-count;
+    out property <int> search-focus: results.focus-item;
+    out property <length> search-scroll: results.scroll;
+    in property <[string]> recent-searches;
     // The track list number of the playing track.
     in property <int> current: -1;
     in property <image> track-art;
@@ -96,12 +108,37 @@ export component AppWindow inherits Window {
     callback close-message;
     callback message-hover(bool);
     callback quit;
+    // The search field's text was edited by the user.
+    callback search-edited(string);
+    // Escape on the results page or in its field: clear the search and go back.
+    callback search-escape;
+    callback search-remember;
+    callback search-switch-tab(string);
+    callback search-play-row(int);
+    callback search-add-row(int);
+    callback search-row-info(int);
+    callback search-open-top;
+    callback search-play-top;
+    callback search-open-card(int);
+    callback search-play-card(int);
+    callback search-add-card(int);
+    callback search-card-info(int);
+    callback search-rows-shown(int, int);
+    callback search-cards-shown(int, int);
+    callback search-columns-changed(int);
+    callback run-recent(string);
+    callback forget-recent(string);
+    callback clear-recent;
 
     // "queue" or "now-playing" while the side panel is open, else empty.
     property <string> panel-tab;
     property <bool> narrow: root.width < 1000px;
     property <bool> side-panel-open: root.panel-tab != "";
     property <bool> status-shown: root.status != "" || root.message != "";
+    // Escape closed the recent searches; they show again once focus leaves the field.
+    property <bool> recent-dismissed;
+    property <bool> recent-shown: (search.has-focus || recent.has-focus) && search.text == ""
+        && root.recent-searches.length > 0 && !root.recent-dismissed && !root.dialog-open;
     changed dialog-open => { Input.modal = root.dialog-open; }
     // Slint drops the focus of a hidden or removed item, which leaves every key dead.
     changed side-panel-open => {
@@ -193,6 +230,8 @@ export component AppWindow inherits Window {
         Input.region = Region.main;
         if root.page == "album" {
             album.focus-last();
+        } else if root.page == "search" {
+            results.focus-last();
         } else if root.library-tab == "Tracks" {
             tracks.focus-last();
         } else if root.album-count > 0 {
@@ -207,14 +246,17 @@ export component AppWindow inherits Window {
     // Shows a page with the focus item and scroll position of its visit; it takes focus when
     // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
     // album page starts on Play.
-    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab) or "album".
+    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album" or "search".
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
         let take = Input.region == Region.main && !root.dialog-open;
         grid.close-menus();
         album.close-menus();
         tracks.close-menus();
+        results.close-menus();
         root.page = page == "tracks" ? "library" : page;
-        if page == "tracks" {
+        if page == "search" {
+            results.restore(item, scroll, take);
+        } else if page == "tracks" {
             root.library-tab = "Tracks";
             tracks.restore(item, scroll, take);
         } else if page == "album" {
@@ -238,6 +280,20 @@ export component AppWindow inherits Window {
     // Rust made the album page's rows again for the same album.
     public function album-rows-changed() {
         album.rows-changed();
+    }
+
+    // Rust made the search results again: `fresh` for new text, else after a rescan.
+    public function search-results-changed(fresh: bool) {
+        results.results-changed(fresh);
+    }
+
+    public function search-tab-changed() {
+        results.tab-changed();
+    }
+
+    // Rust made the search's album rows again, as for the Library's grid.
+    public function search-grid-rows-changed(new-width: bool) {
+        results.grid-rows-changed(new-width);
     }
 
     public function close-dialog() {
@@ -298,8 +354,13 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || root.dialog-open {
+            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || root.dialog-open {
                 return reject;
+            }
+            // Escape clears the search wherever focus is on its page (docs/design.md section 14).
+            if e.text == Key.Escape && root.page == "search" && (search.has-focus || Input.region == Region.main) {
+                root.search-escape();
+                return accept;
             }
             if e.text == Key.F6 {
                 root.enter(root.next-region(Input.region, !e.modifiers.shift));
@@ -433,6 +494,30 @@ export component AppWindow inherits Window {
                     search := SearchField {
                         y: (parent.height - self.height) / 2;
                         width: min(480px, root.width * 0.45);
+                        edited(text) => { root.search-edited(text); }
+                        changed has-focus => {
+                            if !self.has-focus && !recent.has-focus {
+                                root.recent-dismissed = false;
+                            }
+                        }
+                        key(e) => {
+                            if e.text == Key.Escape && root.recent-shown {
+                                root.recent-dismissed = true;
+                                return accept;
+                            }
+                            if e.text == Key.DownArrow && root.recent-shown {
+                                recent.focus-start();
+                                return accept;
+                            }
+                            // Enter and Down move into the results; they never play.
+                            if (e.text == Key.DownArrow || e.text == Key.Return) && root.page == "search" {
+                                if results.enter() {
+                                    root.search-remember();
+                                }
+                                return accept;
+                            }
+                            reject
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     menu := MenuButton {
@@ -515,6 +600,32 @@ export component AppWindow inherits Window {
                         add-to-queue(i) => { root.add-list(i); }
                         info(i) => { root.list-info(i); }
                         emptied => { root.enter(Region.main); }
+                    }
+                    results := SearchPage {
+                        visible: root.page == "search";
+                        active: self.visible;
+                        text: root.search-text;
+                        tab: root.search-tab;
+                        top: root.search-top;
+                        rows: root.search-rows;
+                        album-rows: root.search-grid-rows;
+                        first-cards: root.search-first-cards;
+                        album-count: root.search-album-count;
+                        switch-tab(name) => { root.search-switch-tab(name); }
+                        to-field => { search.focus-it(); }
+                        entered => { root.search-remember(); }
+                        play-row(i) => { root.search-play-row(i); }
+                        add-row(i) => { root.search-add-row(i); }
+                        row-info(i) => { root.search-row-info(i); }
+                        open-top => { root.search-open-top(); }
+                        play-top => { root.search-play-top(); }
+                        open-card(pos) => { root.search-open-card(pos); }
+                        play-card(pos) => { root.search-play-card(pos); }
+                        add-card(pos) => { root.search-add-card(pos); }
+                        card-info(pos) => { root.search-card-info(pos); }
+                        rows-shown(first, last) => { root.search-rows-shown(first, last); }
+                        cards-shown(first, last) => { root.search-cards-shown(first, last); }
+                        columns-changed(n) => { root.search-columns-changed(n); }
                     }
                     album := AlbumPage {
                         visible: root.page == "album";
@@ -600,6 +711,33 @@ export component AppWindow inherits Window {
                 set-volume(v) => { root.set-volume(v); }
                 toggle-mute => { root.toggle-mute(); }
                 show-tab(tab) => { root.panel-tab = root.panel-tab == tab ? "" : tab; }
+            }
+        }
+
+        recent := RecentSearches {
+            visible: root.recent-shown;
+            x: search.absolute-position.x - root.absolute-position.x;
+            y: search.absolute-position.y - root.absolute-position.y + search.height + Theme.s0;
+            width: search.width;
+            items: root.recent-searches;
+            run(text) => {
+                search.focus-it();
+                root.search-text = text;
+                root.run-recent(text);
+            }
+            forget(text) => {
+                if root.recent-searches.length <= 1 {
+                    search.focus-it();
+                }
+                root.forget-recent(text);
+            }
+            clear-all => {
+                search.focus-it();
+                root.clear-recent();
+            }
+            leave => {
+                root.recent-dismissed = true;
+                search.focus-it();
             }
         }
 

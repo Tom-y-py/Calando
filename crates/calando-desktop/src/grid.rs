@@ -1,5 +1,5 @@
-//! The Albums tab's grid (docs/design.md sections 2, 14 and 16): albums in rows of cards, with
-//! their art loaded while the rows are on screen.
+//! Album cards (docs/design.md sections 2, 5, 14 and 16): the Albums tab's grid and the search
+//! results' albums, in rows of cards, with their art loaded while the rows are on screen.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -31,20 +31,51 @@ pub fn sort_from_name(name: &str) -> Option<Sort> {
         .find(|&s| sort_name(s) == name)
 }
 
-pub struct Grid {
-    tracks: Arc<Vec<Track>>,
-    albums: Vec<Album>,
-    album_of_track: Vec<usize>,
-    /// Album positions in `albums`, in the sort order.
+/// The two sets of cards: the Library's Albums tab and the search results' albums.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cards {
+    Library,
+    Search,
+}
+
+/// One set of cards in rows, each row as wide as the main area allows.
+struct View {
+    /// Album positions in `albums`, in the cards' order.
     order: Vec<usize>,
-    sort: Sort,
     columns: usize,
     rows: Rc<VecModel<GridRow>>,
     row_models: Vec<Rc<VecModel<Card>>>,
     /// Card places of each art hash.
     places: HashMap<String, Vec<usize>>,
-    playing: Option<usize>,
     shown: (usize, usize),
+    /// Art of the rows on screen, and of a row either side.
+    on_screen: Vec<String>,
+    near: Vec<String>,
+}
+
+impl View {
+    fn new() -> Self {
+        View {
+            order: Vec::new(),
+            columns: 1,
+            rows: Rc::new(VecModel::default()),
+            row_models: Vec::new(),
+            places: HashMap::new(),
+            shown: (0, 0),
+            on_screen: Vec::new(),
+            near: Vec::new(),
+        }
+    }
+}
+
+pub struct Grid {
+    tracks: Arc<Vec<Track>>,
+    albums: Vec<Album>,
+    album_of_track: Vec<usize>,
+    sort: Sort,
+    library: View,
+    search: View,
+    playing: Option<usize>,
     cache: Cache,
     loader: Loader,
     /// Art whose thumbnail file was not there yet; asked again after Thumbnails ready.
@@ -54,33 +85,54 @@ pub struct Grid {
     on_screen: HashSet<String>,
     /// The playing album's art, for the bottom bar.
     bar: Option<String>,
+    /// Art the search page shows outside its cards: its top result and track rows on screen.
+    search_art: Vec<String>,
 }
 
 impl Grid {
     pub fn new(app: &AppWindow, loader: Loader) -> Self {
-        let rows = Rc::new(VecModel::default());
-        app.set_grid_rows(ModelRc::from(rows.clone()));
+        let (library, search) = (View::new(), View::new());
+        app.set_grid_rows(ModelRc::from(library.rows.clone()));
+        app.set_search_grid_rows(ModelRc::from(search.rows.clone()));
         Grid {
             tracks: Arc::new(Vec::new()),
             albums: Vec::new(),
             album_of_track: Vec::new(),
-            order: Vec::new(),
             sort: Sort::Artist,
-            columns: 1,
-            rows,
-            row_models: Vec::new(),
-            places: HashMap::new(),
+            library,
+            search,
             playing: None,
-            shown: (0, 0),
             cache: Cache::default(),
             loader,
             missing: HashSet::new(),
             broken: HashSet::new(),
             on_screen: HashSet::new(),
             bar: None,
+            search_art: Vec::new(),
         }
     }
 
+    fn view(&self, cards: Cards) -> &View {
+        match cards {
+            Cards::Library => &self.library,
+            Cards::Search => &self.search,
+        }
+    }
+
+    fn view_mut(&mut self, cards: Cards) -> &mut View {
+        self.view_and_albums(cards).0
+    }
+
+    fn view_and_albums(&mut self, cards: Cards) -> (&mut View, &[Album]) {
+        match cards {
+            Cards::Library => (&mut self.library, &self.albums),
+            Cards::Search => (&mut self.search, &self.albums),
+        }
+    }
+
+    /// A new track list. The search's cards point into the old albums until the search runs
+    /// again or they are cleared, which the caller does next: emptying them here would lose the
+    /// selected card.
     pub fn set_tracks(&mut self, app: &AppWindow, tracks: Arc<Vec<Track>>) {
         self.albums = control::albums(&tracks);
         self.album_of_track = vec![usize::MAX; tracks.len()];
@@ -91,8 +143,8 @@ impl Grid {
         }
         self.tracks = tracks;
         self.playing = None;
-        self.order = control::sorted(&self.albums, &self.tracks, self.sort);
-        self.rebuild(app, false);
+        self.library.order = control::sorted(&self.albums, &self.tracks, self.sort);
+        self.rebuild(app, Cards::Library, false);
     }
 
     pub fn set_sort(&mut self, app: &AppWindow, sort: Sort) {
@@ -101,59 +153,80 @@ impl Grid {
         }
         self.sort = sort;
         app.set_sort(sort_name(sort).into());
-        self.order = control::sorted(&self.albums, &self.tracks, self.sort);
-        self.rebuild(app, false);
+        self.library.order = control::sorted(&self.albums, &self.tracks, self.sort);
+        self.rebuild(app, Cards::Library, false);
         app.invoke_grid_to_start();
     }
 
-    pub fn set_columns(&mut self, app: &AppWindow, columns: usize) {
+    /// The search results' albums, as places in [`Grid::albums`].
+    pub fn set_search(&mut self, app: &AppWindow, albums: Vec<usize>) {
+        self.search.order = albums;
+        self.rebuild(app, Cards::Search, false);
+    }
+
+    pub fn set_columns(&mut self, app: &AppWindow, cards: Cards, columns: usize) {
         let columns = columns.max(1);
-        if columns != self.columns {
-            self.columns = columns;
-            self.rebuild(app, true);
+        if columns != self.view(cards).columns {
+            self.view_mut(cards).columns = columns;
+            self.rebuild(app, cards, true);
         }
     }
 
-    fn rebuild(&mut self, app: &AppWindow, new_width: bool) {
-        self.places.clear();
-        for (pos, &a) in self.order.iter().enumerate() {
-            if let Some(art) = &self.albums[a].art {
-                self.places.entry(art.hash.clone()).or_default().push(pos);
+    fn rebuild(&mut self, app: &AppWindow, cards: Cards, new_width: bool) {
+        let made: Vec<Card> = (0..self.view(cards).order.len())
+            .map(|pos| self.card(cards, pos))
+            .collect();
+        let (view, albums) = self.view_and_albums(cards);
+        view.places.clear();
+        for (pos, &a) in view.order.iter().enumerate() {
+            if let Some(art) = &albums[a].art {
+                view.places.entry(art.hash.clone()).or_default().push(pos);
             }
         }
-        self.row_models = (0..self.order.len())
-            .step_by(self.columns)
-            .map(|start| {
-                let end = (start + self.columns).min(self.order.len());
-                Rc::new(VecModel::from(
-                    (start..end).map(|pos| self.card(pos)).collect::<Vec<_>>(),
-                ))
-            })
+        view.row_models = made
+            .chunks(view.columns)
+            .map(|chunk| Rc::new(VecModel::from(chunk.to_vec())))
             .collect();
-        self.rows.set_vec(
-            self.row_models
+        view.rows.set_vec(
+            view.row_models
                 .iter()
                 .map(|cards| GridRow {
                     cards: ModelRc::from(cards.clone()),
                 })
                 .collect::<Vec<_>>(),
         );
-        app.set_album_count(self.order.len() as i32);
-        app.invoke_grid_rows_changed(new_width);
-        let (first, last) = self.shown;
-        self.rows_shown(first, last);
+        let count = view.order.len() as i32;
+        let (first, last) = view.shown;
+        match cards {
+            Cards::Library => {
+                app.set_album_count(count);
+                app.invoke_grid_rows_changed(new_width);
+            }
+            Cards::Search => {
+                let first = view.row_models.first().cloned().unwrap_or_default();
+                app.set_search_first_cards(ModelRc::from(first));
+                app.set_search_album_count(count);
+                app.invoke_search_grid_rows_changed(new_width);
+            }
+        }
+        self.rows_shown(cards, first, last);
     }
 
-    fn card(&self, pos: usize) -> Card {
-        let a = self.order[pos];
-        let album = &self.albums[a];
-        let (art, art_state) = match &album.art {
-            Some(art) if !self.broken.contains(&art.hash) => match self.cache.get(&art.hash) {
+    /// The image of this art if in memory, and its state as a card shows it.
+    pub fn art_for(&self, hash: Option<&str>) -> (Image, i32) {
+        match hash {
+            Some(hash) if !self.broken.contains(hash) => match self.cache.get(hash) {
                 Some(image) => (image, SHOWN),
                 None => (Image::default(), LOADING),
             },
             _ => (Image::default(), NO_ART),
-        };
+        }
+    }
+
+    fn card(&self, cards: Cards, pos: usize) -> Card {
+        let a = self.view(cards).order[pos];
+        let album = &self.albums[a];
+        let (art, art_state) = self.art_for(album.art.as_ref().map(|a| a.hash.as_str()));
         Card {
             pos: pos as i32,
             title: album.title.as_str().into(),
@@ -165,24 +238,34 @@ impl Grid {
         }
     }
 
-    fn refresh(&self, pos: usize) {
-        let (row, col) = (pos / self.columns, pos % self.columns);
-        if let Some(cards) = self.row_models.get(row)
-            && col < cards.row_count()
+    fn refresh(&self, cards: Cards, pos: usize) {
+        let view = self.view(cards);
+        let (row, col) = (pos / view.columns, pos % view.columns);
+        if let Some(models) = view.row_models.get(row)
+            && col < models.row_count()
         {
-            cards.set_row_data(col, self.card(pos));
+            models.set_row_data(col, self.card(cards, pos));
         }
     }
 
-    /// Rows `first` to `last` are on screen: their art is wanted, then a row either side.
-    pub fn rows_shown(&mut self, first: usize, last: usize) {
-        self.shown = (first, last);
-        let mut on_screen = Vec::new();
-        let mut near = Vec::new();
-        let rows = first.saturating_sub(1)..=last + 1;
-        for row in rows {
-            for pos in row * self.columns..((row + 1) * self.columns).min(self.order.len()) {
-                if let Some(art) = &self.albums[self.order[pos]].art {
+    /// Refreshes every card, in both sets, that shows this art.
+    fn refresh_art(&self, hash: &str) {
+        for cards in [Cards::Library, Cards::Search] {
+            for &pos in self.view(cards).places.get(hash).into_iter().flatten() {
+                self.refresh(cards, pos);
+            }
+        }
+    }
+
+    /// Rows `first` to `last` of a set are on screen: their art is wanted, then a row either
+    /// side. The cards of a set not shown keep no claim on art.
+    pub fn rows_shown(&mut self, cards: Cards, first: usize, last: usize) {
+        let (view, albums) = self.view_and_albums(cards);
+        view.shown = (first, last);
+        let (mut on_screen, mut near) = (Vec::new(), Vec::new());
+        for row in first.saturating_sub(1)..=last + 1 {
+            for pos in row * view.columns..((row + 1) * view.columns).min(view.order.len()) {
+                if let Some(art) = &albums[view.order[pos]].art {
                     if (first..=last).contains(&row) {
                         on_screen.push(art.hash.clone());
                     } else {
@@ -191,12 +274,34 @@ impl Grid {
                 }
             }
         }
+        view.on_screen = on_screen;
+        view.near = near;
+        self.want();
+    }
+
+    /// The set of cards not on screen stops asking for art.
+    pub fn hide(&mut self, cards: Cards) {
+        let view = self.view_mut(cards);
+        view.on_screen.clear();
+        view.near.clear();
+        self.want();
+    }
+
+    fn want(&mut self) {
+        let on_screen: Vec<String> = self
+            .search_art
+            .iter()
+            .chain(&self.library.on_screen)
+            .chain(&self.search.on_screen)
+            .cloned()
+            .collect();
         self.cache.touch(on_screen.iter().map(String::as_str));
         let bar = self.bar.clone().filter(|h| !self.cache.contains(h));
         let wanted: Vec<String> = bar
             .into_iter()
             .chain(on_screen.iter().cloned())
-            .chain(near)
+            .chain(self.library.near.iter().cloned())
+            .chain(self.search.near.iter().cloned())
             .filter(|h| {
                 !self.cache.contains(h) && !self.missing.contains(h) && !self.broken.contains(h)
             })
@@ -205,38 +310,42 @@ impl Grid {
         self.loader.want(wanted);
     }
 
-    pub fn art_loaded(&mut self, app: &AppWindow, hash: String, loaded: Loaded) {
+    /// The search page shows this art outside its cards: it is wanted as if on screen.
+    pub fn set_search_art(&mut self, hashes: Vec<String>) {
+        self.search_art = hashes;
+        self.want();
+    }
+
+    /// Gives the art whose look changed, loaded or dropped, for the search page's rows.
+    pub fn art_loaded(&mut self, app: &AppWindow, hash: String, loaded: Loaded) -> Vec<String> {
         let pixels = match loaded {
             Loaded::Pixels(pixels) => pixels,
             Loaded::Missing => {
                 self.missing.insert(hash);
-                return;
+                return Vec::new();
             }
             Loaded::Broken => {
                 self.broken.insert(hash.clone());
-                for &pos in self.places.get(&hash).into_iter().flatten() {
-                    self.refresh(pos);
-                }
-                return;
+                self.refresh_art(&hash);
+                return vec![hash];
             }
         };
         if self.cache.contains(&hash) {
-            return;
+            return Vec::new();
         }
         let on_screen = self.on_screen.contains(&hash);
         let (image, dropped) = self.cache.insert(hash.clone(), pixels, on_screen);
         for gone in &dropped {
-            for &pos in self.places.get(gone).into_iter().flatten() {
-                self.refresh(pos);
-            }
+            self.refresh_art(gone);
         }
-        for &pos in self.places.get(&hash).into_iter().flatten() {
-            self.refresh(pos);
-        }
+        self.refresh_art(&hash);
         if self.bar.as_deref() == Some(hash.as_str()) {
             app.set_track_art(image);
             app.set_has_track_art(true);
         }
+        let mut changed = dropped;
+        changed.push(hash);
+        changed
     }
 
     pub fn thumbnails_ready(&mut self, hashes: &[String]) {
@@ -244,8 +353,7 @@ impl Grid {
             self.missing.remove(hash);
             self.broken.remove(hash);
         }
-        let (first, last) = self.shown;
-        self.rows_shown(first, last);
+        self.want();
         if let Some(hash) = self.bar.clone()
             && hashes.contains(&hash)
         {
@@ -262,8 +370,10 @@ impl Grid {
             let old = self.playing;
             self.playing = album;
             for a in [old, album].into_iter().flatten() {
-                if let Some(pos) = self.order.iter().position(|&x| x == a) {
-                    self.refresh(pos);
+                for cards in [Cards::Library, Cards::Search] {
+                    if let Some(pos) = self.view(cards).order.iter().position(|&x| x == a) {
+                        self.refresh(cards, pos);
+                    }
                 }
             }
         }
@@ -288,18 +398,13 @@ impl Grid {
         }
     }
 
-    pub fn play(&self, pos: usize) -> Option<Command> {
-        let album = &self.albums[*self.order.get(pos)?];
-        Some(Command::PlayList {
-            name: album.title.clone(),
-            tracks: album.tracks.clone(),
-            start: 0,
-        })
+    pub fn play(&self, cards: Cards, pos: usize) -> Option<Command> {
+        play_album(&self.albums[self.album_at(cards, pos)?])
     }
 
-    pub fn add_to_queue(&self, pos: usize) -> Option<Command> {
+    pub fn add_to_queue(&self, cards: Cards, pos: usize) -> Option<Command> {
         Some(Command::AddToQueue(
-            self.albums[*self.order.get(pos)?].tracks.clone(),
+            self.albums[self.album_at(cards, pos)?].tracks.clone(),
         ))
     }
 
@@ -311,9 +416,13 @@ impl Grid {
         &self.tracks
     }
 
+    pub fn album_of(&self, track: usize) -> Option<&Album> {
+        self.albums.get(*self.album_of_track.get(track)?)
+    }
+
     /// The place in `albums` of the card at `pos`.
-    pub fn album_at(&self, pos: usize) -> Option<usize> {
-        self.order.get(pos).copied()
+    pub fn album_at(&self, cards: Cards, pos: usize) -> Option<usize> {
+        self.view(cards).order.get(pos).copied()
     }
 
     /// The thumbnail, if it is in memory.
@@ -332,4 +441,12 @@ impl Grid {
             crate::art::BUDGET
         )
     }
+}
+
+pub fn play_album(album: &Album) -> Option<Command> {
+    Some(Command::PlayList {
+        name: album.title.clone(),
+        tracks: album.tracks.clone(),
+        start: 0,
+    })
 }

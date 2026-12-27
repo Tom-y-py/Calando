@@ -18,7 +18,7 @@ export struct GridRow {
     cards: [Card],
 }
 
-component AlbumCard inherits Rectangle {
+export component AlbumCard inherits Rectangle {
     in property <Card> card;
     in property <bool> selected;
     // The grid holds the focus of the main area, so a selected card takes focus when made or
@@ -253,8 +253,10 @@ component SortButton inherits Rectangle {
 }
 
 // The Library's Albums tab (docs/design.md sections 2 and 14). The Artists tab comes in
-// milestone 5.
+// milestone 5. Without `header` it is the search results' Albums tab, under the results' own
+// heading and tabs.
 export component AlbumGrid inherits Rectangle {
+    in property <bool> header: true;
     in property <[GridRow]> rows;
     in property <int> count;
     in property <string> sort: "Artist";
@@ -277,6 +279,8 @@ export component AlbumGrid inherits Rectangle {
     callback columns-changed(int);
     // The grid became empty while the main area had focus: no card is left to hold it.
     callback emptied;
+    // Up on the first row, without `header`: focus goes above the grid.
+    callback up-out;
 
     property <length> card-width: 160px + 2 * Theme.s1;
     property <length> card-height: 256px;
@@ -409,6 +413,8 @@ export component AlbumGrid inherits Rectangle {
 
     VerticalLayout {
         HorizontalLayout {
+            visible: root.header;
+            height: root.header ? self.preferred-height : 0;
             padding-left: Theme.s4;
             padding-right: Theme.s4;
             padding-top: Theme.s3;
@@ -504,6 +510,8 @@ export component AlbumGrid inherits Rectangle {
                                 if e.text == Key.UpArrow {
                                     if card.pos - root.columns >= 0 {
                                         root.move-to(card.pos - root.columns);
+                                    } else if !root.header {
+                                        root.up-out();
                                     }
                                     return accept;
                                 }
