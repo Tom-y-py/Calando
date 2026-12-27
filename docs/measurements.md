@@ -130,3 +130,23 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 - Slint frees dropped images: 3,558 drops (about 350 MB of pixels) leave no growth after the cache is full, so the spike's question is answered.
 - The first scan is not the main cost (cold 70.1 against warm 68.4 at the top); the first cold run's 91.1 MB was not repeated, cause not known.
 - Open for step 4.11: the window starts at about 68 MB on the big library, against 31 MB for step 1.5's thin window with 20,004 tracks. What the extra memory is has not been found yet.
+
+## The whole app (step 4.11)
+
+`python3 tools/app-measure.py [--env NAME=VALUE]`: the release build on `test-data/big` plus `test-data/sounds/gapless/flac` (20,004 tracks), window 1280 x 800, software renderer, empty config, data and cache folders. After the scan and the thumbnails it goes through every page with keys: the album grid paged to the end and back, the Tracks tab to its end and back, a track played from the Tracks tab ("Next from" then holds every track), a search typed letter by letter ("rain"), an album page, the queue panel to its end and back, the Now playing tab. Then it plays the gapless test album (30 s tracks; the big library's are 3 s, which would change track about 20 times a minute) and samples 60 s with the window idle and the side panel open on Now playing. "Peak" is the most PSS seen over all pages and the idle sample.
+
+| Date | Commit | What | PSS at start | after the grid | after the search | Peak | PSS idle playing | CPU idle playing avg / max | Queue rebuild median / slowest |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-27 | ce1b9f2 | Before the fixes | 94.8 MB | 112.5 MB | 176.8 MB | 177.1 MB | 177.1 MB | 2.55% / 5% (3 s tracks) | 7.8 / 20.5 ms |
+| 2026-12-27 | ce1b9f2 | Same, `GLIBC_TUNABLES=glibc.malloc.arena_max=1` | 69.7 MB | 75.9 MB | 142.0 MB | 144.3 MB | 144.3 MB | 2.79% / 7% (3 s tracks) | 9.9 / 22.2 ms |
+| 2026-12-27 | 8804d06 | Rows on demand, two malloc arenas | 67.8 MB | 81.6 MB | 104.9 MB | 108.8 MB | 105.2 MB | 1.91% / 3% | 1.1 / 3.7 ms |
+| 2026-12-27 | 8804d06 | Same, repeated | 70.0 MB | 82.7 MB | 104.7 MB | 108.7 MB | 103.8 MB | 1.90% / 3% | 1.1 / 3.7 ms |
+| 2026-12-27 | 8804d06 | Same, one arena (`GLIBC_TUNABLES`) | 68.7 MB | 74.7 MB | 103.3 MB | 106.4 MB | 100.4 MB | 1.93% / 3% | 1.2 / 5.7 ms |
+| 2026-12-27 | 8804d06 | Same, two arenas, `SLINT_SCALE_FACTOR=2` | 74.2 MB | 87.4 MB | 110.9 MB | 114.1 MB | 107.0 MB | 1.93% / 4% | 1.1 / 5.3 ms |
+
+- The 68 MB start of step 4.5 is explained: glibc gives each thread that allocates its own memory pool (arena) and keeps freed memory there, and the scan threads left about 25 MB of it. The app now limits itself to two arenas at start (`limit_malloc_arenas` in `main.rs`); one arena saves another 2-4 MB in these runs with the same CPU and scan time, two were kept so threads that allocate at once wait on each other less.
+- Long lists made a full row for every track: about 15 MB for the queue panel's 20,004 rows, and about 45 MB on the heap while typing a search, as the first letter matches nearly every track and the rows were made again for each letter. Rows are now made only when Slint asks for them (`rows.rs`), which is for the rows on screen; the queue rebuild went from 7.8 ms to 1.1 ms median (part of the work now happens in the next frame, so the two numbers are not quite the same measure).
+- Still over the 100 MB target: the peak is about 109 MB, after the search. The search adds about 17 MB, most likely its index (built on the first search and kept; each folded text keeps eight bytes of source position per byte) and the hits for the first letters; not yet checked. The rest at the peak: the program file itself about 22 MB, the art cache within its 16 MB budget.
+- CPU idle while playing is 1.90-1.93%, under the 2% target, the same as step 3.3's thin window (1.88-1.91%): the window costs nothing measurable when idle, the Now playing tab open included. The first run's 2.55% came from the 3 s tracks.
+- Scale factor 2 (HiDPI) adds about 5-6 MB (the window's pixels at twice the size each way) and no CPU. The window was not looked at during the run, so whether it showed at scale 2 on screen is not checked beyond the memory.
+- The scan and thumbnails settled in 6.2 s in every run after the first (22.2 s, files partly out of the disk cache).
