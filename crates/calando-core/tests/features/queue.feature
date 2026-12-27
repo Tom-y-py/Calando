@@ -182,6 +182,23 @@ Feature: The queue
       When I press Next
       Then the queue plays C
 
+    Scenario: Next up is the track Next goes to, hand-added first, even under Repeat One
+      Given repeat is One
+      And I play B from it
+      And I add X to the queue
+      Then next up is X
+      When I press Next
+      Then the queue plays X
+
+    Scenario: Under Repeat All, Next up on the last track is the list's first
+      Given repeat is All
+      And I play C from it
+      Then next up is A
+
+    Scenario: With repeat off, the last track has nothing up next
+      Given I play C from it
+      Then next up is nothing
+
   Rule: Previous restarts the track after 3 s and goes back before that
 
     Background:
@@ -266,6 +283,14 @@ Feature: The queue
       And a Queue changed event has next from "Neon Rain" with "Static Bloom"
       When the core is restarted
       Then a Queue changed event has next in queue "Loud"
+
+    Scenario: The Queue changed event says which track Next goes to
+      Given the music folder is "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      When I play track 3 of the album "Neon Rain" by "Tape Hiss"
+      Then a Queue changed event has next up nothing
+      When I send Repeat All
+      Then a Queue changed event has next up "Neon Rain"
 
     Scenario: Repeat is part of the queue
       Given the music folder is "Tape Hiss/Neon Rain" from the messy library

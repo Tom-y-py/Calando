@@ -167,6 +167,9 @@ pub struct QueueView {
     pub next_from: Vec<usize>,
     /// The same for `next_from`.
     pub next_from_places: Vec<usize>,
+    /// The track Next goes to, if the track list holds it: Repeat All wraps to the list's
+    /// first track, which `next_from` does not show.
+    pub next_up: Option<usize>,
     pub repeat: Repeat,
 }
 
@@ -566,6 +569,7 @@ impl Core {
             next_from_name: self.queue.from_name.clone(),
             next_from,
             next_from_places,
+            next_up: self.queue.next_up().and_then(|p| self.number_of(p)),
             repeat: self.queue.repeat,
         })));
     }

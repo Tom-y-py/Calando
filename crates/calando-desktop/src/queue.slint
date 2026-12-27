@@ -2,6 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme, Input, Region } from "theme.slint";
 import { FocusRing, IconButton, TabBar, TextButton } from "widgets.slint";
 import { Art } from "search.slint";
+import { NowPlayingView, NowPlayingInfo } from "nowplaying.slint";
 
 // One line of the queue's scrolling column: a heading or a track. `kind` is 1 for a track of
 // "Next in queue", 3 for one of "Next from", -1 and -3 for their headings; `position` is a
@@ -16,7 +17,8 @@ export struct QueueRow {
 }
 
 // What has the panel's focus, as `focus-item` counts it: -2 the close button, -1 the tab bar,
-// 0 the Now playing row, 1 a track of the column (the selected line), 2 the Clear button.
+// 0 the Now playing row, 1 a track of the column (the selected line), 2 the Clear button;
+// on the Now playing tab 10 the album link, 11 Next up, 12 Show queue.
 
 component QueueTrack inherits Rectangle {
     in property <QueueRow> track;
@@ -193,8 +195,11 @@ export component SidePanel inherits Rectangle {
     in property <[QueueRow]> rows;
     in property <int> added-count;
     in property <int> from-count;
+    in property <NowPlayingInfo> now-playing;
     // What had the panel's focus last, and the column's selected line.
     out property <int> focus-item: 0;
+    // What had the Queue tab's focus last: `focus-item` unless that is on the other tab.
+    out property <int> queue-item: root.focus-item >= 10 ? root.queue-last : root.focus-item;
     out property <int> selected: 0;
     out property <bool> hovered: hover-area.has-hover;
     callback switch-tab(string);
@@ -211,6 +216,8 @@ export component SidePanel inherits Rectangle {
     callback clear;
     // First and last line on screen; -1 while the Queue tab is not shown.
     callback rows-shown(int, int);
+    callback open-album;
+    callback jump-next;
 
     property <bool> has-added: root.added-count > 0;
     property <bool> has-from: root.from-count > 0;
@@ -220,6 +227,14 @@ export component SidePanel inherits Rectangle {
     property <bool> holds: root.active && root.tab == "queue" && !Input.modal && Input.region == Region.side-panel;
     property <int> request;
     property <int> clear-request;
+    property <int> queue-last: 0;
+    // A tab switch that should land on the new tab's last focus item, not the tab bar.
+    property <bool> land;
+    changed focus-item => {
+        if root.focus-item >= 0 && root.focus-item < 10 {
+            root.queue-last = root.focus-item;
+        }
+    }
     property <length> line: 48px;
     property <int> page-lines: max(1, floor(list.visible-height / root.line));
 
@@ -273,10 +288,25 @@ export component SidePanel inherits Rectangle {
             root.focus-line(root.track-line(root.last-full, -1));
         }
     }
-    // A tab hidden with focus inside drops it, which leaves every key dead.
+    // A tab hidden with focus inside drops it, which leaves every key dead: focus goes to the
+    // tab bar, or into the new tab when the switch came from Ctrl+Page Up/Down or Show queue.
     changed tab => {
-        if root.active && Input.region == Region.side-panel && root.focus-item >= 0 {
-            root.focus-tabs();
+        let land = root.land;
+        root.land = false;
+        if root.active && Input.region == Region.side-panel {
+            if land {
+                root.focus-content();
+            } else if root.focus-item >= 0 {
+                root.focus-tabs();
+            }
+        }
+    }
+
+    // Switch to `tab`, focus going to its last focus item.
+    public function go-tab(tab: string) {
+        if tab != root.tab {
+            root.land = true;
+            root.switch-tab(tab);
         }
     }
 
@@ -289,15 +319,24 @@ export component SidePanel inherits Rectangle {
     // the first track, else the tab bar.
     public function focus-last() {
         Input.region = Region.side-panel;
-        if root.tab != "queue" || root.focus-item == -1 {
+        if root.focus-item == -1 {
             root.focus-tabs();
         } else if root.focus-item == -2 {
             close-button.focus-it();
-        } else if root.focus-item == 0 && root.has-now {
+        } else {
+            root.focus-content();
+        }
+    }
+
+    // The shown tab's last focus item, or its start item.
+    function focus-content() {
+        if root.tab != "queue" {
+            now-view.focus-last();
+        } else if root.queue-item == 0 && root.has-now {
             now-row.focus();
-        } else if root.focus-item == 1 && root.rows.length > 0 {
+        } else if root.queue-item == 1 && root.rows.length > 0 {
             root.focus-line(root.selected);
-        } else if root.focus-item == 2 && root.has-added {
+        } else if root.queue-item == 2 && root.has-added {
             root.focus-clear();
         } else {
             root.focus-start();
@@ -327,6 +366,16 @@ export component SidePanel inherits Rectangle {
             list.content-y = 0;
         }
         if root.focus-item < 0 && root.focus-item == item {
+            return;
+        }
+        // On the other tab only the Queue tab's memory changes.
+        if root.tab != "queue" {
+            if item >= 0 {
+                root.queue-last = item;
+                if root.focus-item >= 0 && root.focus-item < 10 {
+                    root.focus-item = item;
+                }
+            }
             return;
         }
         root.focus-item = item;
@@ -491,6 +540,8 @@ export component SidePanel inherits Rectangle {
 
     hover-area := TouchArea {
         pointer-event(e) => { Input.pointer(e); }
+        // Over a narrow window's page, the wheel must not scroll the page under the panel.
+        scroll-event(e) => { accept }
     }
 
     tabs := TabBar {
@@ -518,8 +569,15 @@ export component SidePanel inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(e) => {
-            if !close-button.has-focus || root.tab != "queue" || e.text != Key.Tab || e.modifiers.shift
-                || e.modifiers.control || e.modifiers.alt || root.has-now {
+            if !close-button.has-focus || e.text != Key.Tab || e.modifiers.shift
+                || e.modifiers.control || e.modifiers.alt {
+                return reject;
+            }
+            if root.tab != "queue" {
+                now-view.focus-first();
+                return accept;
+            }
+            if root.has-now {
                 return reject;
             }
             if root.rows.length > 0 {
@@ -746,5 +804,19 @@ export component SidePanel inherits Rectangle {
                 background: Theme.accent;
             }
         }
+    }
+
+    now-view := NowPlayingView {
+        y: root.header-height;
+        height: root.height - root.header-height;
+        visible: root.tab != "queue";
+        info: root.now-playing;
+        holds: root.active && root.tab != "queue" && !Input.modal && Input.region == Region.side-panel && root.focus-item >= 10;
+        focused(n) => { root.focus-item = 10 + n; }
+        open-album => { root.open-album(); }
+        jump-next => { root.jump-next(); }
+        show-queue => { root.go-tab("queue"); }
+        tab-out => { root.tab-out(); }
+        back-out => { close-button.focus-it(); }
     }
 }

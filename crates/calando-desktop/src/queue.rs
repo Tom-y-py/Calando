@@ -222,6 +222,20 @@ impl QueuePanel {
         self.now
     }
 
+    /// The track Next goes to, for the Now playing tab's Next up; none once stopped, when Next
+    /// is disabled.
+    pub fn next_up(&self) -> Option<usize> {
+        let next = self.view.as_ref()?.next_up?;
+        (self.now.is_some() && next < self.tracks.len()).then_some(next)
+    }
+
+    /// Enter on Next up plays it: Next goes to exactly that track.
+    pub fn jump_next(&mut self) -> Option<Command> {
+        let number = self.next_up()?;
+        self.expect = Some(Expect::Jumped(number));
+        Some(Command::Next)
+    }
+
     /// Lines `first` to `last` are on screen, perhaps none of them (the column is empty and
     /// only the Now playing row shows); `None` while the Queue tab is not shown.
     pub fn rows_shown(&mut self, grid: &mut Grid, shown: Option<(usize, usize)>) {

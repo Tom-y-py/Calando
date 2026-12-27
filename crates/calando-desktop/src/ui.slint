@@ -7,8 +7,9 @@ import { TrackList, ListRow } from "tracks.slint";
 import { InfoDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
 import { SidePanel, QueueRow } from "queue.slint";
+import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow }
+export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -60,7 +61,8 @@ export component AppWindow inherits Window {
     in property <[QueueRow]> queue-rows;
     in property <int> queue-added-count;
     in property <int> queue-from-count;
-    out property <int> queue-focus: panel.focus-item;
+    out property <int> queue-focus: panel.queue-item;
+    in property <NowPlayingInfo> now-playing;
     out property <int> queue-selected: panel.selected;
     // The track list number of the playing track.
     in property <int> current: -1;
@@ -144,6 +146,9 @@ export component AppWindow inherits Window {
     callback queue-move-to-queue(int, int);
     callback queue-clear;
     callback queue-rows-shown(int, int);
+    callback now-jump-next;
+    // The Now playing tab shows, or no longer does: its big art is decoded only while shown.
+    callback now-shown(bool);
 
     // "queue" or "now-playing" while the side panel is open, else empty.
     property <string> panel-tab;
@@ -156,6 +161,8 @@ export component AppWindow inherits Window {
     }
     property <bool> narrow: root.width < 1000px;
     property <bool> side-panel-open: root.panel-tab != "";
+    property <bool> now-tab-shown: root.panel-tab == "now-playing";
+    changed now-tab-shown => { root.now-shown(root.now-tab-shown); }
     property <bool> status-shown: root.status != "" || root.message != "";
     // Escape closed the recent searches; they show again once focus leaves the field.
     property <bool> recent-dismissed;
@@ -384,6 +391,23 @@ export component AppWindow inherits Window {
             // While the menu is open its items get every key, Escape included.
             if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || root.dialog-open {
                 return reject;
+            }
+            // In a narrow window the panel covers the page like a menu, so Escape in it closes it
+            // (docs/design.md section 14); on the page Escape keeps its meaning (owner's choice).
+            if e.text == Key.Escape && root.narrow && root.side-panel-open && Input.region == Region.side-panel {
+                root.panel-tab = "";
+                return accept;
+            }
+            // Ctrl+Page Up and Down switch the side panel's tabs while focus is in it.
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && Input.region == Region.side-panel && root.side-panel-open {
+                if e.text == Key.PageUp {
+                    panel.go-tab("queue");
+                    return accept;
+                }
+                if e.text == Key.PageDown {
+                    panel.go-tab("now-playing");
+                    return accept;
+                }
             }
             // Escape clears the search wherever focus is on its page (docs/design.md section 14).
             if e.text == Key.Escape && root.page == "search" && (search.has-focus || Input.region == Region.main) {
@@ -681,26 +705,39 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                panel := SidePanel {
-                    visible: root.side-panel-open;
-                    width: self.visible ? Theme.side-panel-width : 0;
-                    tab: root.panel-tab == "" ? root.last-panel-tab : root.panel-tab;
-                    active: self.visible;
-                    has-now: root.queue-has-now;
-                    now: root.queue-now;
-                    rows: root.queue-rows;
-                    added-count: root.queue-added-count;
-                    from-count: root.queue-from-count;
-                    switch-tab(tab) => { root.panel-tab = tab; }
-                    close => { root.panel-tab = ""; }
-                    tab-out => { root.enter(root.next-region(Region.side-panel, true)); }
-                    open-now => { root.queue-open-now(); }
-                    jump(part, i) => { root.queue-jump(part, i); }
-                    remove(part, i) => { root.queue-remove(part, i); }
-                    move(part, from, to) => { root.queue-move(part, from, to); }
-                    move-to-queue(from, to) => { root.queue-move-to-queue(from, to); }
-                    clear => { root.queue-clear(); }
-                    rows-shown(first, last) => { root.queue-rows-shown(first, last); }
+                // In a narrow window the panel takes no room: it lies over the page's right
+                // edge (docs/design.md section 1). It stays here so Tab and screen readers
+                // meet it in the same place either way.
+                Rectangle {
+                    width: root.side-panel-open && !root.narrow ? Theme.side-panel-width : 0;
+                    panel := SidePanel {
+                        x: root.narrow ? -self.width : 0;
+                        width: Theme.side-panel-width;
+                        height: parent.height;
+                        visible: root.side-panel-open;
+                        border-width: root.narrow ? 1px : 0;
+                        border-color: Theme.control-edge;
+                        tab: root.panel-tab == "" ? root.last-panel-tab : root.panel-tab;
+                        active: self.visible;
+                        has-now: root.queue-has-now;
+                        now: root.queue-now;
+                        rows: root.queue-rows;
+                        added-count: root.queue-added-count;
+                        from-count: root.queue-from-count;
+                        switch-tab(tab) => { root.panel-tab = tab; }
+                        close => { root.panel-tab = ""; }
+                        tab-out => { root.enter(root.next-region(Region.side-panel, true)); }
+                        open-now => { root.queue-open-now(); }
+                        jump(part, i) => { root.queue-jump(part, i); }
+                        remove(part, i) => { root.queue-remove(part, i); }
+                        move(part, from, to) => { root.queue-move(part, from, to); }
+                        move-to-queue(from, to) => { root.queue-move-to-queue(from, to); }
+                        clear => { root.queue-clear(); }
+                        rows-shown(first, last) => { root.queue-rows-shown(first, last); }
+                        now-playing: root.now-playing;
+                        open-album => { root.queue-open-now(); }
+                        jump-next => { root.now-jump-next(); }
+                    }
                 }
             }
 

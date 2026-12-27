@@ -164,7 +164,10 @@ def enabled(a):
 
 
 def playing_title(app):
-    group = find(app, prefix=PLAYING)
+    """The playing title from the bottom bar; the side panel's Now playing tab names its group
+    the same way."""
+    player = landmark(app, "Player")
+    group = find(player, prefix=PLAYING) if player else None
     return group.get_name()[len(PLAYING):].split(" by ")[0] if group else None
 
 
@@ -1595,7 +1598,10 @@ def check_queue(app):
         keys_until(app, "Tab", lambda n: n == "Clear Next in queue", 4)
         send(app, "Return")
     report("the queue checks leave Next in queue empty",
-           wait_for(lambda: not has_added(app), 2), repr(added_rows(app)))
+           side_panel(app) is not None and wait_for(lambda: not has_added(app), 2)
+           and added_rows(app) == [] and from_heading(app) is not None,
+           f"panel {side_panel(app) is not None}, {added_rows(app)!r}, {from_heading(app)!r}, "
+           f"focus {focus_name(app)!r}")
     send(app, "F9")
     focus_region(app, "Main area")
     send(app, "ctrl+Page_Up")
@@ -2127,6 +2133,280 @@ def check_empty_list(app, folder):
            wait_for(lambda: focus_landmark(app) is not None, 2), repr(focus_name(app)))
 
 
+def album_action(app, album, action):
+    """Presses the album page's Play or Add to queue for one of the EXTRA or FILLER albums."""
+    if card(app, ALBUM) is None and album_page(app, album) is None:
+        back_to_library(app)
+    if album_page(app, album) is None and not open_album(app, album):
+        return False
+    found = wait_for(lambda: main_button(app, action), 3)
+    if found is None:
+        return False
+    atspi.do_action(found, *atspi.OPERATE_ACTIONS)
+    return True
+
+
+def np_group(app):
+    """The Now playing tab's group, inside the side panel."""
+    panel = side_panel(app)
+    found = find(panel, prefix=PLAYING) if panel else None
+    return found.get_name() if found else None
+
+
+def np_next(app):
+    panel = side_panel(app)
+    found = find(panel, roles={"list item"}, prefix="Next up: ") if panel else None
+    return found.get_name() if found else None
+
+
+def panel_tab_selected(app, name):
+    panel = side_panel(app)
+    return panel is not None and has(find(panel, roles={"page tab"}, name=name), Atspi.StateType.SELECTED)
+
+
+def open_now_tab(app):
+    """The side panel open on its Now playing tab, focus on its first item."""
+    if side_panel(app) is None:
+        send(app, "F9")
+        wait_for(lambda: side_panel(app) is not None, 2)
+    focus_region(app, "Side panel")
+    send(app, "ctrl+Page_Down")
+    return wait_for(lambda: panel_tab_selected(app, "Now playing"), 2)
+
+
+def check_now_playing_tab(app):
+    """The side panel's Now playing tab (docs/design.md sections 7 and 14)."""
+    # The album page's Play only resumes an album already playing, and the Tracks tab's sort
+    # may have left Zinc Hours playing: another album first, so Zinc Hours starts afresh.
+    play_track(app, 1)
+    pause_now(app)
+    zinc = album_action(app, "Zinc Hours", "Play")
+    report("Zinc Hours (2003, with art) plays from its album for the Now playing checks",
+           zinc and title_becomes(app, "Zinc Hours track"), repr(playing_title(app)))
+    pause_now(app)
+    report("Ctrl+Page Down in the panel switches to Now playing", open_now_tab(app),
+           repr(focus_name(app)))
+    report("the group: 'Now playing: Zinc Hours track by Delta Ash, from Zinc Hours, 2003'",
+           wait_for(lambda: np_group(app) == "Now playing: Zinc Hours track by Delta Ash, from Zinc Hours, 2003", 2),
+           repr(np_group(app)))
+    report("focus lands on 'Go to album Zinc Hours'",
+           wait_for(lambda: focus_name(app) == "Go to album Zinc Hours", 2), repr(focus_name(app)))
+    nothing_next = find(side_panel(app), name="Nothing next") is not None and np_next(app) is None
+    seen = np_next(app)
+    if not nothing_next:
+        send(app, "ctrl+Page_Up")
+        wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
+        seen = f"{seen!r}; queue {added_rows(app)!r} / {from_heading(app)!r} {from_rows(app)[:2]!r}"
+        send(app, "ctrl+Page_Down")
+    report("nothing after a one-track album: 'Nothing next', no Next up item", nothing_next, seen)
+
+    # Tab order: tab bar, close, album link, Next up, Show queue, then out of the panel.
+    focus_region(app, "Main area")
+    album_action(app, "Amber Road", "Add to queue")
+    album_action(app, "Quiet Field", "Add to queue")
+    back_to_library(app)
+    report("Next up names the first hand-added track",
+           wait_for(lambda: np_next(app) == "Next up: Amber Road track, Echo Birch", 3), repr(np_next(app)))
+    focus_region(app, "Side panel")
+    keys_until(app, "shift+Tab", lambda n: n == "Now playing", 6)
+    seen = []
+    for _ in range(4):
+        send(app, "Tab")
+        seen.append(focus_name(app))
+    report("Tab order: tab bar, close, album link, Next up, Show queue",
+           seen == ["Close side panel", "Go to album Zinc Hours", "Next up: Amber Road track, Echo Birch", "Show queue"],
+           repr(seen))
+    send(app, "Tab")
+    report("the next Tab leaves the panel", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
+
+    # Next up jumps; focus stays on it, now naming the track after.
+    focus_region(app, "Side panel")
+    keys_until(app, "shift+Tab", lambda n: n.startswith("Next up: "), 3)
+    send(app, "Return")
+    report("Enter on Next up plays it",
+           title_becomes(app, "Amber Road track"), repr(playing_title(app)))
+    pause_now(app)
+    report("focus stays on Next up, now the track after",
+           wait_for(lambda: focus_name(app) == "Next up: Quiet Field track, Fern Cole", 2), repr(focus_name(app)))
+
+    # A track change keeps focus on the album link, which now names the new album.
+    send(app, "shift+Tab")
+    wait_for(lambda: focus_name(app) == "Go to album Amber Road", 2)
+    send(app, "ctrl+Right")
+    report("on a track change focus stays on the album link, now 'Go to album Quiet Field'",
+           title_becomes(app, "Quiet Field track")
+           and wait_for(lambda: focus_name(app) == "Go to album Quiet Field", 2), repr(focus_name(app)))
+    pause_now(app)
+    report("and the group follows: '..., from Quiet Field, 2001'",
+           wait_for(lambda: (np_group(app) or "").endswith(", from Quiet Field, 2001"), 2), repr(np_group(app)))
+
+    # Enter on the album link opens its page; Back returns.
+    send(app, "Return")
+    report("Enter on the album link opens the album page",
+           wait_for(lambda: album_page(app, "Quiet Field"), 3) is not None)
+    back_to_library(app)
+
+    # Ctrl+Page Up and Down between the panel's tabs, each landing on its last focus item.
+    focus_region(app, "Side panel")
+    wait_for(lambda: focus_name(app) == "Go to album Quiet Field", 2)
+    send(app, "ctrl+Page_Up")
+    report("Ctrl+Page Up switches to Queue, focus inside it",
+           wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
+           and wait_for(lambda: focused_in_panel(app) and focus_name(app) not in ("Queue", "Now playing"), 2),
+           repr(focus_name(app)))
+    send(app, "ctrl+Page_Down")
+    report("Ctrl+Page Down back: focus on the album link it had",
+           wait_for(lambda: panel_tab_selected(app, "Now playing"), 2)
+           and wait_for(lambda: focus_name(app) == "Go to album Quiet Field", 2), repr(focus_name(app)))
+    focus_region(app, "Main area")
+    send(app, "ctrl+Page_Down")
+    report("in the main area Ctrl+Page Down still switches the Library tabs",
+           wait_for(lambda: has(find(landmark(app, "Main area"), roles={"page tab"}, name="Tracks"),
+                                Atspi.StateType.SELECTED), 2)
+           and panel_tab_selected(app, "Now playing"))
+    send(app, "ctrl+Page_Up")
+
+    # The bottom bar's Queue button hides the tab holding focus: focus must not be lost.
+    focus_region(app, "Side panel")
+    wait_for(lambda: focus_name(app) == "Go to album Quiet Field", 2)
+    queue_button = button(landmark(app, "Player"), "Queue")
+    if queue_button is not None:
+        atspi.do_action(queue_button, *atspi.OPERATE_ACTIONS)
+    report("the bottom bar's Queue button with focus on the album link: focus to the tab bar",
+           wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
+           and wait_for(lambda: focus_name(app) == "Queue" and focused_in_panel(app), 2), repr(focus_name(app)))
+    send(app, "F6")
+    report("and keys still move focus", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
+
+    # Show queue switches to the Queue tab, focus on the Now playing row.
+    open_now_tab(app)
+    keys_until(app, "Tab", lambda n: n == "Show queue", 4)
+    send(app, "Return")
+    report("Show queue switches to the Queue tab, focus on the Now playing row",
+           wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
+           and wait_for(lambda: (focus_name(app) or "").endswith(", now playing"), 2), repr(focus_name(app)))
+
+    # Next up falls back to "Next from": Gapless Sweep's own next track.
+    if side_panel(app) is not None:
+        clear = find(side_panel(app), roles=BUTTON, name="Clear Next in queue")
+        if clear is not None:
+            atspi.do_action(clear, *atspi.OPERATE_ACTIONS)
+            wait_for(lambda: not has_added(app), 2)
+    play_track(app, 1)
+    pause_now(app)
+    open_now_tab(app)
+    report("with nothing hand-added Next up is the next track of the album",
+           wait_for(lambda: np_next(app) == f"Next up: Sweep part 2, {ARTIST}", 2), repr(np_next(app)))
+    report("an album without a year or art: '..., from Gapless Sweep (flac)'",
+           np_group(app) == f"Now playing: Sweep part 1 by {ARTIST}, from {ALBUM}", repr(np_group(app)))
+
+    # Playback stops with focus on the album link: focus moves to Show queue.
+    # A 30 s track, paused, then sought to its end with Shift+Right, which leaves focus alone.
+    started = album_action(app, "Copper Sky", "Play")
+    titled = started and title_becomes(app, "Copper Sky track")
+    # The title can change a moment before Play turns into Pause.
+    running = titled and wait_for(lambda: player_button(app, "Pause"), 3) is not None
+    playing = running and pause_now(app)
+    back_to_library(app)
+    open_now_tab(app)
+    on_link = keys_until(app, "shift+Tab", lambda n: n == "Go to album Copper Sky", 4)
+    stopped = False
+    if playing and on_link:
+        for _ in range(7):
+            send(app, "shift+Right")
+        play = player_button(app, "Play")
+        if play is not None:
+            atspi.do_action(play, *atspi.OPERATE_ACTIONS)
+        stopped = wait_for(lambda: find(side_panel(app), name="Nothing playing") is not None, 8)
+    report("playback stopping with focus on the album link: 'Nothing playing', focus on Show queue",
+           playing and on_link and stopped
+           and wait_for(lambda: focus_name(app) == "Show queue", 2)
+           and find(side_panel(app), roles=BUTTON, prefix="Go to album") is None,
+           f"started {started}, title {titled}, running {running}, paused {playing}, link {on_link}, "
+           f"stopped {stopped}, focus {focus_name(app)!r}")
+    if not stopped:
+        return
+    report("nothing playing: the note tile's text, no album link and nothing next",
+           find(side_panel(app), name="Nothing next") is not None and np_group(app) is None,
+           repr(np_group(app)))
+    send(app, "Return")
+    report("Show queue with an empty queue: the Queue tab, focus on its tab bar",
+           wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
+           and wait_for(lambda: focus_name(app) == "Queue" and focused_in_panel(app), 2), repr(focus_name(app)))
+    send(app, "ctrl+Page_Down")
+    report("Ctrl+Page Down with nothing playing: focus on Show queue, its only stop",
+           wait_for(lambda: focus_name(app) == "Show queue", 2), repr(focus_name(app)))
+    send(app, "Tab")
+    report("and Tab still moves on", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
+    send(app, "F9")
+    wait_for(lambda: side_panel(app) is None, 2)
+    focus_region(app, "Main area")
+
+
+def check_narrow_panel(app, window):
+    """Below 1000 px the side panel lies over the page instead of taking room (section 1)."""
+    main = lambda: extents(landmark(app, "Main area")) if landmark(app, "Main area") else None
+    if side_panel(app) is not None:
+        send(app, "F9")
+        wait_for(lambda: side_panel(app) is None, 2)
+    xtest.resize(window, 900, 600)
+    wait_for(lambda: extents(frame(app)).width <= 900, 5)
+    focus_region(app, "Main area")
+    before = main()
+    send(app, "F9")
+    opened = wait_for(lambda: side_panel(app) is not None, 2)
+    after = main()
+    panel = extents(side_panel(app)) if opened else None
+    report("narrow: the open panel leaves the main area's width as it was",
+           opened and before is not None and after is not None and after.width == before.width,
+           f"{before and before.width} then {after and after.width}")
+    report("and lies over the main area's right edge",
+           panel is not None and after is not None and panel.x < after.x + after.width
+           and panel.x + panel.width <= after.x + after.width + 1,
+           f"panel x {panel and panel.x} w {panel and panel.width}, main x {after and after.x} w {after and after.width}")
+    # A click reaches the panel although it lies outside the room the layout gives it.
+    tab = find(side_panel(app), roles={"page tab"}, name="Now playing") if opened else None
+    if tab is not None:
+        box = extents(tab)
+        xtest.move_pointer(box.x + box.width // 2, box.y + box.height // 2)
+        time.sleep(0.2)
+        if not has(frame(app), Atspi.StateType.ACTIVE):
+            raise NotActive("the click on the narrow panel's tab")
+        xtest.click_button(1)
+    xtest.move_pointer(0, 0)
+    report("narrow: a click on the panel's Now playing tab switches to it",
+           tab is not None and wait_for(lambda: panel_tab_selected(app, "Now playing"), 2))
+    focus_region(app, "Side panel")
+    send(app, "Escape")
+    report("Escape closes it; focus goes to the main area",
+           wait_for(lambda: side_panel(app) is None, 2)
+           and wait_for(lambda: focus_landmark(app) == "Main area", 2), repr(focus_name(app)))
+    send(app, "F9")
+    wait_for(lambda: side_panel(app) is not None, 2)
+    before = focus_name(app)
+    send(app, "Escape")
+    report("Escape with focus on the page leaves the panel open and focus where it was",
+           not wait_for(lambda: side_panel(app) is None, 1) and before is not None and focus_name(app) == before
+           and focus_landmark(app) == "Main area", f"{before!r} then {focus_name(app)!r}")
+    send(app, "F9")
+    report("F9 closes it from the page", wait_for(lambda: side_panel(app) is None, 2))
+    xtest.resize(window, 1280, 800)
+    wait_for(lambda: extents(frame(app)).width >= 1280, 5)
+    focus_region(app, "Main area")
+    wide = main()
+    send(app, "F9")
+    wait_for(lambda: side_panel(app) is not None, 2)
+    report("wide again: the open panel takes its room from the main area",
+           wait_for(lambda: main() is not None and wide is not None and main().width <= wide.width - 300, 3),
+           f"{wide and wide.width} then {main() and main().width}")
+    focus_region(app, "Side panel")
+    send(app, "Escape")
+    report("and Escape in it leaves it open there",
+           focused_in_panel(app) and not wait_for(lambda: side_panel(app) is None, 1), repr(focus_name(app)))
+    send(app, "F9")
+    wait_for(lambda: side_panel(app) is None, 2)
+
+
 def check_narrow(app, window):
     def sidebar_width():
         s = landmark(app, "Sidebar")
@@ -2174,15 +2454,19 @@ def check_quit(app, proc):
     report("Ctrl+Q quits", code == 0, f"exit code {code}")
 
 
-def run_queue_only(app):
-    """--only queue: the queue panel's checks alone, for a quick run while working on them."""
+def run_queue_only(app, proc):
+    """--only queue: the side panel's checks alone, for a quick run while working on them."""
     check_frame(app)
+    window = xtest.window_of(proc.pid)
     f = frame(app)
     report("Calando's window is active (keys are sent only then)",
            wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
     try:
         check_queue_empty(app)
         check_queue(app)
+        check_now_playing_tab(app)
+        if window is not None:
+            check_narrow_panel(app, window)
     except NotActive as e:
         report(f"Calando's window lost focus before {e}; no key sent", False)
 
@@ -2215,8 +2499,10 @@ def run_checks(app, proc, music, broken):
         check_wheel(app)
         check_panel(app)
         check_queue(app)
+        check_now_playing_tab(app)
         if window is not None:
             check_narrow(app, window)
+            check_narrow_panel(app, window)
         check_messages(app, proc, music)
         check_strip_hides(app, broken)
         check_menu(app)
@@ -2338,7 +2624,7 @@ def main():
                         wait_for(lambda: card(app, ALBUM), 10)
                         atspi.dump(app)
                     if args.only == "queue":
-                        run_queue_only(app)
+                        run_queue_only(app, proc)
                     else:
                         run_checks(app, proc, music, broken / "broken.flac")
             finally:

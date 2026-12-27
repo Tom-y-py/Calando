@@ -205,6 +205,12 @@ fn still_plays(world: &mut Calando, track: String) {
     assert_eq!(world.queue.outcome, Some(Outcome::Play(None)));
 }
 
+#[then(regex = r"^next up is (\S+)$")]
+fn next_up_is(world: &mut Calando, track: String) {
+    let want = (track != "nothing").then(|| PathBuf::from(&track));
+    assert_eq!(world.queue.queue.next_up(), want.as_deref());
+}
+
 #[then("nothing is playing")]
 fn nothing_playing(world: &mut Calando) {
     assert_eq!(world.queue.queue.current(), None);
@@ -315,6 +321,7 @@ pub(crate) struct Titled {
     next_in_queue_places: Vec<usize>,
     next_from_name: String,
     next_from: Vec<String>,
+    next_up: Option<String>,
     repeat: Repeat,
 }
 
@@ -330,6 +337,9 @@ impl Titled {
             next_in_queue_places: view.next_in_queue_places.clone(),
             next_from_name: view.next_from_name.clone(),
             next_from: titles(&view.next_from),
+            next_up: view
+                .next_up
+                .map(|n| tracks.get(n).map_or("?".to_string(), |t| t.title.clone())),
             repeat: view.repeat,
         }
     }
@@ -353,6 +363,12 @@ fn event_next_from(world: &mut Calando, name: String, tracks: String) {
     queue_event(world, &format!("next from {name:?} {want:?}"), |q| {
         q.next_from_name == name && q.next_from == want
     });
+}
+
+#[then(regex = r#"^a Queue changed event has next up (nothing|"[^"]*")$"#)]
+fn event_next_up(world: &mut Calando, track: String) {
+    let want = titles(&track).into_iter().next();
+    queue_event(world, &format!("next up {want:?}"), |q| q.next_up == want);
 }
 
 #[then(regex = r"^a Queue changed event has repeat (Off|All|One)$")]

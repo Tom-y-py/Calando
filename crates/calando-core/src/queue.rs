@@ -100,6 +100,11 @@ impl Queue {
         if self.repeat == Repeat::One && self.playing.is_some() {
             return self.current();
         }
+        self.next_up()
+    }
+
+    /// What `advance(false)` would play, without moving on: the track Next goes to.
+    pub fn next_up(&self) -> Option<&Path> {
         fn first(paths: &[PathBuf]) -> Option<&Path> {
             paths.first().map(PathBuf::as_path)
         }

@@ -4,6 +4,7 @@ mod grid;
 mod history;
 mod info;
 mod list;
+mod nowplaying;
 mod queue;
 mod search;
 
@@ -20,13 +21,14 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
 use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
+use nowplaying::NowPlaying;
 use queue::QueuePanel;
 use search::{Opened, Search};
 
@@ -79,6 +81,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 with_queue(|q| {
                     for hash in &changed {
                         q.art_changed(&app, g, hash);
+                    }
+                });
+                with_now(|n| {
+                    for hash in &changed {
+                        n.art_changed(&app, g, hash);
                     }
                 })
             });
@@ -305,6 +312,7 @@ thread_local! {
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
+    static NOW: RefCell<NowPlaying> = RefCell::new(NowPlaying::default());
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
 }
 
@@ -329,8 +337,23 @@ fn with_queue<R>(f: impl FnOnce(&mut QueuePanel) -> R) -> Option<R> {
     QUEUE.with(|q| q.borrow_mut().as_mut().map(f))
 }
 
+fn with_now<R>(f: impl FnOnce(&mut NowPlaying) -> R) -> R {
+    NOW.with(|n| f(&mut n.borrow_mut()))
+}
+
 /// The queue panel's rows send their edits; the core answers with a new queue.
 fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
+    let c = core.clone();
+    app.on_now_jump_next(move || {
+        if let Some(command) = with_queue(|q| q.jump_next()).flatten() {
+            c.send(command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_now_shown(move |shown| {
+        let app = w.unwrap();
+        with_grid(|g| with_now(|n| n.set_shown(&app, g, shown)));
+    });
     let c = core.clone();
     app.on_queue_jump(move |part, row| {
         if let Some(command) = with_queue(|q| q.jump(part, row as usize)).flatten() {
@@ -384,6 +407,8 @@ fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: bool
     let focus = with_grid(|g| with_queue(|q| q.set_queue(app, g, view, stopped)))
         .flatten()
         .flatten();
+    let (now, next) = with_queue(|q| (q.now_playing(), q.next_up())).unwrap_or_default();
+    with_grid(|g| with_now(|n| n.show(app, g, now, next)));
     if let Some((item, line)) = focus {
         app.invoke_queue_changed(item, line);
     }

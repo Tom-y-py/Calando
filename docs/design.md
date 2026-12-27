@@ -732,7 +732,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 
 - **Tabs** Queue and Now playing: the open tab in bold with an accent underline. Ctrl+Page Up/Down switch.
 - **`[x]`** is named "Close side panel", tooltip shows F9.
-- **Narrow window:** the panel slides over the main area, and Escape also closes it there. Why: in that mode it covers the page like a menu, so Escape fits the "cancel the temporary thing" rule.
+- **Narrow window:** the panel slides over the main area, and Escape also closes it there. Why: in that mode it covers the page like a menu, so Escape fits the "cancel the temporary thing" rule. Escape closes it only while focus is in the panel; on the page Escape keeps its own meaning, such as clearing the search, and F9 closes the panel from anywhere (owner's choice, 2026-12-27). Known gap: focus on the page can rest on an item under the panel.
 - The contents follow with sections 6 and 7.
 
 **Bottom bar**
@@ -921,11 +921,11 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 - **Big art:** a click opens the album, as the bottom bar art does. Skipped by Tab and screen readers, since the album link does the same job. It fills the panel width (288 px); how much art stays in memory is item 8 of pass 2.
 - **Title, artist, album:** artist and album are links, the title is plain text. Long titles wrap up to three lines, then "...". Screen reader: one group, "Now playing: Take On Me by a-ha, from Best of the 80s, 1998", holding "Go to artist a-ha" and "Go to album Best of the 80s".
-- **Next up:** the track is a list item; Enter jumps to it, as in the queue ("Next up: So What, Miles Davis"). "Show queue" switches to the Queue tab.
+- **Next up:** the track is a list item; Enter jumps to it, as in the queue ("Next up: So What, Miles Davis"). "Show queue" switches to the Queue tab. Next up is the track Next goes to: under Repeat All the list's first track after its last, under Repeat One the next track, not the one repeating (Next goes on there too).
 - **Track change:** the view updates and focus stays on the same link, now for the new track.
 - **Nothing playing:** the note-icon tile and "Nothing playing" in muted text.
 - **Lyrics:** nothing in v1; the space is only kept free.
-- **Tab order:** artist, album, Next up, Show queue.
+- **Tab order:** artist, album, Next up, Show queue. Until the artist page (milestone 5) the artist is plain text and the tab order starts at the album. Slint 1.19 has no link role, so "Go to album" is a button that looks like a link.
 
 ### Playlists and folders (section 8)
 

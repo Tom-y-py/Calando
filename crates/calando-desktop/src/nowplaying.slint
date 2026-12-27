@@ -1,0 +1,257 @@
+import { Theme, Input, Region } from "theme.slint";
+import { FocusRing, TextButton } from "widgets.slint";
+import { Art } from "search.slint";
+
+// The track playing and the one after it, for the side panel's Now playing tab
+// (docs/design.md sections 7 and 14). `album` is the text shown ("Best of the 80s - 1998"),
+// `album-name` the album's own title, `group` what a screen reader hears for the whole.
+export struct NowPlayingInfo {
+    playing: bool,
+    title: string,
+    artist: string,
+    album: string,
+    album-name: string,
+    group: string,
+    art: image,
+    art-state: int,
+    has-next: bool,
+    next-title: string,
+    next-artist: string,
+    next-art: image,
+    next-art-state: int,
+}
+
+// What had the view's focus last: 0 the album link, 1 Next up, 2 Show queue.
+export component NowPlayingView inherits Rectangle {
+    in property <NowPlayingInfo> info;
+    // The side panel holds focus and shows this tab.
+    in property <bool> holds;
+    out property <int> item: 0;
+    callback focused(int);
+    callback open-album;
+    callback jump-next;
+    callback show-queue;
+    // Tab from Show queue, Shift+Tab from the first stop.
+    callback tab-out;
+    callback back-out;
+
+    property <bool> playing: root.info.playing;
+    property <bool> has-next: root.info.has-next;
+    property <length> art-size: root.width - 2 * Theme.s3;
+
+    public function focus-first() {
+        if root.playing {
+            album-link.focus-it();
+        } else if root.has-next {
+            next-row.focus();
+        } else {
+            show-queue-button.focus-it();
+        }
+    }
+
+    // Its last focus item, if it is still there.
+    public function focus-last() {
+        if root.item == 0 && root.playing {
+            album-link.focus-it();
+        } else if root.item == 1 && root.has-next {
+            next-row.focus();
+        } else if root.item == 2 {
+            show-queue-button.focus-it();
+        } else {
+            root.focus-first();
+        }
+    }
+
+    // A hidden item drops focus, which leaves every key dead.
+    changed playing => {
+        if !root.playing && root.holds && root.item == 0 {
+            root.focus-last();
+        }
+    }
+    changed has-next => {
+        if !root.has-next && root.holds && root.item == 1 {
+            root.focus-last();
+        }
+    }
+
+    function tab-key(e: KeyEvent, first: bool, last: bool) -> EventResult {
+        if e.text != Key.Tab || e.modifiers.control || e.modifiers.alt {
+            return reject;
+        }
+        if e.modifiers.shift && first {
+            root.back-out();
+            return accept;
+        }
+        if !e.modifiers.shift && last {
+            root.tab-out();
+            return accept;
+        }
+        reject
+    }
+
+    VerticalLayout {
+        padding: Theme.s3;
+        spacing: Theme.s2;
+        alignment: start;
+
+        // Skipped by Tab and screen readers: the album link does the same.
+        Rectangle {
+            width: root.art-size;
+            height: root.art-size;
+            border-radius: Theme.radius-small;
+            clip: true;
+            background: Theme.hover;
+            accessible-role: none;
+            if root.playing && root.info.art-state == 2: Image {
+                source: root.info.art;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+                accessible-role: none;
+            }
+            if !root.playing || root.info.art-state == 0: Image {
+                source: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
+                colorize: Theme.muted;
+                width: parent.width * 0.3;
+                height: parent.width * 0.3;
+                accessible-role: none;
+            }
+            TouchArea {
+                enabled: root.playing;
+                mouse-cursor: root.playing ? pointer : default;
+                clicked => { root.open-album(); }
+                pointer-event(e) => { Input.pointer(e); }
+            }
+        }
+
+        if !root.playing: Text {
+            text: "Nothing playing";
+            color: Theme.muted;
+        }
+
+        Rectangle {
+            visible: root.playing;
+            height: self.visible ? group.preferred-height : 0;
+            accessible-role: groupbox;
+            accessible-label: root.info.group;
+            group := VerticalLayout {
+                spacing: Theme.s0;
+                Text {
+                    text: root.info.title;
+                    color: Theme.text;
+                    font-size: Theme.font-subtitle;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 3 * 1.3 * Theme.font-subtitle;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.info.artist;
+                    color: Theme.muted;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    album-link := TextButton {
+                        text: root.info.album;
+                        name: "Go to album " + root.info.album-name;
+                        region: Region.side-panel;
+                        clicked => { root.open-album(); }
+                        focused => {
+                            root.item = 0;
+                            root.focused(0);
+                        }
+                        key(e) => { root.tab-key(e, true, false) }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "Next up";
+            color: Theme.text;
+            font-size: Theme.font-subtitle;
+            font-weight: 700;
+            accessible-role: none;
+        }
+        if !root.has-next: Text {
+            text: "Nothing next";
+            color: Theme.muted;
+        }
+        next-row := FocusScope {
+            visible: root.has-next;
+            height: self.visible ? 56px : 0;
+            focus-on-click: false;
+            accessible-role: list-item;
+            accessible-label: "Next up: " + root.info.next-title + (root.info.next-artist == "" ? "" : ", " + root.info.next-artist);
+            accessible-action-default => { root.jump-next(); }
+            focus-gained => {
+                Input.region = Region.side-panel;
+                root.item = 1;
+                root.focused(1);
+            }
+            key-pressed(e) => {
+                if e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                    root.jump-next();
+                    return accept;
+                }
+                root.tab-key(e, !root.playing, false)
+            }
+            Rectangle {
+                border-radius: Theme.radius-small;
+                background: next-area.has-hover ? Theme.hover : transparent;
+            }
+            next-area := TouchArea {
+                double-clicked => { root.jump-next(); }
+                pointer-event(e) => { Input.pointer(e); }
+            }
+            HorizontalLayout {
+                padding-left: Theme.s1;
+                padding-right: Theme.s1;
+                spacing: Theme.s2;
+                Art {
+                    y: (parent.height - self.height) / 2;
+                    source: root.info.next-art;
+                    state: root.info.next-art-state;
+                    size: 40px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.info.next-title;
+                        color: Theme.text;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: root.info.next-artist;
+                        color: Theme.muted;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+            if next-row.has-focus && Input.keyboard: FocusRing {
+                radius: Theme.radius-small;
+                target-width: next-row.width;
+                target-height: next-row.height;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            show-queue-button := TextButton {
+                text: "Show queue";
+                region: Region.side-panel;
+                clicked => { root.show-queue(); }
+                focused => {
+                    root.item = 2;
+                    root.focused(2);
+                }
+                key(e) => { root.tab-key(e, !root.playing && !root.has-next, true) }
+            }
+        }
+    }
+}

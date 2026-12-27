@@ -2,7 +2,13 @@
 # Run through tools/check.sh.
 
 [advisories]
-ignore = []
+ignore = [
+    # zbus 5.19 (through Slint's accessibility support) stops reading D-Bus after a header field it
+    # does not know, so another program of the same user could cut Calando off from the screen
+    # reader until a restart. Fixed in zbus 6.9, which only a Slint update brings. Accepted by the
+    # owner 2026-12-27; look again at every Slint update.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 6.9 needs a Slint update; accepted by the owner 2026-12-27" },
+]
 
 [licenses]
 # Calando is GPL-3.0-only; every licence here can be combined with it.
