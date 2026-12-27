@@ -15,7 +15,8 @@ use crate::scan::Track;
 struct Folded {
     text: String,
     /// For each byte of `text`, the start and end byte of the original character it came
-    /// from; u32 rather than a range of usize halves the index (names are short).
+    /// from; u32 rather than a range of usize halves the index (names are short). Empty when
+    /// every byte stayed in its place, as in most names, which saves most of the index.
     from: Vec<(u32, u32)>,
 }
 
@@ -66,6 +67,14 @@ impl Folded {
                 last = Some((start, latin));
             }
         }
+        let in_place = (folded.from.iter().enumerate())
+            .all(|(i, &(start, end))| start as usize == i && end as usize == i + 1);
+        if in_place {
+            folded.from = Vec::new();
+        } else {
+            folded.from.shrink_to_fit();
+        }
+        folded.text.shrink_to_fit();
         folded
     }
 
@@ -75,7 +84,11 @@ impl Folded {
         while let Some(found) = self.text[from..].find(word) {
             let start = from + found;
             let end = start + word.len();
-            marks.push(self.from[start].0 as usize..self.from[end - 1].1 as usize);
+            marks.push(if self.from.is_empty() {
+                start..end
+            } else {
+                self.from[start].0 as usize..self.from[end - 1].1 as usize
+            });
             from = start + word.chars().next().map_or(1, char::len_utf8);
         }
     }
@@ -127,7 +140,8 @@ struct TrackEntry {
     artist: Folded,
     /// Album, album artist and genres, one per line.
     other: String,
-    file_name: Option<(String, Folded)>,
+    /// Boxed, as only files without a title tag have one.
+    file_name: Option<Box<(String, Folded)>>,
     decade: Option<u32>,
 }
 
@@ -197,7 +211,7 @@ impl Index {
                     .map(|name| {
                         let name = name.to_string_lossy().into_owned();
                         let folded = Folded::new(&name);
-                        (name, folded)
+                        Box::new((name, folded))
                     });
                 TrackEntry {
                     title: Folded::new(&track.title),
@@ -289,7 +303,7 @@ impl Index {
                     || entry.other.contains(word.as_str())
                     || entry
                         .file_name
-                        .as_ref()
+                        .as_deref()
                         .is_some_and(|(_, f)| f.text.contains(word.as_str()))
             });
             if !found {
@@ -303,7 +317,7 @@ impl Index {
                 artist_marks: marks(&entry.artist),
                 file_name: entry
                     .file_name
-                    .as_ref()
+                    .as_deref()
                     .map(|(name, folded)| (name.clone(), marks(folded))),
             });
         }
