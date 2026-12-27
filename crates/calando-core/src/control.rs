@@ -63,6 +63,12 @@ pub enum Command {
         from: usize,
         to: usize,
     },
+    /// Moves track `from` of "Next from" to place `to` of "Next in queue" (its length is the
+    /// end), both counted from 0: it becomes hand-added.
+    MoveToQueue {
+        from: usize,
+        to: usize,
+    },
     /// Empties "Next in queue"; "Next from" stays.
     ClearQueue,
     /// Plays track `index` of a part, skipping the ones before it in that part.
@@ -153,8 +159,14 @@ impl Repeat {
 pub struct QueueView {
     pub playing: Option<usize>,
     pub next_in_queue: Vec<usize>,
+    /// The place in the queue of each track of `next_in_queue`, for the commands that name a
+    /// place. They differ while the track list lacks some queued tracks (during a scan): those
+    /// stay in the queue but are not shown.
+    pub next_in_queue_places: Vec<usize>,
     pub next_from_name: String,
     pub next_from: Vec<usize>,
+    /// The same for `next_from`.
+    pub next_from_places: Vec<usize>,
     pub repeat: Repeat,
 }
 
@@ -540,12 +552,20 @@ impl Core {
     fn send_queue(&mut self) {
         self.player
             .set_next(self.queue.peek().map(Path::to_path_buf));
-        let numbers = |paths: &[PathBuf]| paths.iter().filter_map(|p| self.number_of(p)).collect();
+        let shown = |paths: &[PathBuf]| -> (Vec<usize>, Vec<usize>) {
+            (paths.iter().enumerate())
+                .filter_map(|(place, p)| Some((self.number_of(p)?, place)))
+                .unzip()
+        };
+        let (next_in_queue, next_in_queue_places) = shown(&self.queue.added);
+        let (next_from, next_from_places) = shown(self.queue.upcoming());
         self.send(Event::QueueChanged(Arc::new(QueueView {
             playing: self.playing_number(),
-            next_in_queue: numbers(&self.queue.added),
+            next_in_queue,
+            next_in_queue_places,
             next_from_name: self.queue.from_name.clone(),
-            next_from: numbers(self.queue.upcoming()),
+            next_from,
+            next_from_places,
             repeat: self.queue.repeat,
         })));
     }
@@ -685,6 +705,11 @@ impl Core {
             }
             Command::MoveInQueue { part, from, to } => {
                 if self.queue.move_track(part, from, to) {
+                    self.queue_changed();
+                }
+            }
+            Command::MoveToQueue { from, to } => {
+                if self.queue.move_to_queue(from, to) {
                     self.queue_changed();
                 }
             }

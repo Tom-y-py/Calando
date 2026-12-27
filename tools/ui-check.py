@@ -40,6 +40,7 @@ cargo build --release -p calando-desktop
 
 import argparse
 import os
+import re
 import resource
 import shutil
 import signal
@@ -1121,6 +1122,486 @@ def check_panel(app):
            opened and switched and wait_for(lambda: panel() is None, 2))
 
 
+EMPTY_QUEUE = "Nothing in the queue. Play an album, or press q on any track."
+LIST_ROLES = {"list", "list box"}
+
+
+def side_panel(app):
+    return landmark(app, "Side panel")
+
+
+def queue_column(app):
+    """The panel's one list, both parts under their headings (owner's choice, 2026-12-27)."""
+    panel = side_panel(app)
+    return find(panel, roles=LIST_ROLES, name="Queue") if panel else None
+
+
+def part_items(app, part):
+    """The tracks of a part on screen, in order: "next in queue" or "next from" is in their
+    names; [] while the column is being made again."""
+    try:
+        return [a for a in atspi.find_all(queue_column(app), roles={"list item"})
+                if f", {part}, " in (a.get_name() or "")]
+    except GLib.Error:
+        return []
+
+
+def part_rows(app, part):
+    try:
+        return [a.get_name() for a in part_items(app, part)]
+    except GLib.Error:
+        return []
+
+
+def added_rows(app):
+    return part_rows(app, "next in queue")
+
+
+def from_rows(app):
+    return part_rows(app, "next from")
+
+
+def has_added(app):
+    return find(side_panel(app), name="Next in queue") is not None
+
+
+def from_heading(app):
+    """The "Next from" heading's text: "Next from: Search results"."""
+    found = find(side_panel(app), prefix="Next from: ")
+    return found.get_name() if found else None
+
+
+def title_of(name):
+    return name.split(", ")[0] if name else None
+
+
+def now_row(app):
+    try:
+        panel = side_panel(app)
+        if panel is None:
+            return None
+        return next((a for a in atspi.find_all(panel, roles=BUTTON)
+                     if (a.get_name() or "").endswith(", now playing")), None)
+    except GLib.Error:
+        return None
+
+
+def now_row_title(app):
+    row = now_row(app)
+    return title_of(row.get_name()) if row else None
+
+
+def from_count(app):
+    """The "Next from" count, from a row on screen ("..., next from, 3 of 18"): its heading
+    scrolls away with the column."""
+    rows = from_rows(app)
+    return int(rows[0].rsplit(" of ", 1)[1]) if rows else None
+
+
+def heading_count(app):
+    """The count the "Next from" heading shows, while it is on screen: "18 tracks"."""
+    try:
+        for a in atspi.find_all(side_panel(app)):
+            n = a.get_name() or ""
+            if re.fullmatch(r"[\d,]+ tracks?", n):
+                return int(n.split(" ")[0].replace(",", ""))
+    except GLib.Error:
+        pass
+    return None
+
+
+def focused_in_panel(app):
+    return focus_landmark(app) == "Side panel"
+
+
+def check_queue_empty(app):
+    """Before anything has played: the empty text, and F9 never moves focus (section 1)."""
+    focus_region(app, "Main area")
+    before = focus_name(app)
+    send(app, "F9")
+    report("F9 opens the side panel on the Queue tab",
+           wait_for(lambda: side_panel(app) is not None, 2)
+           and has(find(side_panel(app), roles={"page tab"}, name="Queue"), Atspi.StateType.SELECTED))
+    report("F9 leaves focus where it was", focus_name(app) == before and focus_landmark(app) == "Main area",
+           repr(focus_name(app)))
+    report("an empty queue says what to do",
+           wait_for(lambda: find(side_panel(app), name=EMPTY_QUEUE), 2) is not None)
+    send(app, "F9")
+    report("F9 again closes it, focus still in place",
+           wait_for(lambda: side_panel(app) is None, 2) and focus_name(app) == before)
+    send(app, "ctrl+l")
+    wait_for(lambda: has(search_field(app), Atspi.StateType.FOCUSED), 2)
+    send(app, "F9")
+    opened = wait_for(lambda: side_panel(app) is not None, 2)
+    send(app, "F9")
+    report("F9 works in the search field too, typing nothing",
+           opened and wait_for(lambda: side_panel(app) is None, 2)
+           and has(search_field(app), Atspi.StateType.FOCUSED) and field_text(search_field(app)) == "",
+           repr(field_text(search_field(app))))
+    focus_region(app, "Main area")
+
+
+def queue_set_up(app):
+    """Now playing Sweep part 2, paused; Next in queue Sweep part 3, 4 and 1 (30 s tracks, so
+    nothing moves on while a check reads); Next from the other "filler" search results."""
+    pause_now(app)
+    if side_panel(app) is None:
+        send(app, "F9")
+        wait_for(lambda: side_panel(app) is not None, 2)
+    clear = find(side_panel(app), roles=BUTTON, name="Clear Next in queue")
+    if clear is not None:
+        atspi.do_action(clear, *atspi.OPERATE_ACTIONS)
+        wait_for(lambda: not has_added(app), 2)
+    if not open_album(app, ALBUM):
+        return False
+    focus_region(app, "Main area")
+    for _ in range(3):
+        send(app, "Tab")
+    if not wait_for(lambda: focus_starts(app, "1, Sweep part 1,"), 2):
+        return False
+    for key in ("Down", "q", "Down", "q", "Down", "q", "Home", "q"):
+        send(app, key)
+    if not wait_for(lambda: [title_of(n) for n in added_rows(app)]
+                    == ["Sweep part 2", "Sweep part 3", "Sweep part 4", "Sweep part 1"], 3):
+        return False
+    if not search_for(app, "filler"):
+        return False
+    send(app, "Down")
+    send(app, "Down")
+    if not wait_for(lambda: focus_starts(app, "Filler"), 2):
+        return False
+    send(app, "Return")
+    # The 1 s filler ends and the first hand-added track plays.
+    if not title_becomes(app, "Sweep part 2", 6):
+        return False
+    pause_now(app)
+    send(app, "Escape")
+    return wait_for(lambda: results_group(app, "filler") is None, 3) is not None
+
+
+def focus_panel_start(app):
+    """Focus on the panel's Now playing row, whatever had the panel's focus last: Tab from the
+    tab bar or close button, Shift+Tab from below it (Tab from a Next from row leaves the panel)."""
+    focus_region(app, "Side panel")
+    for _ in range(5):
+        name = focus_name(app) or ""
+        if name.endswith(", now playing"):
+            return True
+        send(app, "Tab" if name in ("Queue", "Now playing", "Close side panel") else "shift+Tab")
+    return (focus_name(app) or "").endswith(", now playing")
+
+
+def album_row(app, n):
+    """Focus on row n of the test album's page, opening it if it is not shown; the page keeps
+    its last focus item, so the way there depends on where that was."""
+    if album_page(app, ALBUM) is None and not open_album(app, ALBUM):
+        return False
+    focus_region(app, "Main area")
+    if not keys_until(app, "Tab", lambda name: name.startswith("1, Sweep part ") or ", Sweep part " in name, 4):
+        return False
+    send(app, "Home")
+    return keys_until(app, "Down", lambda name: name.startswith(f"{n}, Sweep part {n},"), n)
+
+
+def keys_until(app, key, want, tries=40):
+    for _ in range(tries):
+        if want(focus_name(app) or ""):
+            return True
+        send(app, key)
+    return want(focus_name(app) or "")
+
+
+def check_queue(app):
+    xtest.move_pointer(0, 0)
+    if not report("queue set up: Sweep part 2 playing, three hand-added, filler results next",
+                  queue_set_up(app), f"{added_rows(app)!r}, now {now_row_title(app)!r}"):
+        return
+    added = added_rows(app)
+    report("hand-added rows read 'So What, Miles Davis, 1 of 2'",
+           added == [f"Sweep part {n}, {ARTIST}, next in queue, {i} of 3" for i, n in ((1, 3), (2, 4), (3, 1))],
+           repr(added))
+    names = from_rows(app)
+    count = from_count(app)
+    report("one list 'Queue'; heading 'Next from: Search results' with its count; rows say their part",
+           queue_column(app) is not None and from_heading(app) == "Next from: Search results"
+           and count is not None and count >= 8 and heading_count(app) == count and len(names) >= 4
+           and all(n.startswith("Filler") and n.endswith(f", next from, {i + 1} of {count}")
+                   for i, n in enumerate(names)),
+           f"{from_heading(app)!r}, {count}, {names[:3]!r}")
+    report("the Now playing row: 'Sweep part 2, Calando Test, now playing'",
+           now_row(app) is not None and now_row(app).get_name() == f"Sweep part 2, {ARTIST}, now playing")
+    heading = next((a for a, _ in atspi.walk(side_panel(app)) if a.get_name() == "Now playing"
+                    and a.get_role_name() not in ("page tab", "push button")), None)
+    row = now_row(app)
+    report("the 'Now playing' heading sits right above its row",
+           heading is not None and row is not None
+           and extents(heading).y + extents(heading).height <= extents(row).y + 2
+           and extents(row).y - extents(heading).y < 2 * extents(row).height,
+           f"heading {heading and extents(heading)}, row {row and extents(row)}")
+    report("the bottom bar's track info is still found first",
+           playing_title(app) == "Sweep part 2", repr(playing_title(app)))
+
+    # F9 with a full queue, focus in the main area.
+    focus_region(app, "Main area")
+    before = focus_name(app)
+    send(app, "F9")
+    closed = wait_for(lambda: side_panel(app) is None, 2)
+    send(app, "F9")
+    report("F9 closes and opens the panel; focus stays in the main area",
+           closed and wait_for(lambda: side_panel(app) is not None, 2) and before is not None
+           and focus_name(app) == before and focus_landmark(app) == "Main area",
+           f"{before!r}, then {focus_name(app)!r} in {focus_landmark(app)!r}")
+
+    # Tab order inside the panel, from the tab bar. Nothing in the panel had focus yet.
+    focus_region(app, "Side panel")
+    report("F6 into the panel first lands on the Now playing row",
+           wait_for(lambda: (focus_name(app) or "").endswith(", now playing"), 2), repr(focus_name(app)))
+    send(app, "shift+Tab")
+    send(app, "shift+Tab")
+    start = focus_name(app)
+    seen = []
+    for _ in range(4):
+        send(app, "Tab")
+        seen.append(focus_name(app))
+    expected = ["Close side panel", f"Sweep part 2, {ARTIST}, now playing", added[0], "Clear Next in queue"]
+    report("Tab order: tab bar, close, Now playing row, the queue (one stop), Clear",
+           start == "Queue" and seen == expected, f"{start!r} then {seen!r}")
+    send(app, "Tab")
+    report("the next Tab leaves the panel", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
+
+    # Edges between the parts.
+    focus_panel_start(app)
+    keys_until(app, "Down", lambda n: n == added[2], 4)
+    send(app, "Down")
+    report("Down from the last hand-added row goes on into Next from",
+           wait_for(lambda: focus_name(app) == names[0], 2), repr(focus_name(app)))
+    send(app, "Up")
+    report("Up from the first Next from row goes back to it",
+           wait_for(lambda: focus_name(app) == added[2], 2), repr(focus_name(app)))
+
+    # Alt+Down then Alt+Up, each read on its own.
+    keys_until(app, "Up", lambda n: n == added[0], 3)
+    send(app, "alt+Down")
+    report("Alt+Down keeps focus on the moved track and reads its place: '2 of 3'",
+           wait_for(lambda: focus_name(app) == f"Sweep part 3, {ARTIST}, next in queue, 2 of 3", 2)
+           and [title_of(n) for n in added_rows(app)] == ["Sweep part 4", "Sweep part 3", "Sweep part 1"],
+           f"{focus_name(app)!r}, {added_rows(app)!r}")
+    send(app, "alt+Up")
+    report("Alt+Up moves it back: '1 of 3'",
+           wait_for(lambda: focus_name(app) == f"Sweep part 3, {ARTIST}, next in queue, 1 of 3", 2)
+           and [title_of(n) for n in added_rows(app)] == ["Sweep part 3", "Sweep part 4", "Sweep part 1"],
+           f"{focus_name(app)!r}, {added_rows(app)!r}")
+
+    # Jump in Next in queue: the tracks above it go too (owner's choice, 2026-12-27).
+    send(app, "Down")
+    send(app, "Return")
+    report("Enter on a hand-added track plays it; the ones above it go, the ones below stay",
+           title_becomes(app, "Sweep part 4")
+           and wait_for(lambda: [title_of(n) for n in added_rows(app)] == ["Sweep part 1"], 2),
+           repr(added_rows(app)))
+    pause_now(app)
+    report("focus moves to the Now playing row",
+           wait_for(lambda: focus_name(app) == f"Sweep part 4, {ARTIST}, now playing", 2), repr(focus_name(app)))
+
+    # Jump in Next from: the ones above it are skipped, hand-added still first.
+    names = from_rows(app)
+    count = from_count(app)
+    keys_until(app, "Down", lambda n: n == names[1], 4)
+    chosen = focus_name(app)
+    send(app, "Return")
+    # The 1 s filler ends; then the hand-added Sweep part 1 plays.
+    report("Enter in Next from skips the rows above it; hand-added tracks still play next",
+           title_becomes(app, "Sweep part 1", 6)
+           and wait_for(lambda: from_count(app) == count - 2 and title_of(from_rows(app)[0]) == title_of(names[2]), 2),
+           f"Enter on {chosen!r}; playing {playing_title(app)!r}; next from {from_count(app)} vs {count}, "
+           f"{from_rows(app)[:1]!r}")
+    pause_now(app)
+    report("Next in queue empties as its last track plays",
+           side_panel(app) is not None and from_rows(app) != [] and added_rows(app) == [] and not has_added(app),
+           repr(added_rows(app)))
+
+    # Alt+Up on the first Next from row makes it hand-added, three times.
+    names = from_rows(app)
+    count = from_count(app)
+    focus_panel_start(app)
+    keys_until(app, "Down", lambda n: n == names[0], 3)
+    send(app, "alt+Up")
+    report("Alt+Up on the first Next from row makes it the last hand-added track, focus kept",
+           wait_for(lambda: focus_name(app) == f"{title_of(names[0])}, {names[0].split(', ')[1]}, next in queue, 1 of 1", 2)
+           and from_count(app) == count - 1 and from_rows(app)[0].startswith(title_of(names[1]) + ","),
+           f"{focus_name(app)!r}, {from_count(app)}")
+    for i in (1, 2):
+        send(app, "Down")
+        send(app, "alt+Up")
+        wait_for(lambda: focus_name(app) == f"{title_of(names[i])}, {names[i].split(', ')[1]}, next in queue, {i + 1} of {i + 1}", 2)
+    hand = [title_of(n) for n in added_rows(app)]
+    if not report("two more the same way, each at the end", hand == [title_of(n) for n in names[:3]],
+                  repr(hand)):
+        return
+
+    # A row above the focused one goes by a click on its remove button: focus stays on the
+    # third track, not on the row that took the removed one's place.
+    wait_for(lambda: focus_starts(app, hand[2] + ","), 2)
+    first = next(iter(part_items(app, "next in queue")), None)
+    removed = False
+    if first is not None:
+        box = extents(first)
+        xtest.move_pointer(box.x + box.width // 2, box.y + box.height // 2)
+        remove = wait_for(lambda: find(side_panel(app), roles=BUTTON, name=f"Remove {hand[0]} from queue"), 2)
+        if remove is not None:
+            box = extents(remove)
+            xtest.move_pointer(box.x + box.width // 2, box.y + box.height // 2)
+            time.sleep(0.2)
+            if not has(frame(app), Atspi.StateType.ACTIVE):
+                raise NotActive("the remove button click")
+            xtest.click_button(1)
+            removed = wait_for(lambda: [title_of(n) for n in added_rows(app)] == hand[1:], 2)
+    xtest.move_pointer(0, 0)
+    report("the [x] of the row above removes it; focus stays on the same track, now '2 of 2'",
+           removed and wait_for(lambda: focus_starts(app, hand[2] + ",")
+                                and focus_name(app).endswith(", 2 of 2"), 2),
+           f"{added_rows(app)!r}, {focus_name(app)!r}")
+
+    # Delete: focus to the row that came next.
+    send(app, "Up")
+    wait_for(lambda: focus_starts(app, hand[1] + ","), 2)
+    send(app, "Delete")
+    report("Delete removes the row; focus moves to the next one",
+           wait_for(lambda: [title_of(n) for n in added_rows(app)] == [hand[2]], 2)
+           and wait_for(lambda: focus_starts(app, hand[2] + ",") and (focus_name(app) or "").endswith("1 of 1"), 2),
+           f"{added_rows(app)!r}, {focus_name(app)!r}")
+
+    # Delete on the last row of Next from: focus to the one before.
+    send(app, "Down")
+    send(app, "End")
+    wait_for(lambda: (focus_name(app) or "").endswith(f"{from_count(app)} of {from_count(app)}"), 2)
+    count = from_count(app)
+    previous = title_of(from_rows(app)[-2])
+    send(app, "Delete")
+    report("Delete on the last row moves focus to the row before it, now the last",
+           wait_for(lambda: from_count(app) == count - 1, 2)
+           and wait_for(lambda: focus_starts(app, previous + ",")
+                        and focus_name(app).endswith(f", {count - 1} of {count - 1}"), 2),
+           f"{focus_name(app)!r} vs {previous!r}")
+
+    # The wheel scrolls Clear's heading away while Clear has focus: focus moves to a track on
+    # screen and keys still work.
+    send(app, "Tab")
+    on_clear = wait_for(lambda: focus_name(app) == "Clear Next in queue", 2)
+    column = queue_column(app)
+    gone = False
+    if on_clear and column is not None:
+        box = extents(column)
+        xtest.move_pointer(box.x + box.width // 2, box.y + box.height // 2)
+        time.sleep(0.2)
+        if not has(frame(app), Atspi.StateType.ACTIVE):
+            raise NotActive("the wheel over the queue")
+        for _ in range(6):
+            xtest.click_button(5)
+            time.sleep(0.05)
+        gone = wait_for(lambda: not has_added(app), 2)
+    xtest.move_pointer(0, 0)
+    report("the wheel scrolling Clear away moves focus to a track on screen",
+           gone and wait_for(lambda: focused_in_panel(app) and ", next " in (focus_name(app) or ""), 2),
+           f"scrolled {gone}, focus {focus_name(app)!r}")
+    before = focus_name(app)
+    send(app, "Down")
+    report("and keys still work there",
+           wait_for(lambda: focus_name(app) not in (None, before) and focused_in_panel(app), 2),
+           f"{before!r} then {focus_name(app)!r}")
+
+    # Clear: only the hand-added part goes; focus to the first Next from row.
+    count = from_count(app)
+    send(app, "Tab")
+    wait_for(lambda: focus_name(app) == "Clear Next in queue", 2)
+    send(app, "Return")
+    report("Clear empties Next in queue only; focus to the first Next from row",
+           wait_for(lambda: not has_added(app), 2) and from_count(app) == count
+           and wait_for(lambda: (focus_name(app) or "").endswith(f", next from, 1 of {count}"), 2),
+           f"{focus_name(app)!r}, {from_count(app)}")
+
+    # The track moving on keeps focus on the same hand-added track.
+    if album_row(app, 3):
+        send(app, "q")
+        send(app, "Down")
+        send(app, "q")
+    added = wait_for(lambda: [title_of(n) for n in added_rows(app)] == ["Sweep part 3", "Sweep part 4"], 3)
+    focus_panel_start(app)
+    keys_until(app, "Down", lambda n: n == f"Sweep part 4, {ARTIST}, next in queue, 2 of 2", 3)
+    send(app, "ctrl+Right")
+    report("the next track starting keeps focus on the same track, now '1 of 1'",
+           added and title_becomes(app, "Sweep part 3")
+           and wait_for(lambda: focus_name(app) == f"Sweep part 4, {ARTIST}, next in queue, 1 of 1", 2), repr(focus_name(app)))
+    pause_now(app)
+
+    # Drags: within Next from, and from Next from onto Next in queue.
+    names = from_rows(app)
+    items = part_items(app, "next from")
+    if len(items) >= 3:
+        if not has(frame(app), Atspi.StateType.ACTIVE):
+            raise NotActive("the first drag")
+        a, b = extents(items[0]), extents(items[2])
+        # A quarter down the first row: the gap above it, whatever the few pixels between
+        # screen and window coordinates.
+        xtest.drag(1, (a.x + a.width // 3, b.y + b.height // 2), (a.x + a.width // 3, a.y + a.height // 4))
+        time.sleep(0.5)
+    report("dragging a Next from row above the first puts it first",
+           wait_for(lambda: [title_of(n) for n in from_rows(app)[:3]]
+                    == [title_of(names[2]), title_of(names[0]), title_of(names[1])], 2),
+           repr(from_rows(app)[:3]))
+    names = from_rows(app)
+    count = from_count(app)
+    items = part_items(app, "next from")
+    target = next(iter(part_items(app, "next in queue")), None)
+    if items and target is not None:
+        if not has(frame(app), Atspi.StateType.ACTIVE):
+            raise NotActive("the second drag")
+        a, b = extents(items[0]), extents(target)
+        xtest.drag(1, (a.x + a.width // 3, a.y + a.height // 2), (b.x + b.width // 3, b.y + b.height // 4))
+        time.sleep(0.5)
+    xtest.move_pointer(0, 0)
+    report("dragging it onto Next in queue makes it hand-added, before the track it is dropped on",
+           wait_for(lambda: [title_of(n) for n in added_rows(app)] == [title_of(names[0]), "Sweep part 4"], 2)
+           and from_count(app) == count - 1, f"{added_rows(app)!r}, {from_count(app)}")
+
+    # The close button.
+    focus_region(app, "Side panel")
+    close = find(side_panel(app), roles=BUTTON, name="Close side panel")
+    atspi.do_action(close, *atspi.OPERATE_ACTIONS)
+    report("Close side panel closes it; focus goes to the main area",
+           wait_for(lambda: side_panel(app) is None, 2)
+           and wait_for(lambda: focus_landmark(app) == "Main area", 2), repr(focus_name(app)))
+
+    # "Next from: Tracks" from the Library's Tracks tab.
+    focus_region(app, "Sidebar")
+    atspi.do_action(find(app, prefix="Library"), *atspi.OPERATE_ACTIONS)
+    focus_region(app, "Main area")
+    send(app, "ctrl+Page_Down")
+    if wait_for(lambda: focus_name(app) == "Tracks", 2):
+        send(app, "Tab")
+        send(app, "Down")
+    send(app, "Home")
+    wait_for(lambda: focused(app) is not None and focused(app).get_role_name() == "list item", 2)
+    send(app, "Return")
+    title_becomes(app, "Sweep part 1")
+    pause_now(app)
+    send(app, "F9")
+    report("playing from the Tracks tab shows 'Next from: Tracks'",
+           wait_for(lambda: from_heading(app) == "Next from: Tracks", 2), repr(from_heading(app)))
+    # The checks after this one expect Next to play the next track of the album, not a
+    # hand-added one left here.
+    if has_added(app):
+        focus_panel_start(app)
+        keys_until(app, "Tab", lambda n: n == "Clear Next in queue", 4)
+        send(app, "Return")
+    report("the queue checks leave Next in queue empty",
+           wait_for(lambda: not has_added(app), 2), repr(added_rows(app)))
+    send(app, "F9")
+    focus_region(app, "Main area")
+    send(app, "ctrl+Page_Up")
+    wait_for(lambda: card(app, ALBUM) is not None, 3)
+
+
 class Announcements:
     """Collects AT-SPI announcement events (live regions) from Calando's process."""
 
@@ -1693,6 +2174,19 @@ def check_quit(app, proc):
     report("Ctrl+Q quits", code == 0, f"exit code {code}")
 
 
+def run_queue_only(app):
+    """--only queue: the queue panel's checks alone, for a quick run while working on them."""
+    check_frame(app)
+    f = frame(app)
+    report("Calando's window is active (keys are sent only then)",
+           wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
+    try:
+        check_queue_empty(app)
+        check_queue(app)
+    except NotActive as e:
+        report(f"Calando's window lost focus before {e}; no key sent", False)
+
+
 def run_checks(app, proc, music, broken):
     check_frame(app)
     window = xtest.window_of(proc.pid)
@@ -1704,6 +2198,7 @@ def run_checks(app, proc, music, broken):
         check_regions(app)
         check_no_history(app)
         check_empty_queue_space(app)
+        check_queue_empty(app)
         if check_playing(app):
             check_space(app)
         check_grid(app)
@@ -1719,6 +2214,7 @@ def run_checks(app, proc, music, broken):
         check_text_field_first(app)
         check_wheel(app)
         check_panel(app)
+        check_queue(app)
         if window is not None:
             check_narrow(app, window)
         check_messages(app, proc, music)
@@ -1812,6 +2308,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
+    parser.add_argument("--only", choices=["queue"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -1840,7 +2337,10 @@ def main():
                     if args.dump:
                         wait_for(lambda: card(app, ALBUM), 10)
                         atspi.dump(app)
-                    run_checks(app, proc, music, broken / "broken.flac")
+                    if args.only == "queue":
+                        run_queue_only(app)
+                    else:
+                        run_checks(app, proc, music, broken / "broken.flac")
             finally:
                 if proc.poll() is None:
                     proc.terminate()

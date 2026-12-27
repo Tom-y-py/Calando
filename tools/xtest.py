@@ -9,6 +9,7 @@ key and button pressed here is released again, even when a step fails.
 import contextlib
 import ctypes
 from ctypes import POINTER, byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p
+import time
 
 _x11 = ctypes.CDLL("libX11.so.6")
 _xtst = ctypes.CDLL("libXtst.so.6")
@@ -96,6 +97,24 @@ def click_button(button):
     d = display()
     try:
         _xtst.XTestFakeButtonEvent(d, button, 1, 0)
+    finally:
+        _xtst.XTestFakeButtonEvent(d, button, 0, 0)
+        _x11.XFlush(d)
+
+
+def drag(button, start, end, steps=8, pause=0.03):
+    """Presses at `start`, moves to `end` in steps and releases there; released even on failure."""
+    d = display()
+    (x0, y0), (x1, y1) = start, end
+    move_pointer(x0, y0)
+    time.sleep(pause)
+    try:
+        _xtst.XTestFakeButtonEvent(d, button, 1, 0)
+        _x11.XFlush(d)
+        for i in range(1, steps + 1):
+            time.sleep(pause)
+            move_pointer(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
+        time.sleep(pause)
     finally:
         _xtst.XTestFakeButtonEvent(d, button, 0, 0)
         _x11.XFlush(d)

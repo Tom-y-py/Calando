@@ -77,6 +77,35 @@ Feature: The queue
       When I move track 1 of "Next from" to place 4
       Then next from "Night Drive" is C, D, E, B
 
+    Scenario: A track moved from "Next from" to the end of "Next in queue" is hand-added
+      When I move track 1 of "Next from" to place 4 of "Next in queue"
+      Then next in queue is X, Y, Z, B
+      And next from "Night Drive" is C, D, E
+
+    Scenario: A track moved from "Next from" can go anywhere in "Next in queue"
+      When I move track 2 of "Next from" to place 1 of "Next in queue"
+      Then next in queue is C, X, Y, Z
+      And next from "Night Drive" is B, D, E
+
+    Scenario: After a moved track plays, the list goes on without it
+      When I move track 2 of "Next from" to place 1 of "Next in queue"
+      And I press Next
+      Then the queue plays C
+      When I press Next
+      And I press Next
+      And I press Next
+      Then the queue plays Z
+      When I press Next
+      Then the queue plays B
+      When I press Next
+      Then the queue plays D
+
+    Scenario: A move to past the end of "Next in queue" changes nothing
+      When I move track 1 of "Next from" to place 5 of "Next in queue"
+      And I move track 9 of "Next from" to place 1 of "Next in queue"
+      Then next in queue is X, Y, Z
+      And next from "Night Drive" is B, C, D, E
+
     Scenario: Clear empties only the hand-added part
       When I clear the queue
       Then next in queue is empty
@@ -228,11 +257,35 @@ Feature: The queue
       When I send Clear queue
       Then a Queue changed event has next in queue empty
 
+    Scenario: Moving a "Next from" track into "Next in queue" sends the queue and keeps it
+      Given the music folder is "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      When I play track 1 of the album "Neon Rain" by "Tape Hiss"
+      And I send Move track 2 of "Next from" to place 1 of "Next in queue"
+      Then a Queue changed event has next in queue "Loud"
+      And a Queue changed event has next from "Neon Rain" with "Static Bloom"
+      When the core is restarted
+      Then a Queue changed event has next in queue "Loud"
+
     Scenario: Repeat is part of the queue
       Given the music folder is "Tape Hiss/Neon Rain" from the messy library
       And the scan has finished
       When I send Repeat All
       Then a Queue changed event has repeat All
+
+    Scenario: A queued track the track list lacks is not shown, and edits still reach the tracks shown
+      Given the music folders are copies of "Tape Hiss/Neon Rain" and "Test Pattern/Formats" from the messy library
+      And the scan has finished
+      And I send Add to queue for "Neon Rain", "Flac" and "Loud"
+      And the second music folder's read permission is removed
+      When I send Scan
+      And the scan has finished
+      Then a Queue changed event shows next in queue "Neon Rain" and "Loud" at places 1 and 3
+      When I send Remove for "Loud" of "Next in queue", at the place that event gives
+      And the second music folder's read permission is given back
+      And I send Scan
+      And the scan has finished
+      Then a Queue changed event has next in queue "Neon Rain" and "Flac"
 
   Rule: The queue survives a restart
 

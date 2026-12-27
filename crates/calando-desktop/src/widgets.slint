@@ -455,6 +455,8 @@ export component SidebarItem inherits Rectangle {
 // A button with a text label, and an icon before it if given; `primary` is the accent one (Play).
 export component TextButton inherits Rectangle {
     in property <string> text;
+    // What a screen reader hears, when the text alone says too little.
+    in property <string> name: self.text;
     in property <image> icon;
     in property <bool> primary;
     in property <Region> region;
@@ -510,7 +512,7 @@ export component TextButton inherits Rectangle {
 
     fs := FocusScope {
         accessible-role: button;
-        accessible-label: root.text;
+        accessible-label: root.name;
         accessible-action-default => { root.clicked(); }
         focus-on-click: false;
         focus-gained => {
@@ -538,6 +540,7 @@ export component TabItem inherits Rectangle {
     // What a screen reader hears: "Tracks, 23 results".
     in property <string> spoken: self.text;
     in property <bool> current;
+    in property <Region> region: Region.main;
     // A disabled tab stays in place, so the tab bar does not jump while typing.
     in property <bool> enabled: true;
     out property <bool> has-focus: fs.has-focus;
@@ -589,7 +592,7 @@ export component TabItem inherits Rectangle {
         enabled: root.enabled;
         focus-on-click: false;
         focus-on-tab-navigation: root.current;
-        focus-gained => { Input.region = Region.main; }
+        focus-gained => { Input.region = root.region; }
         key-pressed(e) => { root.key(e) }
     }
 
@@ -604,6 +607,10 @@ export component TabItem inherits Rectangle {
 // The Artists tab comes with the artist page in milestone 5.
 export component TabBar inherits Rectangle {
     in property <string> current;
+    in property <string> first: "Albums";
+    in property <string> second: "Tracks";
+    in property <string> label: "Library tabs";
+    in property <Region> region: Region.main;
     out property <bool> has-focus: albums.has-focus || tracks.has-focus;
     // `keys`: switched by Left or Right, so focus stays on the tab bar.
     callback switch(string, bool);
@@ -611,10 +618,10 @@ export component TabBar inherits Rectangle {
     width: row.preferred-width;
     height: Theme.button;
     accessible-role: tab-list;
-    accessible-label: "Library tabs";
+    accessible-label: root.label;
 
     public function focus-it() {
-        if root.current == "Tracks" {
+        if root.current == root.second {
             tracks.focus-it();
         } else {
             albums.focus-it();
@@ -625,12 +632,12 @@ export component TabBar inherits Rectangle {
         if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
             return reject;
         }
-        if e.text == Key.RightArrow && root.current == "Albums" {
-            root.switch("Tracks", true);
+        if e.text == Key.RightArrow && root.current == root.first {
+            root.switch(root.second, true);
             return accept;
         }
-        if e.text == Key.LeftArrow && root.current == "Tracks" {
-            root.switch("Albums", true);
+        if e.text == Key.LeftArrow && root.current == root.second {
+            root.switch(root.first, true);
             return accept;
         }
         if e.text == Key.RightArrow || e.text == Key.LeftArrow {
@@ -642,15 +649,17 @@ export component TabBar inherits Rectangle {
     row := HorizontalLayout {
         spacing: Theme.s1;
         albums := TabItem {
-            text: "Albums";
-            current: root.current == "Albums";
-            clicked => { root.switch("Albums", true); }
+            text: root.first;
+            region: root.region;
+            current: root.current == root.first;
+            clicked => { root.switch(root.first, true); }
             key(e) => { root.key(e) }
         }
         tracks := TabItem {
-            text: "Tracks";
-            current: root.current == "Tracks";
-            clicked => { root.switch("Tracks", true); }
+            text: root.second;
+            region: root.region;
+            current: root.current == root.second;
+            clicked => { root.switch(root.second, true); }
             key(e) => { root.key(e) }
         }
     }

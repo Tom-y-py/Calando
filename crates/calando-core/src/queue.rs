@@ -173,6 +173,18 @@ impl Queue {
         true
     }
 
+    /// Takes track `from` of "Next from" out of this play-through and puts it at place `to` of
+    /// "Next in queue", where `to` may be its length (the end). False if either is past that.
+    pub fn move_to_queue(&mut self, from: usize, to: usize) -> bool {
+        let start = self.from.len() - self.upcoming().len();
+        if from >= self.upcoming().len() || to > self.added.len() {
+            return false;
+        }
+        let path = self.from.remove(start + from);
+        self.added.insert(to, path);
+        true
+    }
+
     /// Empties "Next in queue" only.
     pub fn clear(&mut self) {
         self.added.clear();

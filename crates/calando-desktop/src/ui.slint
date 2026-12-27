@@ -6,8 +6,9 @@ import { AlbumPage, TrackRow } from "album.slint";
 import { TrackList, ListRow } from "tracks.slint";
 import { InfoDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
+import { SidePanel, QueueRow } from "queue.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece }
+export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -54,6 +55,13 @@ export component AppWindow inherits Window {
     out property <int> search-focus: results.focus-item;
     out property <length> search-scroll: results.scroll;
     in property <[string]> recent-searches;
+    in property <bool> queue-has-now;
+    in property <QueueRow> queue-now;
+    in property <[QueueRow]> queue-rows;
+    in property <int> queue-added-count;
+    in property <int> queue-from-count;
+    out property <int> queue-focus: panel.focus-item;
+    out property <int> queue-selected: panel.selected;
     // The track list number of the playing track.
     in property <int> current: -1;
     in property <image> track-art;
@@ -129,9 +137,23 @@ export component AppWindow inherits Window {
     callback run-recent(string);
     callback forget-recent(string);
     callback clear-recent;
+    callback queue-open-now;
+    callback queue-jump(int, int);
+    callback queue-remove(int, int);
+    callback queue-move(int, int, int);
+    callback queue-move-to-queue(int, int);
+    callback queue-clear;
+    callback queue-rows-shown(int, int);
 
     // "queue" or "now-playing" while the side panel is open, else empty.
     property <string> panel-tab;
+    // F9 opens the panel on the tab shown last.
+    property <string> last-panel-tab: "queue";
+    changed panel-tab => {
+        if root.panel-tab != "" {
+            root.last-panel-tab = root.panel-tab;
+        }
+    }
     property <bool> narrow: root.width < 1000px;
     property <bool> side-panel-open: root.panel-tab != "";
     property <bool> status-shown: root.status != "" || root.message != "";
@@ -217,7 +239,7 @@ export component AppWindow inherits Window {
         } else if r == Region.main {
             root.focus-page();
         } else if r == Region.side-panel {
-            panel-heading.focus();
+            panel.focus-last();
         } else if r == Region.status {
             status.focus-start();
         } else if r == Region.player {
@@ -340,6 +362,12 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Rust made the queue's lines again; `item` and `line` say where the panel's focus goes
+    // (see queue.slint).
+    public function queue-changed(item: int, line: int) {
+        panel.queue-changed(item, line);
+    }
+
     public function grid-to-start() {
         grid.show-start();
     }
@@ -360,6 +388,11 @@ export component AppWindow inherits Window {
             // Escape clears the search wherever focus is on its page (docs/design.md section 14).
             if e.text == Key.Escape && root.page == "search" && (search.has-focus || Input.region == Region.main) {
                 root.search-escape();
+                return accept;
+            }
+            // F9 opens and closes the side panel without moving focus into it (section 1).
+            if e.text == Key.F9 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                root.panel-tab = root.side-panel-open ? "" : root.last-panel-tab;
                 return accept;
             }
             if e.text == Key.F6 {
@@ -648,30 +681,26 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Its contents come in steps 4.9 and 4.10.
-                Rectangle {
+                panel := SidePanel {
                     visible: root.side-panel-open;
                     width: self.visible ? Theme.side-panel-width : 0;
-                    background: Theme.raised-bg;
-                    accessible-role: complementary;
-                    accessible-label: "Side panel";
-                    panel-heading := FocusScope {
-                        x: Theme.s3;
-                        y: Theme.s3;
-                        width: heading.preferred-width;
-                        height: heading.preferred-height;
-                        focus-on-click: false;
-                        accessible-role: text;
-                        accessible-label: heading.text;
-                        focus-gained => { Input.region = Region.side-panel; }
-                        heading := Text {
-                            text: root.panel-tab == "queue" ? "Queue" : "Now playing";
-                            color: Theme.text;
-                            font-size: Theme.font-subtitle;
-                            font-weight: 700;
-                            accessible-role: none;
-                        }
-                    }
+                    tab: root.panel-tab == "" ? root.last-panel-tab : root.panel-tab;
+                    active: self.visible;
+                    has-now: root.queue-has-now;
+                    now: root.queue-now;
+                    rows: root.queue-rows;
+                    added-count: root.queue-added-count;
+                    from-count: root.queue-from-count;
+                    switch-tab(tab) => { root.panel-tab = tab; }
+                    close => { root.panel-tab = ""; }
+                    tab-out => { root.enter(root.next-region(Region.side-panel, true)); }
+                    open-now => { root.queue-open-now(); }
+                    jump(part, i) => { root.queue-jump(part, i); }
+                    remove(part, i) => { root.queue-remove(part, i); }
+                    move(part, from, to) => { root.queue-move(part, from, to); }
+                    move-to-queue(from, to) => { root.queue-move-to-queue(from, to); }
+                    clear => { root.queue-clear(); }
+                    rows-shown(first, last) => { root.queue-rows-shown(first, last); }
                 }
             }
 

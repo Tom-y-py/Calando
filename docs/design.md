@@ -887,8 +887,9 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Structure and keys**
 
-- **Tab order:** History button, Now playing row, "Next in queue" list, Clear, "Next from" list. Down from the last hand-added track goes on into "Next from" (the edge rule of Home).
-- **Screen reader:** "Next in queue, list"; "Next from: Best of the 80s, 148 tracks, list" (the count also shows in the heading, since an artist shuffle can hold thousands); rows "So What, Miles Davis, 1 of 2".
+- **One scrolling column:** "Next in queue" and "Next from" scroll together under their headings, as in the wireframe; the Now playing row stays above them. Why one list and not two: Slint's list makes only the rows on screen (a "Next from" can hold the whole library), and two such lists cannot share one scroll; two separate scroll boxes looked wrong (owner's choice, 2026-12-27).
+- **Tab order:** History button, Now playing row, the queue list (one stop), Clear. Down from the last hand-added track goes on into "Next from" over its heading (the edge rule of Home).
+- **Screen reader:** one list, "Queue"; the headings "Next in queue" and "Next from: Best of the 80s" with "148 tracks" are read as text; each row names its part, "So What, Miles Davis, next in queue, 1 of 2", since the list holds both.
 - **Now playing row:** Enter or a click opens the album, as in the bottom bar.
 
 **Jumping to a track** (Enter or double-click)

@@ -58,7 +58,7 @@ component Marked inherits Rectangle {
 }
 
 // Art in a small square: the note for none, a muted square while loading.
-component Art inherits Rectangle {
+export component Art inherits Rectangle {
     in property <image> source;
     in property <int> state;
     in property <length> size: 28px;

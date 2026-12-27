@@ -87,6 +87,8 @@ pub struct Grid {
     bar: Option<String>,
     /// Art the search page shows outside its cards: its top result and track rows on screen.
     search_art: Vec<String>,
+    /// The art of the queue panel's rows on screen.
+    queue_art: Vec<String>,
 }
 
 impl Grid {
@@ -109,6 +111,7 @@ impl Grid {
             on_screen: HashSet::new(),
             bar: None,
             search_art: Vec::new(),
+            queue_art: Vec::new(),
         }
     }
 
@@ -291,6 +294,7 @@ impl Grid {
         let on_screen: Vec<String> = self
             .search_art
             .iter()
+            .chain(&self.queue_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -313,6 +317,12 @@ impl Grid {
     /// The search page shows this art outside its cards: it is wanted as if on screen.
     pub fn set_search_art(&mut self, hashes: Vec<String>) {
         self.search_art = hashes;
+        self.want();
+    }
+
+    /// The queue panel shows this art on its rows: it is wanted as if on screen.
+    pub fn set_queue_art(&mut self, hashes: Vec<String>) {
+        self.queue_art = hashes;
         self.want();
     }
 

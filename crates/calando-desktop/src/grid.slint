@@ -313,7 +313,9 @@ export component AlbumGrid inherits Rectangle {
 
     // The rows were made again, with focus kept. A menu would act on a card that went. With a
     // new width the selected card may be in a row off screen, which is never made, so the view
-    // follows it; a new album list keeps the view, as it may come while the user scrolls.
+    // follows it; a new album list keeps the view, as it may come while the user scrolls. A new
+    // width makes every card again, and the new selected card takes focus as it is made: a
+    // request would also reach the old one, which would take focus and drop it as it goes.
     public function rows-changed(new-width: bool) {
         card-menu.close();
         sort-menu.close();
@@ -326,8 +328,9 @@ export component AlbumGrid inherits Rectangle {
         } else if Input.region == Region.main && root.cards-focused {
             if new-width {
                 root.show(root.selected);
+            } else {
+                root.request += 1;
             }
-            root.request += 1;
         }
     }
 

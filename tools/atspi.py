@@ -81,20 +81,34 @@ def showing(a):
 
 def walk(a, depth=0):
     yield a, depth
-    for i in range(a.get_child_count()):
-        child = a.get_child_at_index(i)
+    try:
+        count = a.get_child_count()
+    except GLib.Error:
+        return
+    for i in range(count):
+        try:
+            child = a.get_child_at_index(i)
+        except GLib.Error:
+            continue
         if child is not None:
             yield from walk(child, depth + 1)
 
 
 def find_all(root, roles=None, name=None, prefix=None, desc=None):
     found = []
+    if root is None:
+        return found
     for a, _ in walk(root):
-        if not showing(a) and a.get_role() != Atspi.Role.APPLICATION:
+        try:
+            if not showing(a) and a.get_role() != Atspi.Role.APPLICATION:
+                continue
+            role = a.get_role_name()
+            n = a.get_name() or ""
+        except GLib.Error:
+            # Gone while the tree is read, as when a list is made again.
             continue
-        if roles and a.get_role_name() not in roles:
+        if roles and role not in roles:
             continue
-        n = a.get_name() or ""
         if name is not None and n != name:
             continue
         if prefix is not None and not n.startswith(prefix):
@@ -129,7 +143,10 @@ def wait_for(fn, timeout=3.0):
         if value:
             return value
         time.sleep(0.1)
-    return fn()
+    try:
+        return fn()
+    except GLib.Error:
+        return None
 
 
 def actions(a):

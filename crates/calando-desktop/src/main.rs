@@ -4,6 +4,7 @@ mod grid;
 mod history;
 mod info;
 mod list;
+mod queue;
 mod search;
 
 use std::cell::{Cell, RefCell};
@@ -19,13 +20,14 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
 use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
+use queue::QueuePanel;
 use search::{Opened, Search};
 
 /// The pages of the main area.
@@ -73,6 +75,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     for hash in &changed {
                         s.art_changed(&app, g, hash);
                     }
+                });
+                with_queue(|q| {
+                    for hash in &changed {
+                        q.art_changed(&app, g, hash);
+                    }
                 })
             });
         });
@@ -81,9 +88,12 @@ fn main() -> Result<(), slint::PlatformError> {
     ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
     LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
     SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
+    QUEUE.with(|q| *q.borrow_mut() = Some(QueuePanel::new(&app)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
+
+    queue_callbacks(&app, &core);
 
     let c = core.clone();
     app.on_play_album(move |pos| {
@@ -294,6 +304,7 @@ thread_local! {
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
 }
 
@@ -312,6 +323,70 @@ fn with_list<R>(f: impl FnOnce(&mut TrackList) -> R) -> Option<R> {
 
 fn with_search<R>(f: impl FnOnce(&mut Search) -> R) -> Option<R> {
     SEARCH.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+fn with_queue<R>(f: impl FnOnce(&mut QueuePanel) -> R) -> Option<R> {
+    QUEUE.with(|q| q.borrow_mut().as_mut().map(f))
+}
+
+/// The queue panel's rows send their edits; the core answers with a new queue.
+fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
+    let c = core.clone();
+    app.on_queue_jump(move |part, row| {
+        if let Some(command) = with_queue(|q| q.jump(part, row as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_queue_remove(move |part, row| {
+        if let Some(command) = with_queue(|q| q.remove(part, row as usize)).flatten() {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_queue_move(move |part, from, to| {
+        if let Some(command) =
+            with_queue(|q| q.move_track(part, from as usize, to as usize)).flatten()
+        {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_queue_move_to_queue(move |from, to| {
+        if let Some(command) = with_queue(|q| q.move_to_queue(from as usize, to as usize)).flatten()
+        {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_queue_clear(move || {
+        if let Some(command) = with_queue(|q| q.clear()).flatten() {
+            c.send(command);
+        }
+    });
+    app.on_queue_rows_shown(move |first, last| {
+        let shown = (first >= 0).then_some((first as usize, last.max(0) as usize));
+        with_grid(|g| with_queue(|q| q.rows_shown(g, shown)));
+    });
+    let w = app.as_weak();
+    app.on_queue_open_now(move || {
+        let key = with_queue(|q| q.now_playing())
+            .flatten()
+            .and_then(|n| with_grid(|g| g.album_of(n).map(album::key_of)).flatten());
+        if let Some(key) = key {
+            open(&w.unwrap(), Page::Album(key));
+        }
+    });
+}
+
+/// Shows a new queue in the panel, or the same one after playback stopped.
+fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: bool) {
+    let focus = with_grid(|g| with_queue(|q| q.set_queue(app, g, view, stopped)))
+        .flatten()
+        .flatten();
+    if let Some((item, line)) = focus {
+        app.invoke_queue_changed(item, line);
+    }
 }
 
 fn open_card(app: &AppWindow, cards: Cards, pos: i32) {
@@ -836,9 +911,10 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     let count = problems.iter().filter(|p| !p.ignored).count();
                     Box::new(move |app| app.set_problems(count as i32))
                 }
-                Event::QueueChanged(queue) => {
-                    Box::new(move |app| show_queue(&app, &queue, stopped))
-                }
+                Event::QueueChanged(queue) => Box::new(move |app| {
+                    show_queue(&app, &queue, stopped);
+                    show_queue_panel(&app, Some(queue), stopped);
+                }),
                 Event::VolumeChanged { volume, muted } => Box::new(move |app| {
                     app.set_volume(volume.into());
                     app.set_muted(muted);
@@ -881,6 +957,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_can_play(false);
                         app.set_can_previous(false);
                         app.set_can_next(false);
+                        show_queue_panel(&app, None, true);
                     })
                 }
                 Event::Position(position) => {

@@ -148,6 +148,11 @@ fn move_track(world: &mut Calando, number: usize, which: String, to: usize) {
         .move_track(part(&which), place(number), place(to));
 }
 
+#[when(regex = r#"^I move track (\d+) of "Next from" to place (\d+) of "Next in queue"$"#)]
+fn move_to_queue(world: &mut Calando, number: usize, to: usize) {
+    world.queue.queue.move_to_queue(place(number), place(to));
+}
+
 #[when("I clear the queue")]
 fn clear(world: &mut Calando) {
     world.queue.queue.clear();
@@ -250,6 +255,17 @@ fn send_add(world: &mut Calando, tracks: String) {
     send(world, Command::AddToQueue(numbers));
 }
 
+#[when(regex = r#"^I send Move track (\d+) of "Next from" to place (\d+) of "Next in queue"$"#)]
+fn send_move_to_queue(world: &mut Calando, number: usize, to: usize) {
+    send(
+        world,
+        Command::MoveToQueue {
+            from: place(number),
+            to: place(to),
+        },
+    );
+}
+
 #[when("I send Clear queue")]
 fn send_clear(world: &mut Calando) {
     send(world, Command::ClearQueue);
@@ -296,6 +312,7 @@ fn queue_event(world: &mut Calando, what: &str, wanted: impl Fn(&Titled) -> bool
 #[derive(Debug)]
 pub(crate) struct Titled {
     next_in_queue: Vec<String>,
+    next_in_queue_places: Vec<usize>,
     next_from_name: String,
     next_from: Vec<String>,
     repeat: Repeat,
@@ -310,6 +327,7 @@ impl Titled {
         };
         Self {
             next_in_queue: titles(&view.next_in_queue),
+            next_in_queue_places: view.next_in_queue_places.clone(),
             next_from_name: view.next_from_name.clone(),
             next_from: titles(&view.next_from),
             repeat: view.repeat,
@@ -359,6 +377,48 @@ fn paused_follows(world: &mut Calando) {
         .core()
         .wait_for(Duration::from_secs(2), |e| *e == Event::Paused);
     assert_eq!(event, Some(Event::Paused));
+}
+
+#[then(regex = r"^a Queue changed event shows next in queue (.+) at places (.+)$")]
+fn event_next_in_queue_places(world: &mut Calando, tracks: String, places: String) {
+    let want = titles(&tracks);
+    let places: Vec<usize> = (places.split([',', ' ']))
+        .filter_map(|p| p.parse::<usize>().ok())
+        .map(place)
+        .collect();
+    queue_event(
+        world,
+        &format!("next in queue {want:?} at {places:?}"),
+        |q| q.next_in_queue == want && q.next_in_queue_places == places,
+    );
+}
+
+#[when(regex = r#"^I send Remove for "(.+)" of "Next in queue", at the place that event gives$"#)]
+fn send_remove_shown(world: &mut Calando, title: String) {
+    let view = world.queue.view.clone().expect("a Queue changed event");
+    let number = world.core().number(&title);
+    let row = (view.next_in_queue.iter())
+        .position(|&n| n == number)
+        .expect("shown");
+    let place = view.next_in_queue_places[row];
+    send(
+        world,
+        Command::RemoveFromQueue(QueuePart::NextInQueue, place),
+    );
+}
+
+#[given("the second music folder's read permission is removed")]
+fn second_folder_unreadable(world: &mut Calando) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = world.home.path("~/More");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).expect("chmod");
+}
+
+#[when("the second music folder's read permission is given back")]
+fn second_folder_readable(world: &mut Calando) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = world.home.path("~/More");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 #[when("the music folder's read permission is given back")]
