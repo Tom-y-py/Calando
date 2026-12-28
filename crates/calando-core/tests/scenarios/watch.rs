@@ -224,6 +224,7 @@ fn rename_in_music_folder(world: &mut Calando, from: String, to: String) {
     std::fs::rename(from, to).expect("rename");
 }
 
+#[given(expr = "{string} is deleted")]
 #[when(expr = "{string} is deleted")]
 fn delete_in_music_folder(world: &mut Calando, file: String) {
     let path = world.in_music_folder(&file);

@@ -10,6 +10,7 @@ mod errors;
 mod grouping;
 mod library;
 mod playback;
+mod playlists;
 mod problems;
 mod queue;
 mod rescan;

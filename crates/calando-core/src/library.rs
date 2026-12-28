@@ -3,9 +3,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
+};
 
 use crate::control::Repeat;
+use crate::playlists::{self, Node, Refused};
 use crate::problems::{Found, Group, Key};
 use crate::queue::{Playing, Queue};
 use crate::scan::{self, Failed, FolderArt, Stamp, Track};
@@ -117,6 +121,27 @@ pub const SCHEMA: &[&str] = &[
     ALTER TABLE queue_tracks ADD COLUMN list_place INTEGER;
     ALTER TABLE queue_state ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0;
 ",
+    // Entries point at the track's row, which stays when its file is moved or gone. An entry
+    // without a place was removed and can be put back. An unscanned row was made for an entry
+    // before a scan stored the track.
+    "
+    ALTER TABLE tracks ADD COLUMN unscanned INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE playlist_nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('folder', 'playlist')),
+        name TEXT NOT NULL,
+        parent INTEGER REFERENCES playlist_nodes (id),
+        place INTEGER NOT NULL
+    );
+    CREATE TABLE playlist_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        playlist INTEGER NOT NULL REFERENCES playlist_nodes (id),
+        place INTEGER,
+        track_id INTEGER NOT NULL REFERENCES tracks (id),
+        added_ms INTEGER NOT NULL
+    );
+    CREATE INDEX playlist_entries_in_order ON playlist_entries (playlist, place);
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -133,6 +158,7 @@ pub(crate) struct Stored {
     pub volume: Option<(u8, bool)>,
     /// Newest first.
     pub recent_searches: Vec<String>,
+    pub playlists: Vec<Node>,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +327,49 @@ impl Database {
         })
     }
 
+    /// Makes one edit of the playlists, in one transaction, and gives the tree after it with
+    /// what the edit gave.
+    pub(crate) fn edit_playlists<T>(
+        &self,
+        edit: impl FnOnce(&Transaction) -> Result<T, Refused>,
+    ) -> Result<(Vec<Node>, T), String> {
+        let unsaved = |e: String| {
+            format!(
+                "Could not save the playlists in the library database {}: {e}",
+                self.path.display()
+            )
+        };
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| unsaved(e.to_string()))?;
+        }
+        let mut db = self
+            .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+            .map_err(|e| unsaved(e.into_message()))?;
+        let edited = (|| {
+            // Immediate waits for a scan that is saving; a read that turns into a write fails.
+            let t = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let given = edit(&t)?;
+            let nodes = playlists::read(&t)?;
+            t.commit()?;
+            Ok((nodes, given))
+        })();
+        edited.map_err(|refused| match refused {
+            Refused::Because(reason) => reason.to_string(),
+            Refused::Database(e) => unsaved(e.to_string()),
+        })
+    }
+
+    /// The playlists as stored, after a scan that may have moved or lost files.
+    pub(crate) fn playlists(&self) -> Result<Vec<Node>, String> {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let db = self
+            .open(OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(Problem::into_message)?;
+        playlists::read(&db).map_err(|e| self.unavailable(e.to_string()))
+    }
+
     /// Opens the file and brings its schema up to date, one step per transaction.
     fn open(&self, flags: OpenFlags) -> Result<Connection, Problem> {
         let problem = |e| self.problem(e);
@@ -455,6 +524,7 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         position,
         volume,
         recent_searches,
+        playlists: playlists::read(db)?,
     })
 }
 
@@ -648,7 +718,8 @@ const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5
 
 /// Stores the list in three passes: tracks still at their path keep their row; a new path
 /// takes over a row whose file is gone when they are the only match for each other (a moved
-/// file keeps its modification time, size and length); other new paths get new rows.
+/// file keeps its modification time, size and length); other new paths get new rows. The row a
+/// playlist made for a track not stored yet counts as no row until the last pass.
 fn write_tracks(
     db: &mut Connection,
     tracks: &[Track],
@@ -678,7 +749,7 @@ fn write_tracks(
     };
     {
         let mut update = t.prepare(&format!(
-            "UPDATE tracks SET {TRACK_COLUMNS} WHERE path = ?1 RETURNING id, first_seen_ms"
+            "UPDATE tracks SET {TRACK_COLUMNS} WHERE path = ?1 AND NOT unscanned RETURNING id, first_seen_ms"
         ))?;
         for (i, track) in tracks.iter().enumerate() {
             ids[i] = update
@@ -720,13 +791,32 @@ fn write_tracks(
         let mut take_over = t.prepare(&format!(
             "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?21 RETURNING id, first_seen_ms"
         ))?;
+        let mut unscanned: HashMap<PathBuf, i64> = t
+            .prepare("SELECT path, id FROM tracks WHERE unscanned")?
+            .query_map([], |row| Ok((path_from_bytes(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         for (i, track) in tracks.iter().enumerate() {
             if let &[id] = candidates[i]
                 && claims[&id] == 1
             {
+                if let Some(stand_in) = unscanned.remove(&track.path) {
+                    t.execute(
+                        "UPDATE playlist_entries SET track_id = ? WHERE track_id = ?",
+                        [id, stand_in],
+                    )?;
+                    t.execute("DELETE FROM track_artists WHERE track_id = ?", [stand_in])?;
+                    t.execute("DELETE FROM tracks WHERE id = ?", [stand_in])?;
+                }
                 let mut row = values(track, i);
                 row.push(Value::Integer(id));
                 ids[i] = Some(take_over.query_row(params_from_iter(row), row_id)?);
+            } else if ids[i].is_none()
+                && let Some(&id) = unscanned.get(&track.path)
+            {
+                let mut row = values(track, i);
+                row.push(Value::Integer(id));
+                ids[i] = Some(take_over.query_row(params_from_iter(row), row_id)?);
+                t.execute("UPDATE tracks SET unscanned = 0 WHERE id = ?", [id])?;
             }
         }
 
@@ -772,7 +862,7 @@ fn write_tracks(
         .collect())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

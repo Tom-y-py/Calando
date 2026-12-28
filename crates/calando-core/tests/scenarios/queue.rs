@@ -436,6 +436,7 @@ fn second_folder_unreadable(world: &mut Calando) {
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).expect("chmod");
 }
 
+#[given("the second music folder's read permission is given back")]
 #[when("the second music folder's read permission is given back")]
 fn second_folder_readable(world: &mut Calando) {
     use std::os::unix::fs::PermissionsExt;

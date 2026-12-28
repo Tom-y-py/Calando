@@ -6,12 +6,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rusqlite::Transaction;
+
 use crate::albums;
 use crate::art;
 use crate::config::Config;
 use crate::gain;
 use crate::library::Database;
 use crate::player::{FileProblem, Player, PlayerEvent};
+use crate::playlists::{self, Chosen, Refused, Removed};
 use crate::problems::{self, Found, Key, Problem};
 use crate::queue::{Previous, Queue};
 use crate::scan::{self, Library, Progress, Track};
@@ -25,6 +28,7 @@ pub use crate::albums::{
 };
 pub use crate::art::read_big as read_big_art;
 pub use crate::details::{Details, album_format, read as details};
+pub use crate::playlists::{Entry, Kind, Node};
 pub use crate::search::{AlbumHit, Index as SearchIndex, Results as SearchResults, Top, TrackHit};
 
 /// `docs/design.md` section 5: the last 10 searches are kept.
@@ -88,6 +92,43 @@ pub enum Command {
     RememberSearch(String),
     ForgetSearch(String),
     ClearSearches,
+    /// Makes a playlist at the end of a folder, or of the top level. Playlists, folders and
+    /// their entries are named by id. Tracks are named by path, not by number: a playlist keeps
+    /// what it is given, and a number could mean another track by the time it arrives.
+    CreatePlaylist {
+        name: String,
+        folder: Option<i64>,
+        tracks: Vec<PathBuf>,
+    },
+    CreateFolder {
+        name: String,
+        folder: Option<i64>,
+    },
+    /// Renames a playlist or folder.
+    RenameNode(i64, String),
+    /// Deletes a playlist, or a folder: what it holds moves up one level.
+    DeleteNode(i64),
+    /// Moves a playlist or folder to place `place`, counted from 0 without it, of a folder or
+    /// of the top level; a place past the end is the end.
+    MoveNode {
+        node: i64,
+        folder: Option<i64>,
+        place: usize,
+    },
+    /// Adds tracks to the end of a playlist, also ones it holds already.
+    AddToPlaylist(i64, Vec<PathBuf>),
+    RemoveFromPlaylist {
+        playlist: i64,
+        entries: Vec<i64>,
+    },
+    /// Puts the entries last removed back in their places.
+    UndoRemove,
+    /// Moves an entry to place `to`, counted from 0; a place past the end is the end.
+    MoveInPlaylist {
+        playlist: i64,
+        entry: i64,
+        to: usize,
+    },
     /// Acts as if no audio output were left (`false`) or one had come back.
     #[cfg(feature = "test-internals")]
     PretendOutput(bool),
@@ -121,6 +162,11 @@ pub enum Event {
     Position(Duration),
     /// Newest first; sent at the start when there are any, and after every change.
     RecentSearches(Arc<Vec<String>>),
+    /// The whole tree, each folder followed by what it holds; sent at the start when there is
+    /// one, and after every change.
+    PlaylistsChanged(Arc<Vec<Node>>),
+    /// The id of the playlist or folder just made; its Playlists changed came before.
+    PlaylistMade(i64),
     Error(String),
 }
 
@@ -357,6 +403,11 @@ struct Core {
     searches_changed: bool,
     /// A save of them failed and was reported; the next failures are not.
     searches_unsaved: bool,
+    playlists: Arc<Vec<Node>>,
+    /// The track list is not one sent during a scan, which may lack tracks.
+    list_complete: bool,
+    /// The entries last removed from a playlist, until they are put back.
+    removed: Option<Removed>,
     /// Tracks that could not be played since a track last started; meeting one again means
     /// none in the queue can be played.
     skipped: HashSet<PathBuf>,
@@ -414,6 +465,9 @@ impl Core {
             searches_loaded: false,
             searches_changed: false,
             searches_unsaved: false,
+            playlists: Arc::new(Vec::new()),
+            list_complete: true,
+            removed: None,
             skipped: HashSet::new(),
             starting: false,
             resume_when_back: false,
@@ -443,7 +497,11 @@ impl Core {
                 }
                 Input::Player(play, event) if play == self.play => self.player_event(event),
                 Input::Player(..) => {}
-                Input::Partial(tracks) => self.set_tracks(tracks, false),
+                Input::Partial(tracks) => {
+                    self.set_tracks(tracks, false);
+                    self.list_complete = false;
+                    self.set_playlists(self.playlists.to_vec());
+                }
                 Input::Changed => self.scan(),
                 Input::ScanFailed(reason) => self.scan_failed(reason),
                 Input::Scanned(library, problems, send_list, stored) => {
@@ -480,6 +538,7 @@ impl Core {
                 self.found = stored.found;
                 self.set_problems(problems);
                 self.restore_queue(stored.queue, stored.position);
+                self.set_playlists(stored.playlists);
                 if let Some((volume, muted)) = stored.volume {
                     (self.volume, self.muted) = (volume, muted);
                 }
@@ -778,6 +837,95 @@ impl Core {
                 self.set_recent_searches(searches);
             }
             Command::ClearSearches => self.set_recent_searches(Vec::new()),
+            Command::CreatePlaylist {
+                name,
+                folder,
+                tracks,
+            } => self.make_node(false, &name, folder, &tracks),
+            Command::CreateFolder { name, folder } => self.make_node(true, &name, folder, &[]),
+            Command::RenameNode(node, name) => {
+                self.edit_playlists(|t| playlists::rename(t, node, &name));
+            }
+            Command::DeleteNode(node) => {
+                self.edit_playlists(|t| playlists::delete(t, node));
+            }
+            Command::MoveNode {
+                node,
+                folder,
+                place,
+            } => {
+                self.edit_playlists(|t| playlists::move_node(t, node, folder, place));
+            }
+            Command::AddToPlaylist(playlist, paths) => {
+                let (list, numbers) = (self.tracks.clone(), self.numbers.clone());
+                let chosen = Chosen {
+                    paths: &paths,
+                    list: &list,
+                    numbers: &numbers,
+                };
+                self.edit_playlists(|t| playlists::add(t, playlist, &chosen));
+            }
+            Command::RemoveFromPlaylist { playlist, entries } => {
+                let removed = self.edit_playlists(|t| playlists::remove(t, playlist, &entries));
+                if let Some(removed @ Some(_)) = removed {
+                    self.removed = removed;
+                }
+            }
+            Command::UndoRemove => {
+                if let Some(removed) = self.removed.take()
+                    && self
+                        .edit_playlists(|t| playlists::undo(t, &removed))
+                        .is_none()
+                {
+                    self.removed = Some(removed);
+                }
+            }
+            Command::MoveInPlaylist {
+                playlist,
+                entry,
+                to,
+            } => {
+                self.edit_playlists(|t| playlists::move_entry(t, playlist, entry, to));
+            }
+        }
+    }
+
+    fn make_node(&mut self, folder: bool, name: &str, parent: Option<i64>, paths: &[PathBuf]) {
+        let (list, numbers) = (self.tracks.clone(), self.numbers.clone());
+        let chosen = Chosen {
+            paths,
+            list: &list,
+            numbers: &numbers,
+        };
+        let made = self.edit_playlists(|t| playlists::create(t, folder, name, parent, &chosen));
+        if let Some(id) = made {
+            self.send(Event::PlaylistMade(id));
+        }
+    }
+
+    /// Shown only once stored, as ignored problems are.
+    fn edit_playlists<T>(
+        &mut self,
+        edit: impl FnOnce(&Transaction) -> Result<T, Refused>,
+    ) -> Option<T> {
+        match self.database.edit_playlists(edit) {
+            Ok((nodes, given)) => {
+                self.set_playlists(nodes);
+                Some(given)
+            }
+            Err(message) => {
+                self.send(Event::Error(message));
+                None
+            }
+        }
+    }
+
+    /// Sends the playlists when they differ from the last ones sent.
+    fn set_playlists(&mut self, mut nodes: Vec<Node>) {
+        playlists::number(&mut nodes, &self.numbers, self.list_complete);
+        if nodes != *self.playlists {
+            self.playlists = Arc::new(nodes);
+            self.send(Event::PlaylistsChanged(self.playlists.clone()));
         }
     }
 
@@ -971,6 +1119,18 @@ impl Core {
             // A scan that could not open every music folder is not stored; the queue keeps
             // that folder's tracks too.
             self.set_tracks(library.tracks, self.stored);
+        }
+        self.list_complete = true;
+        let nodes = match self.stored {
+            true => self.database.playlists(),
+            false => Ok(self.playlists.to_vec()),
+        };
+        match nodes {
+            Ok(nodes) => self.set_playlists(nodes),
+            Err(message) => {
+                self.send(Event::Error(message));
+                self.set_playlists(self.playlists.to_vec());
+            }
         }
         self.set_problems(problems);
         self.send(Event::ScanFinished {

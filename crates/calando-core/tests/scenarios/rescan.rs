@@ -343,6 +343,7 @@ fn add_zero_bytes(world: &mut Calando, count: usize, file: String) {
     });
 }
 
+#[given(expr = "{string} is moved out of the music folder")]
 #[when(expr = "{string} is moved out of the music folder")]
 fn move_out(world: &mut Calando, file: String) {
     let path = world.in_music_folder(&file);

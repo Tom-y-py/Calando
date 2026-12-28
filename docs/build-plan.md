@@ -398,6 +398,12 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Goal:** playlists and nested folders in the database (a new schema version), with commands and events. No screen.
 - **Scenarios cover:** create, rename, delete; an empty name refused; add, remove, move and undo the last removal; the same track twice; a track renamed or moved on disk stays in the playlist; a deleted file keeps its row with its last known title and path and works again when it returns; an unplugged music folder empties nothing; moving into folders, never into itself; deleting a folder moves its contents up one level; everything survives a restart; an older database is upgraded without losing anything.
 
+- **Done (2026-12-28):** `playlists.rs` (the rules), schema step 11, commands and two events in `control.rs`; `playlists.feature`. Every edit is one transaction and shows only once stored. An entry points at the track's database row, so it follows a moved file. Tracks to add are named by path, not by list number, because a number can mean another track once the list changes. Undo is kept until the next removal or until Calando closes; the 10 s are the window's.
+- **Caught in review:** an edit during a scan's save failed instead of waiting; a failed Undo lost the removed tracks; playlists stayed hidden after a start with a locked database; a renamed file was shown as missing for a moment; adding a track while a music folder was unplugged could point an older entry at the wrong copy or leave it missing for good.
+- **Known limits:** while a music folder is unplugged, a file renamed in another one shows as missing in playlists until the folder is back. A new file that is added to a playlist in that time and then renamed before the folder is back stays missing. A file retagged and renamed between two scans, or two files that swap names, is not followed, as for the library since step 2.4.
+- **Open, for the owner, before step 5.3:** a database that is damaged or from a newer Calando is renamed and "the next scan rebuilds it", which is not true for playlists.
+- **Test changes:** the schema scenarios name version 11, and their made-up newer version is 12.
+
 ### Step 5.3: Playlist page and sidebar
 
 - **Goal:** the PLAYLISTS tree in the sidebar and the playlist page: cover of four albums, Play and Shuffle, rows, missing rows muted and skipped, reorder by drag and Alt+Up/Down, Delete with Undo, rename in place (F2), Ctrl+N, the `[...]` menu, delete with a question first. The "Date added" column comes too.

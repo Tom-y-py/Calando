@@ -111,6 +111,7 @@ pub(crate) struct Calando {
     pub(crate) stopping: Option<(Instant, Receiver<()>, Receiver<Event>)>,
     pub(crate) browse: crate::browse::Browse,
     pub(crate) search: crate::search::SearchTest,
+    pub(crate) playlists: crate::playlists::PlaylistTest,
 }
 
 impl Calando {
@@ -148,6 +149,7 @@ impl Calando {
             stopping: None,
             browse: Default::default(),
             search: Default::default(),
+            playlists: Default::default(),
         }
     }
 

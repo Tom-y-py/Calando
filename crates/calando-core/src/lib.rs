@@ -27,6 +27,7 @@ mod library;
 pub mod player;
 #[cfg(not(feature = "test-internals"))]
 mod player;
+mod playlists;
 pub mod problems;
 #[cfg(feature = "test-internals")]
 pub mod queue;

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use calando_core::Track;
 use calando_core::config::{Config, Env};
-use calando_core::control::{self as core, Command, CoreHandle, Event, QueueView, ScanHold};
+use calando_core::control::{self as core, Command, CoreHandle, Event, Node, QueueView, ScanHold};
 use calando_core::library::Database;
 use calando_core::problems::Problem;
 use calando_core::watch::Watching;
@@ -44,6 +44,7 @@ pub(crate) struct Core {
     /// Every Volume changed event, as (percent, muted), and where the last command's begin.
     pub(crate) volumes_seen: Vec<(u8, bool)>,
     pub(crate) volume_mark: usize,
+    pub(crate) playlists: Arc<Vec<Node>>,
 }
 
 impl std::fmt::Debug for Core {
@@ -102,6 +103,7 @@ impl Core {
             queue_mark: 0,
             volumes_seen: Vec::new(),
             volume_mark: 0,
+            playlists: Arc::default(),
         }
     }
 
@@ -109,6 +111,7 @@ impl Core {
         match event {
             Event::TrackListChanged(tracks) => self.tracks = tracks.clone(),
             Event::ProblemsChanged(problems) => self.problems_seen.push(problems.clone()),
+            Event::PlaylistsChanged(nodes) => self.playlists = nodes.clone(),
             Event::QueueChanged(queue) => self.queues_seen.push(queue.clone()),
             Event::VolumeChanged { volume, muted } => self.volumes_seen.push((*volume, *muted)),
             _ => {}

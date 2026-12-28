@@ -14,7 +14,7 @@ use crate::scan::messy_library;
 use crate::world::*;
 
 /// The current schema plus a test-only step, to check that an older database is upgraded.
-static TEST_SCHEMA_11: [&str; 11] = [
+static TEST_SCHEMA_12: [&str; 12] = [
     SCHEMA[0],
     SCHEMA[1],
     SCHEMA[2],
@@ -25,6 +25,7 @@ static TEST_SCHEMA_11: [&str; 11] = [
     SCHEMA[7],
     SCHEMA[8],
     SCHEMA[9],
+    SCHEMA[10],
     "ALTER TABLE tracks ADD COLUMN test_extra INTEGER",
 ];
 
@@ -143,15 +144,15 @@ fn restart_core(world: &mut Calando) {
     world.restart_core_with(|_| {});
 }
 
-#[when("the core is restarted with a test schema version 11 that adds a column")]
-fn restart_core_schema_11(world: &mut Calando) {
+#[when("the core is restarted with a test schema version 12 that adds a column")]
+fn restart_core_schema_12(world: &mut Calando) {
     // Otherwise the restart upgrades nothing and the scenario cannot fail.
     assert_eq!(
-        TEST_SCHEMA_11.len(),
+        TEST_SCHEMA_12.len(),
         SCHEMA.len() + 1,
         "the test schema is the real one plus one step: add the new real step to it"
     );
-    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_11);
+    world.restart_core_with(|r| r.database.schema = &TEST_SCHEMA_12);
 }
 
 #[given(expr = "the file of {string} is deleted")]
@@ -281,6 +282,12 @@ fn set_aside_version(world: &mut Calando, version: i64) {
 fn rename_music_folder(world: &mut Calando) {
     let folder = world.music_folder.clone().expect("music folder set");
     std::fs::rename(&folder, folder.with_file_name("Music-unplugged")).expect("rename folder");
+}
+
+#[when("the music folder is renamed back")]
+fn rename_music_folder_back(world: &mut Calando) {
+    let folder = world.music_folder.clone().expect("music folder set");
+    std::fs::rename(folder.with_file_name("Music-unplugged"), &folder).expect("rename folder");
 }
 
 #[when(expr = "a copy of the file of {string} is added as {string}")]

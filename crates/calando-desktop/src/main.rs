@@ -1005,6 +1005,8 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 Event::ThumbnailsReady(hashes) => Box::new(move |_| {
                     with_grid(|g| g.thumbnails_ready(&hashes));
                 }),
+                // Shown from step 5.3 on.
+                Event::PlaylistsChanged(_) | Event::PlaylistMade(_) => continue,
                 Event::RecentSearches(list) => Box::new(move |app| {
                     let items: Vec<slint::SharedString> =
                         list.iter().map(|s| s.as_str().into()).collect();
