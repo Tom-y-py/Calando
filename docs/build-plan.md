@@ -374,6 +374,73 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 
 **Done when:** scenarios for each feature pass; an AT-SPI check per screen passes; a playlist survives a track being renamed on disk; `.m3u` export and import of the same playlist gives the same tracks in the same order.
 
+**Steps (approved by the owner 2026-12-28).** Each step is a feature the owner can try, core scenarios first, then its screen and its checks in `tools/ui-check.py`. The review loop of milestones 2 to 4 carries on. The design is `docs/design.md`; a step below names only what it takes from there and what the design leaves open.
+
+**Choices approved with the plan:**
+
+- A track counts as played once half of it, or 4 minutes, has been heard, whichever comes first. One rule for the History list, Home and the play counts, so a skipped track shows up in none of them. Time skipped over by seeking is not heard time.
+- Random order: `fastrand` (small random number generator, already in the dependency tree) becomes a direct dependency of the core.
+- File pickers: `rfd` (opens the desktop's own file window), new. Tried first in step 5.5, because it is not yet known to work well beside Slint; if it does not, stop and ask.
+- Calando opens on Home once Home exists.
+
+### Step 5.1: Shuffle
+
+- **Goal:** shuffle in the core queue; the bottom bar button (Ctrl+S, "Shuffle, on"), Shuffle on the album page and in the card menu.
+- **Scenarios cover:** turning it on shuffles only what is still to come and the current track plays on; "Next from" shows the real order; hand-added tracks still play first; every track plays once before any repeats; turning it off goes back to the list's own order after the current track; repeat All shuffles again for each round; gapless still prepares the right next track; order and setting survive a restart.
+- **Done when:** scenarios and the UI check pass, and an audio check plays across a shuffled boundary.
+
+### Step 5.2: Playlists in the core
+
+- **Goal:** playlists and nested folders in the database (a new schema version), with commands and events. No screen.
+- **Scenarios cover:** create, rename, delete; an empty name refused; add, remove, move and undo the last removal; the same track twice; a track renamed or moved on disk stays in the playlist; a deleted file keeps its row with its last known title and path and works again when it returns; an unplugged music folder empties nothing; moving into folders, never into itself; deleting a folder moves its contents up one level; everything survives a restart; an older database is upgraded without losing anything.
+
+### Step 5.3: Playlist page and sidebar
+
+- **Goal:** the PLAYLISTS tree in the sidebar and the playlist page: cover of four albums, Play and Shuffle, rows, missing rows muted and skipped, reorder by drag and Alt+Up/Down, Delete with Undo, rename in place (F2), Ctrl+N, the `[...]` menu, delete with a question first. The "Date added" column comes too.
+- **UI check:** names of tree items and rows, focus after every edit, Undo within 10 s, rename with Enter and Escape, Back and Forward.
+
+### Step 5.4: Adding to playlists, and folders
+
+- **Goal:** "Add to playlist" in every track and album menu, the "already in" question, dragging tracks onto the sidebar, the folder page, "Move to folder" and dragging playlists into folders. Playlists join search results.
+- **UI check:** the submenu by keyboard only, Skip focused first, a drag onto a playlist and one into a folder.
+
+### Step 5.5: .m3u import and export
+
+- **Goal:** section 8's export and import, with the file pickers.
+- **Scenarios cover:** export then import gives the same tracks in the same order; relative paths inside a music folder and full paths outside it; non-Latin names; Windows-1252 files; matching by path, then by a file name only one track has; unmatched entries kept as missing; web addresses skipped and counted; a name clash becomes "(2)"; a huge or broken file gives an error, not a crash.
+- **Security:** an imported file is untrusted. It only ever names files: nothing outside the library is opened or played because a playlist lists it, and the file size is limited.
+
+### Step 5.6: Play history
+
+- **Goal:** plays stored locally in the database with their time; the History button in the queue panel with the last 50.
+- **Scenarios cover:** the counting rule above, pause and seek included; repeat One counts each round; a moved file keeps its plays; counts for this month, this year and all time with a fixed clock; survives a restart.
+
+### Step 5.7: Library problems view
+
+- **Goal:** section 9's screen on the core of step 2.6, plus the Missing group from playlists: tabs with counts, row menu (Open containing folder, Copy path, Ignore), "Show ignored", live updates, "show" in the status strip opening Failed.
+- **UI check:** a file fixed on disk makes its row go away with focus kept; Ignore moves focus to the next row; a duplicate asks which copy; Missing leads to its playlist.
+
+### Step 5.8: Artist page
+
+- **Goal:** the artist page of section 4, in the core and on screen: photo from `artist.jpg` or initials, Play, Shuffle, "Albums in order", top tracks, Albums, Singles and EPs, Appears on. The scan starts reading the release type tag, so the first start after this step reads every file again once.
+- **Scenarios cover:** the play order with and without plays; a track with several artists on each one's page; sections and their sorting; an artist found only on compilations.
+
+### Step 5.9: Artists everywhere
+
+- **Goal:** the Library's Artists tab, artist results in search, artist names as links in the bottom bar, Now playing and album pages, and "Go to artist" in the menus.
+- **UI check:** each way in, and Back from each.
+
+### Step 5.10: Home
+
+- **Goal:** section 3: quick tiles, Recently played, Recently added, Most played albums and tracks with their time spans, the "Show all" pages, Alt+Home. The folder picker button for an empty library comes with the first start screen in milestone 6; until then the page says where the config file is.
+- **UI check:** arrows between rows, names, empty states, nothing moving while Home is open.
+
+### Step 5.11: Measurements and hand check
+
+- **Measure:** as step 4.11 (100 MB playing after every page, 2% CPU idle), with the new pages, a 5,000-track playlist and 100,000 stored plays added.
+- **Hand check:** the owner, with the keyboard and with Orca, on real music.
+- **Done when:** the milestone's "done when" above is met.
+
 ## Milestone 6: Settings, theme file, shortcuts, EQ, sleep timer
 
 **Goal:** everything configurable is configurable, as `docs/design.md` sections 12, 13 and 15 and `docs/config-format.md` describe.
