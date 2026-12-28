@@ -331,7 +331,7 @@ def check_frame(app):
         b = button(app, name)
         report(f"{name} disabled with an empty queue", b is not None and not enabled(b),
                "missing" if b is None else "")
-    for name in ("Repeat: off", "Mute", "Now playing", "Queue"):
+    for name in ("Shuffle, off", "Repeat: off", "Mute", "Now playing", "Queue"):
         report(f"button {name!r}", button(app, name) is not None)
     report("volume reads 'Volume 100 percent'",
            wait_for(lambda: volume_name(app) == "Volume 100 percent"), repr(volume_name(app)))
@@ -999,6 +999,12 @@ def check_shortcuts(app):
                           if button(app, n)), None))
     report("Ctrl+R cycles Repeat: all, one, off",
            seen == ["Repeat: all", "Repeat: one", "Repeat: off"], str(seen))
+    seen = []
+    for _ in range(2):
+        send(app, "ctrl+s")
+        time.sleep(0.3)
+        seen.append(next((n for n in ("Shuffle, on", "Shuffle, off") if button(app, n)), None))
+    report("Ctrl+S turns shuffle on and off", seen == ["Shuffle, on", "Shuffle, off"], str(seen))
 
 
 def check_end_of_queue(app):
@@ -1258,7 +1264,7 @@ def queue_set_up(app):
     if not open_album(app, ALBUM):
         return False
     focus_region(app, "Main area")
-    for _ in range(3):
+    for _ in range(4):
         send(app, "Tab")
     if not wait_for(lambda: focus_starts(app, "1, Sweep part 1,"), 2):
         return False
@@ -1809,10 +1815,14 @@ def check_grid(app):
 
     send(app, "Menu")
     play_item = wait_for(lambda: find(app, roles={"list item"}, name="Play"), 3)
-    report("the menu key opens the card menu with Play, Add to queue and Album info",
-           play_item is not None and find(app, roles={"list item"}, name="Add to queue") is not None
+    report("the menu key opens the card menu with Play, Shuffle, Add to queue and Album info",
+           play_item is not None and find(app, roles={"list item"}, name="Shuffle") is not None
+           and find(app, roles={"list item"}, name="Add to queue") is not None
            and find(app, roles={"list item"}, name="Album info") is not None
            and focus_name(app) == "Play", repr(focus_name(app)))
+    send(app, "Down")
+    report("Down moves to Shuffle", wait_for(lambda: focus_name(app) == "Shuffle", 2),
+           repr(focus_name(app)))
     send(app, "Down")
     report("Down moves to Add to queue", wait_for(lambda: focus_name(app) == "Add to queue", 2),
            repr(focus_name(app)))
@@ -1854,13 +1864,13 @@ def check_album_page(app):
            str(names))
     report("no disc headers on a one-disc album", find(app, prefix="Disc ") is None)
 
-    order = ["Add to queue", "Album menu", row_name(1)]
+    order = ["Shuffle", "Add to queue", "Album menu", row_name(1)]
     seen = []
     for _ in order:
         send(app, "Tab")
         wait_for(lambda: focus_name(app) != (seen[-1] if seen else "Play"), 2)
         seen.append(focus_name(app))
-    report("Tab order: Play, Add to queue, Album menu, then the track list", seen == order, str(seen))
+    report("Tab order: Play, Shuffle, Add to queue, Album menu, then the track list", seen == order, str(seen))
     send(app, "shift+Tab")
     report("Shift+Tab from the list goes back to the album menu button",
            wait_for(lambda: focus_name(app) == "Album menu", 2), repr(focus_name(app)))
@@ -1911,6 +1921,28 @@ def check_album_page(app):
             if title_becomes(app, f"Sweep part {n}"):
                 played.append(n)
         report("Add to queue queued the whole album in order", played == [1, 2, 3, 4], str(played))
+    shuffle = main_button(app, "Shuffle")
+    if report("the album page's Shuffle button", shuffle is not None):
+        # The album plays already: only a new start puts the position back.
+        for _ in range(3):
+            send(app, "shift+Right")
+        moved = wait_for(lambda: (seek_seconds(app) or 0) >= 15, 2)
+        atspi.do_action(shuffle, *atspi.OPERATE_ACTIONS)
+        report("Shuffle turns shuffle on and plays the album",
+               wait_for(lambda: button(app, "Shuffle, on") is not None, 2)
+               and wait_for(lambda: main_button(app, "Pause") is not None, 2)
+               and (playing_title(app) or "").startswith("Sweep part ")
+               and moved and wait_for(lambda: seek_seconds(app) < 10, 2),
+               f"{playing_title(app)!r} at {seek_seconds(app)} s")
+        send(app, "ctrl+s")
+        report("Ctrl+S turns it off again", wait_for(lambda: button(app, "Shuffle, off") is not None, 2))
+        # In the album's own order again, Next reaches its last track, which later checks expect.
+        for _ in range(3):
+            if title_becomes(app, "Sweep part 4", 1):
+                break
+            atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
+        report("Next then goes on in the album's order to its last track",
+               title_becomes(app, "Sweep part 4"), repr(playing_title(app)))
     pause = main_button(app, "Pause")
     if report("the album's Pause button while it plays", pause is not None):
         atspi.do_action(pause, *atspi.OPERATE_ACTIONS)
@@ -2006,8 +2038,8 @@ def check_dialogs(app):
            wait_for(lambda: dialog(app, "Album info") is None and focus_name(app) == "Album menu", 2),
            repr(focus_name(app)))
     close = None
-    send(app, "shift+Tab")
-    send(app, "shift+Tab")
+    for _ in range(3):
+        send(app, "shift+Tab")
     if wait_for(lambda: focus_name(app) == "Play", 2):
         send(app, "ctrl+i")
         close = wait_for(lambda: dialog(app, "Album info") and button(app, "Close"), 3)
@@ -2338,6 +2370,22 @@ def check_now_playing_tab(app):
            wait_for(lambda: focus_name(app) == "Show queue", 2), repr(focus_name(app)))
     send(app, "Tab")
     report("and Tab still moves on", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
+    album_action(app, "Amber Road", "Add to queue")
+    report("a track added with nothing playing: Next up names it",
+           wait_for(lambda: np_next(app) == "Next up: Amber Road track, Echo Birch", 3), repr(np_next(app)))
+    play = player_button(app, "Play")
+    if report("and Play is enabled", play is not None and wait_for(lambda: enabled(play), 2)):
+        atspi.do_action(play, *atspi.OPERATE_ACTIONS)
+        report("Play starts the added track", title_becomes(app, "Amber Road track"), repr(playing_title(app)))
+        # On to its end, so nothing plays again for the checks that follow.
+        pause_now(app)
+        for _ in range(7):
+            send(app, "shift+Right")
+        atspi.do_action(player_button(app, "Play"), *atspi.OPERATE_ACTIONS)
+        report("at its end Play is disabled again",
+               wait_for(lambda: player_button(app, "Play") is not None
+                        and not enabled(player_button(app, "Play")), 8))
+    back_to_library(app)
     send(app, "F9")
     wait_for(lambda: side_panel(app) is None, 2)
     focus_region(app, "Main area")

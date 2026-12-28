@@ -282,16 +282,16 @@ impl AlbumPage {
         self.play_from(None)
     }
 
-    /// Plays the album from the track of `row`, or from its start; missing files are left out.
+    /// Plays the album from the track of `row`, or the whole of it; missing files are left out.
     fn play_from(&self, row: Option<usize>) -> Option<Command> {
         let album = self.album.as_ref()?;
         let tracks = self.playable();
         let start = match row {
             Some(row) => {
                 let t = album.tracks[(*self.row_track.get(row)?)?];
-                tracks.iter().position(|&x| x == t)?
+                Some(tracks.iter().position(|&x| x == t)?)
             }
-            None => 0,
+            None => None,
         };
         if tracks.is_empty() {
             return None;
@@ -301,6 +301,11 @@ impl AlbumPage {
             tracks,
             start,
         })
+    }
+
+    /// Plays the whole album from any track, once shuffle is on.
+    pub fn play_all(&self) -> Option<Command> {
+        self.play_from(None)
     }
 
     pub fn play_row(&self, row: usize) -> Option<Command> {

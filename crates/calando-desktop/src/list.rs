@@ -160,7 +160,7 @@ impl TrackList {
         (row < rows.order.len()).then(|| Command::PlayList {
             name: "Tracks".to_string(),
             tracks: rows.order.clone(),
-            start: row,
+            start: Some(row),
         })
     }
 

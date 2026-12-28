@@ -479,7 +479,7 @@ fn play_album_track(world: &mut Calando, number: usize, title: String, artist: S
     world.core().handle.send(Command::PlayList {
         name: album.title,
         tracks: album.tracks,
-        start: number - 1,
+        start: Some(number - 1),
     });
 }
 
@@ -490,7 +490,7 @@ fn play_list(world: &mut Calando, a: String, b: String, c: String, name: String)
     core.handle.send(Command::PlayList {
         name,
         tracks,
-        start: 1,
+        start: Some(1),
     });
 }
 

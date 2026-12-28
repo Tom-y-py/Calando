@@ -251,6 +251,7 @@ export component BottomBar inherits Rectangle {
     in property <bool> can-previous;
     in property <bool> can-next;
     in property <string> repeat: "off";
+    in property <bool> shuffle;
     in property <float> position;
     in property <float> length;
     in property <int> volume: 100;
@@ -259,6 +260,7 @@ export component BottomBar inherits Rectangle {
     callback previous;
     callback play-pause;
     callback next;
+    callback toggle-shuffle;
     callback cycle-repeat;
     callback seek(float);
     callback set-volume(int);
@@ -269,7 +271,7 @@ export component BottomBar inherits Rectangle {
         if root.can-play {
             play.focus-it();
         } else {
-            repeat-button.focus-it();
+            shuffle-button.focus-it();
         }
     }
 
@@ -337,7 +339,17 @@ export component BottomBar inherits Rectangle {
                     region: Region.player;
                     clicked => { root.next(); }
                 }
-                repeat-button := IconButton {
+                shuffle-button := IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-shuffle-symbolic.svg");
+                    name: root.shuffle ? "Shuffle, on" : "Shuffle, off";
+                    tip: self.name + " (Ctrl+S)";
+                    active: root.shuffle;
+                    dot: root.shuffle;
+                    region: Region.player;
+                    clicked => { root.toggle-shuffle(); }
+                }
+                IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: root.repeat == "one"
                         ? @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-repeat-song-symbolic.svg")

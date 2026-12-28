@@ -197,11 +197,12 @@ impl QueuePanel {
         self.now
     }
 
-    /// The track Next goes to, for the Now playing tab's Next up; none once stopped, when Next
-    /// is disabled.
+    /// The track Next goes to, for the Now playing tab's Next up; with nothing playing only
+    /// a track that waits in the queue, as Next does not wrap round then.
     pub fn next_up(&self) -> Option<usize> {
         let next = self.view.as_ref()?.next_up?;
-        (self.now.is_some() && next < self.tracks.len()).then_some(next)
+        let waits = !self.added.is_empty() || !self.from.is_empty();
+        ((self.now.is_some() || waits) && next < self.tracks.len()).then_some(next)
     }
 
     /// Enter on Next up plays it: Next goes to exactly that track.

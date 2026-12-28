@@ -388,6 +388,10 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Goal:** shuffle in the core queue; the bottom bar button (Ctrl+S, "Shuffle, on"), Shuffle on the album page and in the card menu.
 - **Scenarios cover:** turning it on shuffles only what is still to come and the current track plays on; "Next from" shows the real order; hand-added tracks still play first; every track plays once before any repeats; turning it off goes back to the list's own order after the current track; repeat All shuffles again for each round; gapless still prepares the right next track; order and setting survive a restart.
 - **Done when:** scenarios and the UI check pass, and an audio check plays across a shuffled boundary.
+- **Done (2026-12-28):** `queue.rs`: the shuffled order is the queue's real order, and each track keeps its place in the list's own order, which comes back when shuffle goes off (moves made while shuffled are forgotten). Repeat All's next round is fixed ahead by a random seed, so "Next up" and the gapless next file are the track that plays; a round never starts with the track that just ended. Database schema version 10 (tests naming it moved from 9 to 10, the test-only schema to 11). Window: the bottom bar button and Ctrl+S, Shuffle on the album page and in both card menus. `shuffle.feature`, 4 of its scenarios with real sound.
+- **Caught in review:** with repeat All, missing files either side of a new round stopped playback; it now stops only when no track left can play.
+- **My choices, to confirm:** with shuffle on, an album's Play starts at any track; on the first track of a shuffled round Previous starts it again, as the round before is not kept.
+- **Also here, approved 2026-12-28:** Play starts the tracks waiting in the queue when nothing is playing; before, it was enabled and did nothing.
 
 ### Step 5.2: Playlists in the core
 

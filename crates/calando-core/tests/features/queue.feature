@@ -314,6 +314,21 @@ Feature: The queue
       And the scan has finished
       Then a Queue changed event has next in queue "Neon Rain" and "Flac"
 
+  Rule: Play starts a waiting queue when nothing is playing
+
+    Background:
+      Given the music folder is "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+
+    Scenario: A track added with nothing playing starts with Play
+      Given I send Add to queue for "Loud"
+      When I send Resume
+      Then within 2 s a Track changed event names "Loud"
+
+    Scenario: With an empty queue Play does nothing
+      When I send Resume
+      Then nothing starts within 1 s
+
   Rule: The queue survives a restart
 
     Scenario: A scan that cannot open the music folder keeps its tracks in the queue

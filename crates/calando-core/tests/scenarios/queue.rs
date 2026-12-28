@@ -19,6 +19,10 @@ pub(crate) struct QueueTest {
     before: Option<PathBuf>,
     /// The Queue changed view the last core step matched, for "it has".
     view: Option<Arc<QueueView>>,
+    /// Every track played to its end, and "Next from" before the last shuffle step.
+    played: Vec<PathBuf>,
+    from_before: Vec<PathBuf>,
+    starts: Vec<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -323,6 +327,7 @@ pub(crate) struct Titled {
     next_from: Vec<String>,
     next_up: Option<String>,
     repeat: Repeat,
+    shuffle: bool,
 }
 
 impl Titled {
@@ -341,6 +346,7 @@ impl Titled {
                 .next_up
                 .map(|n| tracks.get(n).map_or("?".to_string(), |t| t.title.clone())),
             repeat: view.repeat,
+            shuffle: view.shuffle,
         }
     }
 }
@@ -442,4 +448,321 @@ fn music_folder_readable(world: &mut Calando) {
     use std::os::unix::fs::PermissionsExt;
     let folder = world.music_folder.clone().expect("music folder set");
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+// --- Shuffle ---
+
+fn upcoming(world: &Calando) -> Vec<PathBuf> {
+    world.queue.queue.upcoming().to_vec()
+}
+
+fn sorted(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort();
+    paths
+}
+
+fn whole_list(world: &Calando) -> Vec<PathBuf> {
+    world.queue.list.clone().expect("a list was given").1
+}
+
+#[given(regex = r#"^a list "([^"]*)" with 30 tracks$"#)]
+fn a_long_list(world: &mut Calando, name: String) {
+    let list = (1..=30).map(|n| PathBuf::from(format!("T{n}"))).collect();
+    world.queue.list = Some((name, list));
+}
+
+#[given(regex = r"^I turn shuffle (on|off)$")]
+#[when(regex = r"^I turn shuffle (on|off)(?: again)?$")]
+fn turn_shuffle(world: &mut Calando, mode: String) {
+    world.queue.from_before = upcoming(world);
+    world.queue.queue.set_shuffle(mode == "on");
+}
+
+#[when("I play the whole list")]
+fn play_whole(world: &mut Calando) {
+    let (name, list) = world.queue.list.clone().expect("a list was given");
+    world.queue.queue.start(name, list, None);
+}
+
+#[when(expr = "I play the whole list {int} times")]
+fn play_whole_times(world: &mut Calando, times: usize) {
+    for _ in 0..times {
+        play_whole(world);
+        let playing = world.queue.queue.current().expect("it plays").to_path_buf();
+        world.queue.starts.push(playing);
+    }
+}
+
+#[then("it did not start with the same track every time")]
+fn started_anywhere(world: &mut Calando) {
+    let starts: HashSet<_> = world.queue.starts.iter().collect();
+    assert!(starts.len() > 1, "always started with {starts:?}");
+}
+
+#[then(regex = r"^the queue still plays (T\d+|X)$")]
+fn still_plays_it(world: &mut Calando, track: String) {
+    assert_eq!(world.queue.queue.current(), Some(Path::new(&track)));
+}
+
+#[then(regex = r"^next from holds T(\d+) to T(\d+), (in order|out of order)$")]
+fn next_from_range(world: &mut Calando, first: usize, last: usize, order: String) {
+    let want: Vec<_> = (first..=last)
+        .map(|n| PathBuf::from(format!("T{n}")))
+        .collect();
+    let got = upcoming(world);
+    assert_eq!(sorted(got.clone()), sorted(want.clone()));
+    assert_eq!(got == want, order == "in order", "{got:?}");
+}
+
+#[then(regex = r"^next from holds every track but (\S+|the playing one), out of order$")]
+fn next_from_others(world: &mut Calando, but: String) {
+    let but = match but.as_str() {
+        "the playing one" => world.queue.queue.current().expect("it plays").to_path_buf(),
+        track => PathBuf::from(track),
+    };
+    let mut want = whole_list(world);
+    want.retain(|p| *p != but);
+    let got = upcoming(world);
+    assert_eq!(sorted(got.clone()), sorted(want.clone()));
+    assert_ne!(got, want);
+}
+
+#[then("next from is as it was")]
+fn next_from_unchanged(world: &mut Calando) {
+    assert_eq!(upcoming(world), world.queue.from_before);
+}
+
+/// Plays on to the end of the queue, or for one round of the list under repeat All.
+#[when("every track has played to its end")]
+fn all_played(world: &mut Calando) {
+    let count = world.queue.queue.from.len();
+    world.queue.played.clear();
+    for _ in 0..count {
+        let playing = world.queue.queue.current().expect("it plays").to_path_buf();
+        world.queue.played.push(playing);
+        world.queue.queue.advance(true);
+    }
+}
+
+#[then("each of the 30 tracks played once")]
+fn each_played_once(world: &mut Calando) {
+    let played = sorted(world.queue.played.clone());
+    assert_eq!(played, sorted(whole_list(world)));
+}
+
+#[then(regex = r"^(\S+) played (\d+) times$")]
+fn played_times(world: &mut Calando, track: String, times: usize) {
+    let played = &world.queue.played;
+    let count = played.iter().filter(|p| **p == Path::new(&track)).count();
+    assert_eq!(count, times, "{played:?}");
+}
+
+#[then("a new round of all 30 tracks starts, in another order")]
+fn new_round(world: &mut Calando) {
+    let round = world.queue.queue.from.clone();
+    assert_eq!(world.queue.queue.at, Some(0));
+    assert_eq!(sorted(round.clone()), sorted(whole_list(world)));
+    assert_ne!(round, world.queue.played);
+    assert_ne!(round, whole_list(world));
+}
+
+#[then(regex = r"^for (\d+) tracks?, next up is the track that then plays$")]
+fn next_up_plays(world: &mut Calando, count: usize) {
+    let queue = &mut world.queue.queue;
+    for i in 0..count {
+        let next = queue.next_up().map(Path::to_path_buf);
+        assert!(next.is_some());
+        assert_eq!(queue.peek(), next.as_deref());
+        assert_eq!(queue.advance(i % 2 == 0), next);
+    }
+}
+
+#[given(regex = r#"^I remove (T\d+) from "Next from"$"#)]
+fn remove_named(world: &mut Calando, track: String) {
+    let index = place_of(world, &track);
+    assert!(world.queue.queue.remove(QueuePart::NextFrom, index));
+}
+
+#[given(regex = r#"^I move (T\d+) from "Next from" to "Next in queue"$"#)]
+fn move_named(world: &mut Calando, track: String) {
+    let index = place_of(world, &track);
+    assert!(world.queue.queue.move_to_queue(index, 0));
+}
+
+fn place_of(world: &Calando, track: &str) -> usize {
+    (world.queue.queue.upcoming().iter())
+        .position(|p| p == Path::new(track))
+        .expect("the track is in Next from")
+}
+
+#[given(regex = r"^I send Shuffle (on|off)$")]
+#[when(regex = r"^I send Shuffle (on|off)$")]
+fn send_shuffle(world: &mut Calando, mode: String) {
+    send(world, Command::SetShuffle(mode == "on"));
+}
+
+#[then(regex = r"^a Queue changed event has shuffle (on|off)$")]
+fn event_shuffle(world: &mut Calando, mode: String) {
+    queue_event(world, &format!("shuffle {mode}"), |q| {
+        q.shuffle == (mode == "on")
+    });
+}
+
+#[then(regex = r"^it has shuffle (on|off)$")]
+fn it_has_shuffle(world: &mut Calando, mode: String) {
+    let view = world.queue.view.as_ref().expect("a view was matched");
+    assert_eq!(view.shuffle, mode == "on");
+}
+
+#[given(regex = r#"^I jump to (T\d+) in "Next from"$"#)]
+fn jump_named(world: &mut Calando, track: String) {
+    let index = place_of(world, &track);
+    world.queue.queue.jump(QueuePart::NextFrom, index);
+}
+
+#[given("I play on to the last track of the round")]
+fn play_to_last(world: &mut Calando) {
+    while !world.queue.queue.upcoming().is_empty() {
+        world.queue.queue.advance(true);
+    }
+}
+
+#[when(regex = r#"^\S+ and every track in "Next from" have played to their end$"#)]
+fn rest_played(world: &mut Calando) {
+    play_to_last(world);
+    world.queue.played = world.queue.queue.from.clone();
+    world.queue.queue.advance(true);
+}
+
+#[then("next from holds the tracks after the playing one in the list, in order")]
+fn next_from_after_playing(world: &mut Calando) {
+    let list = whole_list(world);
+    let playing = world.queue.queue.current().expect("it plays");
+    let at = list.iter().position(|p| p == playing).expect("in the list");
+    assert_eq!(upcoming(world), list[at + 1..]);
+}
+
+#[then(regex = r"^next from holds every track but the playing one and (T\d+)$")]
+fn next_from_without(world: &mut Calando, gone: String) {
+    let playing = world.queue.queue.current().expect("it plays").to_path_buf();
+    let mut want = whole_list(world);
+    want.retain(|p| *p != playing && p != Path::new(&gone));
+    assert_eq!(sorted(upcoming(world)), sorted(want));
+}
+
+#[then("for 100 rounds, no track plays twice in a row and each round holds A, B, C")]
+fn rounds_differ(world: &mut Calando) {
+    let mut last = None;
+    for _ in 0..100 {
+        all_played(world);
+        let played = &world.queue.played;
+        assert_eq!(sorted(played.clone()), paths("A, B, C"));
+        assert_ne!(played.first(), last.as_ref());
+        last = played.last().cloned();
+    }
+}
+
+#[when(expr = "I play the whole album {string} by {string} {int} times")]
+fn play_whole_album(world: &mut Calando, title: String, artist: String, times: usize) {
+    let album = world.album_named(&title, Some(&artist));
+    for _ in 0..times {
+        send(
+            world,
+            Command::PlayList {
+                name: album.title.clone(),
+                tracks: album.tracks.clone(),
+                start: None,
+            },
+        );
+        let rest = album.tracks.len() - 1;
+        queue_event(world, "a new start", |q| q.next_from.len() == rest);
+        let view = world.queue.view.clone().expect("matched");
+        let playing = view.playing.expect("it plays");
+        let path = world.core().tracks[playing].path.clone();
+        world.queue.starts.push(path);
+    }
+}
+
+#[when("I note the tracks coming next")]
+fn note_next(world: &mut Calando) {
+    queue_event(world, "tracks to come", |q| q.next_from.len() > 10);
+    world.queue.from_before = shown_next(world);
+}
+
+#[then("a Queue changed event has the noted tracks next, in the same order")]
+fn noted_next(world: &mut Calando) {
+    queue_event(world, "tracks to come", |q| q.next_from.len() > 10);
+    // With a sound output the track plays, so the queue may have moved on by a track or two.
+    let (now, noted) = (shown_next(world), &world.queue.from_before);
+    assert!(
+        noted.ends_with(&now) && noted.len() - now.len() <= 2,
+        "{now:?}\nnoted: {noted:?}"
+    );
+}
+
+fn shown_next(world: &mut Calando) -> Vec<PathBuf> {
+    let view = world.queue.view.clone().expect("matched");
+    let tracks = &world.core().tracks;
+    let paths = view.next_from.iter().map(|&n| tracks[n].path.clone());
+    paths.collect()
+}
+
+#[then(expr = "for the next {int} tracks, the track that was next up starts within {int} s")]
+fn next_up_starts(world: &mut Calando, count: usize, secs: u64) {
+    let core = world.core();
+    let first = core.wait_for(Duration::from_secs(2), |e| {
+        matches!(e, Event::TrackChanged(_))
+    });
+    assert!(first.is_some(), "the first track starts");
+    for _ in 0..count {
+        core.wait_for(Duration::from_secs(1), |e| {
+            matches!(e, Event::QueueChanged(_))
+        });
+        let next = core.queues_seen.last().and_then(|q| q.next_up);
+        assert!(next.is_some());
+        let started = core.wait_for(Duration::from_secs(secs), |e| {
+            matches!(e, Event::TrackChanged(_))
+        });
+        assert_eq!(started, next.map(Event::TrackChanged));
+    }
+}
+
+#[then(expr = "within {int} s {string} has started {int} times and playback has not stopped")]
+fn started_times(world: &mut Calando, secs: u64, title: String, times: usize) {
+    let core = world.core();
+    let number = core.number(&title);
+    let until = Instant::now() + Duration::from_secs(secs);
+    for n in 1..=times {
+        let left = until.saturating_duration_since(Instant::now());
+        let event = core.wait_for(left, |e| {
+            *e == Event::TrackChanged(number) || *e == Event::Stopped
+        });
+        assert_eq!(event, Some(Event::TrackChanged(number)), "start {n}");
+    }
+}
+
+#[then(expr = "within {int} s an error event says {string} after the skipped files")]
+fn stopped_after_skips(world: &mut Calando, secs: u64, message: String) {
+    let event = world.core().wait_for(
+        Duration::from_secs(secs),
+        |e| matches!(e, Event::Error(m) if *m == message),
+    );
+    assert!(event.is_some());
+}
+
+#[then("a Queue changed event has the rest of the library next, in its own order")]
+fn rest_of_library(world: &mut Calando) {
+    queue_event(world, "shuffle off", |q| !q.shuffle);
+    let view = world.queue.view.clone().expect("matched");
+    let playing = view.playing.expect("a playing track");
+    let rest: Vec<usize> = (playing + 1..world.core().tracks.len()).collect();
+    assert_eq!(view.next_from, rest);
+}
+
+#[then(expr = "nothing starts within {int} s")]
+fn nothing_starts(world: &mut Calando, secs: u64) {
+    let started = world.core().wait_for(Duration::from_secs(secs), |e| {
+        matches!(e, Event::TrackChanged(_) | Event::Playing)
+    });
+    assert_eq!(started, None);
 }

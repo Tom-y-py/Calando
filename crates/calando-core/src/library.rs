@@ -112,6 +112,11 @@ pub const SCHEMA: &[&str] = &[
         text TEXT NOT NULL
     );
 ",
+    // With shuffle on, a "Next from" track also keeps its place in the list's own order.
+    "
+    ALTER TABLE queue_tracks ADD COLUMN list_place INTEGER;
+    ALTER TABLE queue_state ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -458,20 +463,30 @@ const FROM: &str = "from";
 
 fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
     let mut queue = Queue::default();
-    let mut rows = db.prepare("SELECT part, path FROM queue_tracks ORDER BY part, place")?;
+    let mut rows =
+        db.prepare("SELECT part, path, list_place FROM queue_tracks ORDER BY part, place")?;
     let rows = rows.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, path_from_bytes(row.get(1)?)))
+        Ok((
+            row.get::<_, String>(0)?,
+            path_from_bytes(row.get(1)?),
+            row.get::<_, Option<i64>>(2)?,
+        ))
     })?;
     for row in rows {
         match row? {
-            (part, path) if part == ADDED => queue.added.push(path),
-            (part, path) if part == FROM => queue.from.push(path),
+            (part, path, _) if part == ADDED => queue.added.push(path),
+            (part, path, place) if part == FROM => {
+                queue.from.push(path);
+                queue
+                    .places
+                    .extend(place.and_then(|p| usize::try_from(p).ok()));
+            }
             _ => {}
         }
     }
     let state = db
         .query_row(
-            "SELECT from_name, at, playing_added, playing, position_ns, repeat
+            "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle
              FROM queue_state",
             [],
             |row| {
@@ -482,11 +497,12 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
                     row.get::<_, bool>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, bool>(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((from_name, at, added, playing, position_ns, repeat)) = state else {
+    let Some((from_name, at, added, playing, position_ns, repeat, shuffle)) = state else {
         return Ok((queue, Duration::ZERO));
     };
     queue.from_name = from_name;
@@ -499,6 +515,15 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
         (true, None) => queue.at.map(|_| Playing::FromList),
     };
     queue.repeat = Repeat::from_name(&repeat).unwrap_or_default();
+    queue.shuffle = shuffle;
+    if !shuffle {
+        queue.places.clear();
+    } else {
+        if queue.places.len() != queue.from.len() {
+            queue.places = (0..queue.from.len()).collect();
+        }
+        queue.next_round = fastrand::u64(..);
+    }
     Ok((queue, Duration::from_nanos(position_ns.max(0) as u64)))
 }
 
@@ -511,11 +536,15 @@ fn write_queue(
     let t = db.transaction()?;
     if lists {
         t.execute("DELETE FROM queue_tracks", [])?;
-        let mut add = t.prepare("INSERT INTO queue_tracks (part, place, path) VALUES (?, ?, ?)")?;
-        for (part, paths) in [(ADDED, &queue.added), (FROM, &queue.from)] {
-            for (place, path) in paths.iter().enumerate() {
-                add.execute(params![part, place as i64, path_bytes(path)])?;
-            }
+        let mut add = t.prepare(
+            "INSERT INTO queue_tracks (part, place, path, list_place) VALUES (?, ?, ?, ?)",
+        )?;
+        for (place, path) in queue.added.iter().enumerate() {
+            add.execute(params![ADDED, place as i64, path_bytes(path), None::<i64>])?;
+        }
+        for (place, path) in queue.from.iter().enumerate() {
+            let list_place = queue.places.get(place).map(|&p| p as i64);
+            add.execute(params![FROM, place as i64, path_bytes(path), list_place])?;
         }
     }
     let added = match &queue.playing {
@@ -524,8 +553,8 @@ fn write_queue(
     };
     t.execute(
         "INSERT OR REPLACE INTO queue_state
-         (only_row, from_name, at, playing_added, playing, position_ns, repeat)
-         VALUES (1, ?, ?, ?, ?, ?, ?)",
+         (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
         params![
             queue.from_name,
             queue.at.map(|at| at as i64),
@@ -533,6 +562,7 @@ fn write_queue(
             queue.playing.is_some(),
             position.as_nanos().min(i64::MAX as u128) as i64,
             queue.repeat.name(),
+            queue.shuffle,
         ],
     )?;
     t.commit()

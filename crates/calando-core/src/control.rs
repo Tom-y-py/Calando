@@ -41,19 +41,21 @@ pub enum Command {
     Scan,
     Play(usize),
     /// Plays `tracks` (track list numbers) from the one at `start`, the rest becoming "Next
-    /// from" under `name`: an album's title, "Tracks", "Search results".
+    /// from" under `name`: an album's title, "Tracks", "Search results". Without a `start` the
+    /// whole list plays: from its first track, or from any with shuffle on.
     PlayList {
         name: String,
         tracks: Vec<usize>,
-        start: usize,
+        start: Option<usize>,
     },
     Pause,
+    /// Goes on with a paused track; with nothing playing, starts the tracks waiting in the queue.
     Resume,
     Next,
     /// Goes back a track, or starts the track again once it has played 3 s.
     Previous,
     Seek(Duration),
-    /// Adds tracks to the end of "Next in queue".
+    /// Adds tracks to the start of "Next in queue", in this order.
     AddToQueue(Vec<usize>),
     /// Removes track `index` of a part, counted from 0.
     RemoveFromQueue(QueuePart, usize),
@@ -74,6 +76,7 @@ pub enum Command {
     /// Plays track `index` of a part, skipping the ones before it in that part.
     JumpTo(QueuePart, usize),
     SetRepeat(Repeat),
+    SetShuffle(bool),
     /// Percent, 0 to 100; more counts as 100.
     SetVolume(u8),
     /// Silences the sound and keeps the volume, or brings it back.
@@ -171,6 +174,7 @@ pub struct QueueView {
     /// first track, which `next_from` does not show.
     pub next_up: Option<usize>,
     pub repeat: Repeat,
+    pub shuffle: bool,
 }
 
 /// Where the thumbnail of the art with this hash is, in the art cache given to `start`; the
@@ -331,7 +335,7 @@ struct Core {
     /// track comes back paused, and Resume opens it at `position`.
     loaded: bool,
     /// The queue's track lists as last stored, so unchanged lists are not written again.
-    saved_lists: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    saved_lists: Option<(Vec<PathBuf>, Vec<PathBuf>, Vec<usize>)>,
     /// Each track's number in `tracks`, by path.
     numbers: HashMap<PathBuf, usize>,
     /// A queue save failed and was reported; the next failures are not.
@@ -571,6 +575,7 @@ impl Core {
             next_from_places,
             next_up: self.queue.next_up().and_then(|p| self.number_of(p)),
             repeat: self.queue.repeat,
+            shuffle: self.queue.shuffle,
         })));
     }
 
@@ -598,15 +603,19 @@ impl Core {
         }
         self.store_volume();
         self.store_recent_searches();
-        let lists = (&self.queue.added, &self.queue.from);
+        let lists = (&self.queue.added, &self.queue.from, &self.queue.places);
         let changed = self
             .saved_lists
             .as_ref()
-            .is_none_or(|(a, f)| (a, f) != lists);
+            .is_none_or(|(a, f, p)| (a, f, p) != lists);
         match (self.database).save_queue(&self.queue, self.position, changed) {
             Ok(()) => {
                 if changed {
-                    self.saved_lists = Some((self.queue.added.clone(), self.queue.from.clone()));
+                    self.saved_lists = Some((
+                        self.queue.added.clone(),
+                        self.queue.from.clone(),
+                        self.queue.places.clone(),
+                    ));
                 }
                 self.queue_unsaved = false;
             }
@@ -646,8 +655,9 @@ impl Core {
                     .iter()
                     .map(|&n| self.tracks.get(n).map(|t| t.path.clone()))
                     .collect();
-                let Some(list) = list.filter(|list| start < list.len()) else {
-                    self.send(Event::Error(format!("There is no track {start} in {name}")));
+                let first = start.unwrap_or(0);
+                let Some(list) = list.filter(|list| first < list.len()) else {
+                    self.send(Event::Error(format!("There is no track {first} in {name}")));
                     return;
                 };
                 if let Some(path) = self.queue.start(name, list, start) {
@@ -671,6 +681,11 @@ impl Core {
                     } else if let Some(path) = self.queue.current().map(Path::to_path_buf) {
                         self.play_at(&path, self.position);
                     }
+                } else if self.state == State::Stopped
+                    && !self.starting
+                    && let Some(path) = self.queue.advance(false)
+                {
+                    self.play(&path);
                 }
             }
             Command::Next => {
@@ -729,6 +744,11 @@ impl Core {
             Command::SetRepeat(repeat) => {
                 self.queue.repeat = repeat;
                 self.queue_changed();
+            }
+            Command::SetShuffle(on) => {
+                if self.queue.set_shuffle(on) {
+                    self.queue_changed();
+                }
             }
             Command::SetVolume(volume) => {
                 self.volume = volume.min(100);
@@ -1093,16 +1113,25 @@ impl Core {
                     None => self.stop_at_end(),
                 }
             }
-            PlayerEvent::Finished => match self.queue.advance(true) {
-                Some(path) if self.skipped.contains(&path) => {
-                    self.stop_at_end();
-                    self.send(Event::Error(
-                        "Stopped: no track in the queue could be played".to_string(),
-                    ));
+            PlayerEvent::Finished => {
+                let mut next = self.queue.advance(true);
+                while let Some(path) = &next
+                    && self.skipped.contains(path)
+                {
+                    if !self.queue.goes_on_past(&self.skipped) {
+                        self.stop_at_end();
+                        self.send(Event::Error(
+                            "Stopped: no track in the queue could be played".to_string(),
+                        ));
+                        return;
+                    }
+                    next = self.queue.advance(true);
                 }
-                Some(path) => self.play(&path),
-                None => self.stop_at_end(),
-            },
+                match next {
+                    Some(path) => self.play(&path),
+                    None => self.stop_at_end(),
+                }
+            }
             PlayerEvent::Unplayable { path, problem } => {
                 self.send(Event::Error(skipped_message(&path, problem)));
                 // A damaged file played its first part, so it can come round again.

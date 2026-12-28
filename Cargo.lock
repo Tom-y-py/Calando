@@ -756,6 +756,7 @@ dependencies = [
  "cpal",
  "cucumber",
  "encoding_rs",
+ "fastrand",
  "futures",
  "image",
  "lofty",

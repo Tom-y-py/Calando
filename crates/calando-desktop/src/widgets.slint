@@ -41,8 +41,10 @@ export component IconButton inherits Rectangle {
     // A toggle that shows pressed while on, such as the side panel's buttons.
     in property <bool> checkable;
     in property <bool> checked;
-    // Accent colour, for a mode that is on (Repeat).
+    // Accent colour, for a mode that is on (Repeat, Shuffle).
     in property <bool> active;
+    // A small dot under the icon, so a mode that is on shows by more than its colour (Shuffle).
+    in property <bool> dot;
     // Dark icon on an accent background (Play).
     in property <bool> on-accent;
     in property <string> badge;
@@ -65,6 +67,15 @@ export component IconButton inherits Rectangle {
         width: Theme.icon;
         height: Theme.icon;
         accessible-role: none;
+    }
+
+    if root.dot: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 2px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
     }
 
     if root.badge != "": Text {

@@ -76,6 +76,7 @@ export component AppWindow inherits Window {
     in property <bool> can-previous;
     in property <bool> can-next;
     in property <string> repeat: "off";
+    in property <bool> shuffle;
     in property <float> length;
     in property <float> position;
     in property <int> volume: 100;
@@ -89,11 +90,13 @@ export component AppWindow inherits Window {
     in property <bool> can-back;
     in property <bool> can-forward;
     callback play-album(int);
+    callback shuffle-album(int);
     callback add-album(int);
     callback open-album(int);
     callback card-info(int);
     callback open-library;
     callback album-play-pause;
+    callback album-shuffle;
     callback album-add;
     callback album-info;
     callback play-track(int);
@@ -111,6 +114,7 @@ export component AppWindow inherits Window {
     callback play-pause;
     callback previous;
     callback next;
+    callback toggle-shuffle;
     callback cycle-repeat;
     callback seek(float);
     callback set-volume(int);
@@ -131,6 +135,7 @@ export component AppWindow inherits Window {
     callback search-play-top;
     callback search-open-card(int);
     callback search-play-card(int);
+    callback search-shuffle-card(int);
     callback search-add-card(int);
     callback search-card-info(int);
     callback search-rows-shown(int, int);
@@ -477,6 +482,10 @@ export component AppWindow inherits Window {
                     root.toggle-mute();
                     return accept;
                 }
+                if e.text == "s" {
+                    root.toggle-shuffle();
+                    return accept;
+                }
                 if e.text == "r" {
                     root.cycle-repeat();
                     return accept;
@@ -637,6 +646,7 @@ export component AppWindow inherits Window {
                         sort: root.sort;
                         open(pos) => { root.open-album(pos); }
                         play(pos) => { root.play-album(pos); }
+                        shuffle(pos) => { root.shuffle-album(pos); }
                         add-to-queue(pos) => { root.add-album(pos); }
                         info(pos) => { root.card-info(pos); }
                         set-sort(name) => { root.set-sort(name); }
@@ -678,6 +688,7 @@ export component AppWindow inherits Window {
                         play-top => { root.search-play-top(); }
                         open-card(pos) => { root.search-open-card(pos); }
                         play-card(pos) => { root.search-play-card(pos); }
+                        shuffle-card(pos) => { root.search-shuffle-card(pos); }
                         add-card(pos) => { root.search-add-card(pos); }
                         card-info(pos) => { root.search-card-info(pos); }
                         rows-shown(first, last) => { root.search-rows-shown(first, last); }
@@ -697,6 +708,7 @@ export component AppWindow inherits Window {
                         has-current: root.album-has-current;
                         playing: root.playing;
                         play-pause => { root.album-play-pause(); }
+                        shuffle => { root.album-shuffle(); }
                         add-to-queue => { root.album-add(); }
                         album-info => { root.album-info(); }
                         play-track(i) => { root.play-track(i); }
@@ -764,6 +776,7 @@ export component AppWindow inherits Window {
                 can-previous: root.can-previous;
                 can-next: root.can-next;
                 repeat: root.repeat;
+                shuffle: root.shuffle;
                 position: root.position;
                 length: root.length;
                 volume: root.volume;
@@ -772,6 +785,7 @@ export component AppWindow inherits Window {
                 previous => { root.previous(); }
                 play-pause => { root.play-pause(); }
                 next => { root.next(); }
+                toggle-shuffle => { root.toggle-shuffle(); }
                 cycle-repeat => { root.cycle-repeat(); }
                 seek(v) => { root.seek(v); }
                 set-volume(v) => { root.set-volume(v); }

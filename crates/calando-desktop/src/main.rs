@@ -110,6 +110,11 @@ fn main() -> Result<(), slint::PlatformError> {
             c.send(command);
         }
     });
+    let c = core.clone();
+    app.on_shuffle_album(move |pos| {
+        let command = with_grid(|g| g.play(Cards::Library, pos as usize)).flatten();
+        play_shuffled(&c, command);
+    });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_add_album(move |pos| {
         if let Some(command) = with_grid(|g| g.add_to_queue(Cards::Library, pos as usize)).flatten()
@@ -171,6 +176,8 @@ fn main() -> Result<(), slint::PlatformError> {
             c.send(command);
         }
     });
+    let c = core.clone();
+    app.on_album_shuffle(move || play_shuffled(&c, with_album(|a| a.play_all()).flatten()));
     let (c, w) = (core.clone(), app.as_weak());
     app.on_album_add(move || {
         if let Some(command) = with_album(|a| a.add_all()).flatten() {
@@ -244,6 +251,8 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         c.send(Command::SetRepeat(next));
     });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_toggle_shuffle(move || c.send(Command::SetShuffle(!w.unwrap().get_shuffle())));
     let c = core.clone();
     app.on_set_volume(move |volume| c.send(Command::SetVolume(volume.clamp(0, 100) as u8)));
     let (c, w) = (core.clone(), app.as_weak());
@@ -550,6 +559,11 @@ fn connect_search(app: &AppWindow, core: &Rc<control::CoreHandle>) {
             c.send(command);
         }
     });
+    let c = core.clone();
+    app.on_search_shuffle_card(move |pos| {
+        let command = with_grid(|g| g.play(Cards::Search, pos as usize)).flatten();
+        play_shuffled(&c, command);
+    });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_search_add_card(move |pos| {
         if let Some(command) = with_grid(|g| g.add_to_queue(Cards::Search, pos as usize)).flatten()
@@ -765,6 +779,14 @@ fn library_visit(app: &AppWindow) -> Visit<Page> {
         page: Page::Library(tab),
         focus,
         scroll,
+    }
+}
+
+/// The Shuffle buttons turn shuffle on and leave it on (docs/design.md section 14).
+fn play_shuffled(core: &control::CoreHandle, play: Option<Command>) {
+    if let Some(play) = play {
+        core.send(Command::SetShuffle(true));
+        core.send(play);
     }
 }
 
@@ -1048,15 +1070,16 @@ fn window_title(track: &Track) -> String {
 }
 
 /// Previous, Play and Next are disabled with an empty queue; Next also at the end of the queue,
-/// where the core does not go on unless repeat is All (docs/design.md section 14). Once stopped
-/// they stay disabled until a track is played: the core's Resume acts only when paused.
+/// where the core does not go on unless repeat is All (docs/design.md section 14).
+/// With nothing playing, Play and Next start the tracks waiting in the queue.
 fn show_queue(app: &AppWindow, queue: &QueueView, stopped: bool) {
     let has_current = !stopped && queue.playing.is_some();
-    let more = !stopped && (!queue.next_in_queue.is_empty() || !queue.next_from.is_empty());
+    let more = !queue.next_in_queue.is_empty() || !queue.next_from.is_empty();
     app.set_can_play(has_current || more);
     app.set_can_previous(has_current);
     app.set_can_next(more || (has_current && queue.repeat == Repeat::All));
     app.set_repeat(repeat_name(queue.repeat).into());
+    app.set_shuffle(queue.shuffle);
 }
 
 fn repeat_name(repeat: Repeat) -> &'static str {

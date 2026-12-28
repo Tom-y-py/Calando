@@ -30,6 +30,7 @@ chardetng = "1.0.0"
 # Native PipeWire output (libpipewire-0.3-dev and libclang-dev to build); ALSA when PipeWire is not running.
 cpal = { version = "0.18", features = ["pipewire"] }
 encoding_rs = "0.8.44"
+fastrand = "2.5.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.26.0"
 notify = { version = "9.0.1", default-features = false }

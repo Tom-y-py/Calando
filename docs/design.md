@@ -738,7 +738,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 **Bottom bar**
 
 - **Track info:** the art and album name open the album, the artist opens the artist page. A cut-off title shows the full text in a tooltip. Screen reader: one group, "Now playing: Take On Me by a-ha, from Best of the 80s", holding the links "Go to album Best of the 80s" and "Go to artist a-ha". With nothing playing: "Nothing playing" in muted text.
-- **Previous, Play/Pause, Next:** the play icon turns into pause and its name changes with it. All three are disabled with an empty queue; Next is disabled at the end of the queue with repeat off.
+- **Previous, Play/Pause, Next:** the play icon turns into pause and its name changes with it. All three are disabled with an empty queue. With nothing playing but tracks waiting in the queue, Play starts them (owner's choice, 2026-12-28). Next is disabled at the end of the queue with repeat off.
 - **Shuffle:** on shows the accent colour and a small dot underneath; "Shuffle, on".
 - **Repeat:** a click cycles Off, All, One; One adds a "1" badge to the icon. A button rather than a toggle because it has three states: "Repeat: all".
 - **Seek bar:** a click jumps there; hover shows the time under the mouse. While dragging, the time label follows and the jump happens on release. Why: seeking on every pixel of a drag stutters. Keys: Left and Right 5 s, Home and End to start and end. Screen reader: "1:23 of 4:56". The mouse wheel does not seek, so scrolling past it never jumps in a song.
@@ -777,7 +777,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Album page**
 
-- **Play** starts at track 1, following the shuffle setting. While this album is playing it turns into Pause, and its name changes with it.
+- **Play** starts at track 1, or at any track with shuffle on. While this album is playing it turns into Pause, and its name changes with it.
 - **Shuffle** turns shuffle on and starts playing. Spotify's model, known to people switching.
 - **Add to queue** adds the whole album to the start of "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
 - **Track rows:** on hover the number turns into a play icon. One click selects, double-click or Enter plays. Artist names in rows link to the artist page; "Various artists" is plain text.

@@ -433,6 +433,7 @@ export component SearchPage inherits Rectangle {
     callback play-top;
     callback open-card(int);
     callback play-card(int);
+    callback shuffle-card(int);
     callback add-card(int);
     callback card-info(int);
     // Track rows `first` to `last` are on screen: their art is wanted.
@@ -1059,6 +1060,7 @@ export component SearchPage inherits Rectangle {
                     count: root.album-count;
                     open(pos) => { root.entered(); root.open-card(pos); }
                     play(pos) => { root.entered(); root.play-card(pos); }
+                    shuffle(pos) => { root.entered(); root.shuffle-card(pos); }
                     add-to-queue(pos) => { root.add-card(pos); }
                     info(pos) => { root.card-info(pos); }
                     rows-shown(first, last) => { root.cards-shown(first, last); }
@@ -1132,9 +1134,25 @@ export component SearchPage inherits Rectangle {
                     cancelled => { card-menu.close(); }
                     moved(step) => {
                         if step > 0 {
-                            card-add.focus-it();
+                            card-shuffle.focus-it();
                         } else {
                             card-info-item.focus-it();
+                        }
+                    }
+                }
+                card-shuffle := MenuItem {
+                    text: "Shuffle";
+                    first: false;
+                    activated => {
+                        card-menu.close();
+                        root.shuffle-card(root.menu-card);
+                    }
+                    cancelled => { card-menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            card-add.focus-it();
+                        } else {
+                            card-play.focus-it();
                         }
                     }
                 }
@@ -1150,7 +1168,7 @@ export component SearchPage inherits Rectangle {
                         if step > 0 {
                             card-info-item.focus-it();
                         } else {
-                            card-play.focus-it();
+                            card-shuffle.focus-it();
                         }
                     }
                 }

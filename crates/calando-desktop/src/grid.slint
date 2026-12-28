@@ -269,6 +269,7 @@ export component AlbumGrid inherits Rectangle {
     out property <bool> menu-open: card-menu.is-open || sort-menu.is-open;
     out property <int> columns: max(1, floor((list.visible-width - 2 * Theme.s4 + root.gap) / (root.card-width + root.gap)));
     callback play(int);
+    callback shuffle(int);
     callback open(int);
     callback add-to-queue(int);
     callback info(int);
@@ -564,12 +565,22 @@ export component AlbumGrid inherits Rectangle {
                         root.play(root.menu-pos);
                     }
                     cancelled => { card-menu.close(); }
-                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-info.focus-it(); } }
+                    moved(step) => { if step > 0 { menu-shuffle.focus-it(); } else { menu-info.focus-it(); } }
+                }
+                menu-shuffle := MenuItem {
+                    text: "Shuffle";
+                    first: false;
+                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-play.focus-it(); } }
+                    activated => {
+                        card-menu.close();
+                        root.shuffle(root.menu-pos);
+                    }
+                    cancelled => { card-menu.close(); }
                 }
                 menu-add := MenuItem {
                     text: "Add to queue";
                     first: false;
-                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-play.focus-it(); } }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-shuffle.focus-it(); } }
                     activated => {
                         card-menu.close();
                         root.add-to-queue(root.menu-pos);

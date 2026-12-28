@@ -21,6 +21,12 @@ pub struct Queue {
     pub at: Option<usize>,
     pub playing: Option<Playing>,
     pub repeat: Repeat,
+    pub shuffle: bool,
+    /// With shuffle on, where each track of `from` stands in the list's own order; else empty.
+    pub places: Vec<usize>,
+    /// The random seed of repeat All's next shuffled round. Fixed ahead, so the track named
+    /// as next, and made ready by the player, is the one that plays.
+    pub next_round: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,16 +61,76 @@ impl Queue {
         &self.from[start..]
     }
 
-    /// Plays track `index` of a new list. Hand-added tracks stay.
-    pub fn start(&mut self, name: String, list: Vec<PathBuf>, index: usize) -> Option<PathBuf> {
-        if index >= list.len() {
+    /// Plays track `index` of a new list, or with none the whole list: from its first track,
+    /// or from any with shuffle on. Hand-added tracks stay.
+    pub fn start(
+        &mut self,
+        name: String,
+        list: Vec<PathBuf>,
+        index: impl Into<Option<usize>>,
+    ) -> Option<PathBuf> {
+        let index = index.into();
+        if index.unwrap_or(0) >= list.len() {
             return None;
         }
         self.from_name = name;
         self.from = list;
-        self.at = Some(index);
+        self.places.clear();
+        self.at = Some(index.unwrap_or(0));
         self.playing = Some(Playing::FromList);
+        if self.shuffle {
+            let mut order: Vec<usize> = (0..self.from.len()).collect();
+            fastrand::shuffle(&mut order);
+            if let Some(first) = order.iter().position(|&i| Some(i) == index) {
+                order.swap(0, first);
+            }
+            self.places = (0..self.from.len()).collect();
+            self.arrange(&order);
+            self.at = Some(0);
+            self.next_round = fastrand::u64(..);
+        }
         self.current().map(Path::to_path_buf)
+    }
+
+    /// On shuffles the list tracks still to come; off goes on after the last list track in the
+    /// list's own order. False if it was so already.
+    pub fn set_shuffle(&mut self, on: bool) -> bool {
+        if on == self.shuffle {
+            return false;
+        }
+        self.shuffle = on;
+        let mut order: Vec<usize> = (0..self.from.len()).collect();
+        if on {
+            self.places = order.clone();
+            let start = self.from.len() - self.upcoming().len();
+            fastrand::shuffle(&mut order[start..]);
+            self.next_round = fastrand::u64(..);
+            self.arrange(&order);
+        } else {
+            order.sort_by_key(|&i| self.places[i]);
+            self.at = (self.at).and_then(|at| order.iter().position(|&i| i == at));
+            self.arrange(&order);
+            self.places.clear();
+        }
+        true
+    }
+
+    /// Puts the list in the order of these indexes into it.
+    fn arrange(&mut self, order: &[usize]) {
+        self.from = order.iter().map(|&i| self.from[i].clone()).collect();
+        self.places = order.iter().map(|&i| self.places[i]).collect();
+    }
+
+    /// The order of repeat All's next shuffled round, as indexes into `from`. It never starts
+    /// with the track that played last, unless the list holds no other.
+    fn round(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.from.len()).collect();
+        fastrand::Rng::with_seed(self.next_round).shuffle(&mut order);
+        let last = self.at.and_then(|at| self.from.get(at));
+        if let Some(first) = order.iter().position(|&i| Some(&self.from[i]) != last) {
+            order.swap(0, first);
+        }
+        order
     }
 
     /// Added tracks play next, before the ones added earlier, in the order given.
@@ -84,6 +150,10 @@ impl Queue {
             self.at = Some(self.at.map_or(0, |at| at + 1));
             self.playing = Some(Playing::FromList);
         } else if self.repeat == Repeat::All && !self.from.is_empty() {
+            if self.shuffle {
+                self.arrange(&self.round());
+                self.next_round = fastrand::u64(..);
+            }
             self.at = Some(0);
             self.playing = Some(Playing::FromList);
         } else {
@@ -111,11 +181,22 @@ impl Queue {
         }
         first(&self.added)
             .or_else(|| first(self.upcoming()))
-            .or_else(|| {
-                (self.repeat == Repeat::All)
-                    .then(|| first(&self.from))
-                    .flatten()
+            .or_else(|| match self.shuffle {
+                _ if self.repeat != Repeat::All => None,
+                true => self.round().first().map(|&i| self.from[i].as_path()),
+                false => first(&self.from),
             })
+    }
+
+    /// Whether playing on by itself reaches a track not in `skipped`. Meeting a skipped track
+    /// again does not say so: a new shuffled round can start with one.
+    pub fn goes_on_past(&self, skipped: &HashSet<PathBuf>) -> bool {
+        let list = match self.repeat {
+            Repeat::One => return false,
+            Repeat::All => &self.from[..],
+            Repeat::Off => self.upcoming(),
+        };
+        (self.added.iter().chain(list)).any(|p| !skipped.contains(p))
     }
 
     /// `played` is how far the current track has played.
@@ -136,7 +217,8 @@ impl Queue {
                 self.playing = Some(Playing::FromList);
             }
             (Playing::FromList, Some(at)) if at > 0 => self.at = Some(at - 1),
-            (Playing::FromList, Some(_)) if self.repeat == Repeat::All => {
+            // The round before a shuffled one is not kept, so there is no track to go back to.
+            (Playing::FromList, Some(_)) if self.repeat == Repeat::All && !self.shuffle => {
                 self.at = Some(self.from.len() - 1)
             }
             _ => return Some(Previous::Restart),
@@ -152,8 +234,7 @@ impl Queue {
                 true
             }
             QueuePart::NextFrom if index < self.upcoming().len() => {
-                let start = self.from.len() - self.upcoming().len();
-                self.from.remove(start + index);
+                self.take(index);
                 true
             }
             _ => false,
@@ -171,22 +252,29 @@ impl Queue {
         if from >= tracks.len() || to >= tracks.len() {
             return false;
         }
-        if from < to {
-            tracks[from..=to].rotate_left(1);
-        } else {
-            tracks[to..=from].rotate_right(1);
+        shift(tracks, from, to);
+        if part == QueuePart::NextFrom && self.shuffle {
+            shift(&mut self.places[start..], from, to);
         }
         true
+    }
+
+    /// Takes track `index` of "Next from" out of the list.
+    fn take(&mut self, index: usize) -> PathBuf {
+        let i = self.from.len() - self.upcoming().len() + index;
+        if self.shuffle {
+            self.places.remove(i);
+        }
+        self.from.remove(i)
     }
 
     /// Takes track `from` of "Next from" out of this play-through and puts it at place `to` of
     /// "Next in queue", where `to` may be its length (the end). False if either is past that.
     pub fn move_to_queue(&mut self, from: usize, to: usize) -> bool {
-        let start = self.from.len() - self.upcoming().len();
         if from >= self.upcoming().len() || to > self.added.len() {
             return false;
         }
-        let path = self.from.remove(start + from);
+        let path = self.take(from);
         self.added.insert(to, path);
         true
     }
@@ -218,6 +306,7 @@ impl Queue {
     pub fn keep_only(&mut self, library: &HashSet<&Path>) {
         self.added.retain(|p| library.contains(p.as_path()));
         let mut kept = Vec::with_capacity(self.from.len());
+        let mut kept_places = Vec::with_capacity(self.places.len());
         let mut at = None;
         for (i, path) in self.from.drain(..).enumerate() {
             let is_at = Some(i) == self.at;
@@ -226,10 +315,20 @@ impl Queue {
                     at = Some(kept.len());
                 }
                 kept.push(path);
+                kept_places.extend(self.places.get(i));
             }
         }
         self.from = kept;
+        self.places = kept_places;
         self.at = at;
+    }
+}
+
+fn shift<T>(tracks: &mut [T], from: usize, to: usize) {
+    if from < to {
+        tracks[from..=to].rotate_left(1);
+    } else {
+        tracks[to..=from].rotate_right(1);
     }
 }
 

@@ -171,12 +171,13 @@ export component AlbumPage inherits Rectangle {
     in property <bool> active;
     // The row in `rows` that is selected; disc headers are never selected.
     in-out property <int> selected: 0;
-    // What had the page's focus last: -1 Play, -2 Add to queue, -3 the album menu button, else
-    // `selected`.
+    // What had the page's focus last: -1 Play, -2 Add to queue, -3 the album menu button,
+    // -4 Shuffle, else `selected`.
     out property <int> focus-item: -1;
     out property <length> scroll: -sv.content-y;
     out property <bool> menu-open: album-menu.is-open || track-menu.is-open || missing-menu.is-open;
     callback play-pause;
+    callback shuffle;
     callback add-to-queue;
     callback album-info;
     callback play-track(int);
@@ -205,6 +206,8 @@ export component AlbumPage inherits Rectangle {
             add-button.focus-it();
         } else if root.focus-item == -3 {
             more-button.focus-it();
+        } else if root.focus-item == -4 {
+            shuffle-button.focus-it();
         } else if root.focus-item >= 0 && root.rows.length > 0 {
             root.focus-row(root.focus-item);
         } else {
@@ -457,6 +460,13 @@ export component AlbumPage inherits Rectangle {
                         region: Region.main;
                         clicked => { root.play-pause(); }
                         focused => { root.focus-item = -1; }
+                        key(e) => { root.header-key(e) }
+                    }
+                    shuffle-button := TextButton {
+                        text: "Shuffle";
+                        region: Region.main;
+                        clicked => { root.shuffle(); }
+                        focused => { root.focus-item = -4; }
                         key(e) => { root.header-key(e) }
                     }
                     add-button := TextButton {

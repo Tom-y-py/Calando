@@ -466,6 +466,6 @@ pub fn play_album(album: &Album) -> Option<Command> {
     Some(Command::PlayList {
         name: album.title.clone(),
         tracks: album.tracks.clone(),
-        start: 0,
+        start: None,
     })
 }

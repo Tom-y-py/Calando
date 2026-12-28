@@ -236,7 +236,7 @@ impl Search {
         (row < rows.hits.len()).then(|| Command::PlayList {
             name: NEXT_FROM.to_string(),
             tracks: rows.hits.iter().map(|h| h.track).collect(),
-            start: row,
+            start: Some(row),
         })
     }
 
