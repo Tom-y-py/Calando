@@ -219,9 +219,7 @@ export component AlbumPage inherits Rectangle {
     public function restore(item: int, scroll: length, take-focus: bool) {
         root.close-menus();
         root.focus-item = item < 0 ? item : clamp(item, 0, max(0, root.rows.length - 1));
-        if root.focus-item >= 0 {
-            root.selected = root.focus-item;
-        }
+        root.selected = root.focus-item >= 0 ? root.focus-item : root.first-track();
         sv.content-y = -clamp(scroll, 0, max(0, sv.content-height - sv.visible-height));
         if take-focus {
             root.focus-last();
