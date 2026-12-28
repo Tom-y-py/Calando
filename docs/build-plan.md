@@ -364,6 +364,7 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Measure:** the whole app with the big library while playing, after scrolling every page: at or under 100 MB; CPU with the window idle while playing within the target; the GPU renderer and HiDPI scaling tried on the real screens, with memory and CPU, for the owner to choose (software stays the default unless the owner chooses otherwise).
 - **Hand check:** the owner, with the keyboard only and with Orca: browse, search, play, edit the queue; also what AT-SPI cannot see: the focus outline only after a key press, tooltips, hover states.
 - **Done when:** numbers recorded and within the targets (or the owner accepts them with their reason); the hand check passes; milestone 4's "done when" is met.
+- **So far (2026-12-28):** the numbers are in `docs/measurements.md` ("The whole app (step 4.11)"): 92-95 MB and 1.9% CPU playing with the window idle. The full UI check passes 366/366 on b1d0a22. The owner decided on 2026-12-28: the software renderer stays, on the spike's numbers (GPU 166 MB against 75 MB); the GPU renderer was not measured again in the real app. Also accepted: the brief 101-102 MB on the Now playing tab while big art is decoded. Still open: the owner's hand check.
 
 ## Milestone 5: The other screens
 
