@@ -32,7 +32,8 @@ Steps and order: `docs/build-plan.md`.
 - [x] Milestone 1: thin version (2026-12-25). Pending: the owner's hand check on real music (done on the messy test library; no music on this machine yet)
 - [x] Core: library from watched folders, tags, database (milestone 2, 2026-12-25)
 - [x] Playback: lossless and compressed files, gapless (milestone 3, 2026-12-26)
-- [ ] Album view, search, queue, shuffle, playlists
+- [x] Album view, search, queue, now playing (milestone 4, 2026-12-28)
+- [ ] Shuffle, playlists, history, Home, artist page, problems view (milestone 5)
 - [ ] Settings, theme file, key shortcuts you can change
 - [ ] MPRIS (media keys, panel controls)
 
