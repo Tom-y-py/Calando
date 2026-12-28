@@ -12,7 +12,7 @@ use crate::albums;
 use crate::art;
 use crate::config::Config;
 use crate::gain;
-use crate::library::Database;
+use crate::library::{Database, Stored};
 use crate::player::{FileProblem, Player, PlayerEvent};
 use crate::playlists::{self, Chosen, Refused, Removed};
 use crate::problems::{self, Found, Key, Problem};
@@ -403,6 +403,8 @@ struct Core {
     searches_changed: bool,
     /// A save of them failed and was reported; the next failures are not.
     searches_unsaved: bool,
+    /// A newer Calando made the database: nothing is saved, and that was reported once.
+    newer_database: bool,
     playlists: Arc<Vec<Node>>,
     /// The track list is not one sent during a scan, which may lack tracks.
     list_complete: bool,
@@ -465,6 +467,7 @@ impl Core {
             searches_loaded: false,
             searches_changed: false,
             searches_unsaved: false,
+            newer_database: false,
             playlists: Arc::new(Vec::new()),
             list_complete: true,
             removed: None,
@@ -527,6 +530,14 @@ impl Core {
 
     fn load(&mut self) {
         match self.database.load() {
+            Ok(Stored {
+                newer: Some(message),
+                ..
+            }) => {
+                self.stored = false;
+                self.newer_database = true;
+                self.send(Event::Error(message));
+            }
             Ok(stored) => {
                 if !stored.tracks.is_empty() {
                     self.tracks = Arc::new(stored.tracks);
@@ -990,6 +1001,7 @@ impl Core {
         self.scanning = true;
         let stop = Arc::new(AtomicBool::new(false));
         let stored = self.stored;
+        let newer_database = self.newer_database;
         let (folders, known, known_found, database, art_cache, input, events, hold) = (
             self.music_folders.clone(),
             self.tracks.clone(),
@@ -1050,6 +1062,8 @@ impl Core {
                         "Could not open the music folder {}; the stored library was kept as it was",
                         unreachable.join(", ")
                     ))
+                } else if newer_database {
+                    Ok(())
                 } else if changed || found != known_found || !stored {
                     database.save(&library.tracks, &found).map(|first_seen| {
                         for (track, first_seen) in library.tracks.iter_mut().zip(first_seen) {
@@ -1059,7 +1073,7 @@ impl Core {
                 } else {
                     Ok(())
                 };
-                let stored = saved.is_ok();
+                let stored = saved.is_ok() && !newer_database;
                 if let Err(message) = saved {
                     let _ = events.send(Event::Error(message));
                 }

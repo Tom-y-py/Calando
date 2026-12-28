@@ -356,6 +356,21 @@ Feature: Playlists and folders
       When I create the playlist "Road" with "Loud"
       Then the playlist "Road" holds "Loud"
 
+    Scenario: An older Calando leaves the playlists of a newer one alone
+      Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      And a playlist "Road" with "Loud"
+      When the core is restarted on a database a newer Calando has used
+      And I scan
+      And I scan
+      Then only one error event arrived
+      And the scanned list has 3 tracks
+      When I create the playlist "Rain"
+      Then the change is refused: "Could not save the playlists in the library database"
+      And quitting leaves the library database file as the newer Calando left it
+      When the core is restarted on its own version of the database
+      Then the playlist "Road" holds "Loud"
+
     Scenario: A change that cannot be stored is not shown
       Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
       And the scan has finished

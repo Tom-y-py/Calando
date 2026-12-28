@@ -273,9 +273,21 @@ fn set_aside_holds(world: &mut Calando, text: String) {
     );
 }
 
-#[then(expr = "the set-aside file still records schema version {int}")]
-fn set_aside_version(world: &mut Calando, version: i64) {
-    assert_eq!(schema_version(&set_aside_file(world)), version);
+#[then(expr = "the whole error ends with {string}")]
+fn whole_error_ends_with(world: &mut Calando, end: String) {
+    let message = world.last_error.clone().expect("an error was checked");
+    assert!(message.ends_with(&end), "{message}");
+}
+
+#[then("nothing was set aside")]
+fn nothing_set_aside(world: &mut Calando) {
+    let path = world.database().path;
+    let folder = std::fs::read_dir(path.parent().expect("a folder")).expect("list the folder");
+    let names: Vec<_> = folder.map(|e| e.expect("entry").file_name()).collect();
+    let aside = names
+        .iter()
+        .any(|n| n.to_string_lossy().contains("set-aside"));
+    assert!(!aside, "{names:?}");
 }
 
 #[when("the music folder is renamed away")]

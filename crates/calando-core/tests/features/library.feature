@@ -13,9 +13,10 @@ Feature: Library database
   problems are stored too (step 2.6, problems.feature).
 
   A missing file is the normal first start: nothing is reported and the first
-  scan builds it. A file Calando cannot use is never deleted: it is renamed to
+  scan builds it. A damaged file is never deleted: it is renamed to
   library.db.set-aside-<seconds since 1970>, reported, and the next scan
-  rebuilds the library. In the expected messages, <seconds> stands for those
+  rebuilds the library, but not the playlists. A file from a newer Calando is
+  left as it is, and nothing is saved. In the expected messages, <seconds> stands for those
   digits. Problems are reported as error events, which the
   window prints to error output and shows in its status line.
 
@@ -73,13 +74,13 @@ Feature: Library database
       And the library database records schema version 12
       And the list equals the one from before the restart, every field and the order
 
-  Rule: A database Calando cannot use is set aside, reported, and rebuilt by the next scan
+  Rule: A damaged database is set aside, and one from a newer Calando is left alone
 
     Scenario: The file is not a database
       Given the library database file holds "this is not a database"
       And the music folder is the messy test library
       Then an error event starts with "Could not read the library database"
-      And the error ends with "it was renamed to library.db.set-aside-<seconds> and the next scan rebuilds it"
+      And the error ends with "but playlists are only in the old file, renamed to library.db.set-aside-<seconds>"
       And the set-aside file still holds "this is not a database"
       And no Track list changed event arrives within 1 s
       When I send Scan
@@ -90,12 +91,14 @@ Feature: Library database
       Given the library database records schema version 99
       And the music folder is the messy test library
       Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 11)"
-      And the error ends with "it was renamed to library.db.set-aside-<seconds> and the next scan rebuilds it"
-      And the set-aside file still records schema version 99
+      And the whole error ends with "it was left as it is, and this Calando saves nothing"
       When I send Scan
+      Then the list has 71 tracks
+      When I send Scan again
       And the core is restarted
-      Then a Track list changed event lists 71 tracks
-      And the library database records schema version 11
+      Then no Track list changed event arrives within 1 s
+      And the library database records schema version 99
+      And nothing was set aside
 
   Rule: A database that cannot be written does not stop the scan
 

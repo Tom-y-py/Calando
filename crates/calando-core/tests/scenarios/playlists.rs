@@ -24,6 +24,8 @@ pub(crate) struct PlaylistTest {
     edits: u8,
     chosen: Option<(i64, PathBuf)>,
     lock: Option<rusqlite::Connection>,
+    /// The database file as a newer Calando left it.
+    newer: Vec<u8>,
 }
 
 /// Quoted titles: "Loud" and "Neon Rain".
@@ -514,4 +516,51 @@ fn write_for(world: &mut Calando, secs: u64) {
         std::thread::sleep(Duration::from_secs(secs));
         drop(db);
     });
+}
+
+fn set_version(path: &std::path::Path, version: i64) {
+    let db = rusqlite::Connection::open(path).expect("open the database");
+    db.pragma_update(None, "user_version", version)
+        .expect("set version");
+}
+
+#[when("the core is restarted on a database a newer Calando has used")]
+fn restart_newer(world: &mut Calando) {
+    let path = world.database().path;
+    let mut bytes = Vec::new();
+    world.restart_core_with(|_| {
+        set_version(&path, 99);
+        bytes = std::fs::read(&path).expect("read the database");
+    });
+    world.playlists.newer = bytes;
+}
+
+#[then("only one error event arrived")]
+fn one_error(world: &mut Calando) {
+    let errors = world.core().seen.iter().filter_map(|e| match e {
+        Event::Error(message) => Some(message),
+        _ => None,
+    });
+    let errors: Vec<_> = errors.collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[then(expr = "the scanned list has {int} tracks")]
+fn scanned_list(world: &mut Calando, count: usize) {
+    assert_eq!(world.core().tracks.len(), count);
+}
+
+#[then("quitting leaves the library database file as the newer Calando left it")]
+fn untouched(world: &mut Calando) {
+    let path = world.database().path;
+    let mut now = Vec::new();
+    world.restart_core_with(|_| now = std::fs::read(&path).expect("read the database"));
+    assert!(now == world.playlists.newer, "the file changed");
+}
+
+#[when("the core is restarted on its own version of the database")]
+fn restart_own(world: &mut Calando) {
+    let path = world.database().path;
+    let version = calando_core::library::SCHEMA.len() as i64;
+    world.restart_core_with(|_| set_version(&path, version));
 }

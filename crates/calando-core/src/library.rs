@@ -159,6 +159,8 @@ pub(crate) struct Stored {
     /// Newest first.
     pub recent_searches: Vec<String>,
     pub playlists: Vec<Node>,
+    /// Set, with nothing else, when a newer Calando made the database: why it cannot be used.
+    pub newer: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,8 +178,8 @@ impl Database {
     }
 
     /// The stored track list, in the order it was saved. A missing file gives an empty list
-    /// and no error. A file that is not a usable database (corrupt, or from a newer Calando)
-    /// is renamed, never deleted. Any other problem, such as a lock held too long by another
+    /// and no error. A corrupt file is renamed, never deleted: a scan can rebuild the library
+    /// but not the playlists. One from a newer Calando is left for that Calando. Any other problem, such as a lock held too long by another
     /// copy or a full disk, is reported and the file left as it is.
     pub(crate) fn load(&self) -> Result<Stored, String> {
         match std::fs::metadata(&self.path) {
@@ -188,14 +190,20 @@ impl Database {
         let result = self
             .open(OpenFlags::SQLITE_OPEN_READ_WRITE)
             .and_then(|db| read_all(&db).map_err(|e| self.problem(e)));
-        result.map_err(|problem| match problem {
-            Problem::Unusable(problem) => match self.set_aside() {
-                Ok(name) => {
-                    format!("{problem}; it was renamed to {name} and the next scan rebuilds it")
-                }
+        result.or_else(|problem| match problem {
+            Problem::Newer(problem) => Ok(Stored {
+                newer: Some(format!(
+                    "{problem}; it was left as it is, and this Calando saves nothing"
+                )),
+                ..Stored::default()
+            }),
+            Problem::Unusable(problem) => Err(match self.set_aside() {
+                Ok(name) => format!(
+                    "{problem}; the next scan rebuilds the library, but playlists are only in the old file, renamed to {name}"
+                ),
                 Err(e) => format!("{problem}; renaming it failed too ({e})"),
-            },
-            Problem::Unavailable(problem) => format!("{problem}; it was left as it is"),
+            }),
+            Problem::Unavailable(problem) => Err(format!("{problem}; it was left as it is")),
         })
     }
 
@@ -383,7 +391,7 @@ impl Database {
             .map_err(problem)?;
         let version = version.max(0) as usize;
         if version > self.schema.len() {
-            return Err(Problem::Unusable(format!(
+            return Err(Problem::Newer(format!(
                 "The library database was made by a newer Calando (schema version {version}; this one knows {})",
                 self.schema.len()
             )));
@@ -452,6 +460,7 @@ impl Database {
 }
 
 enum Problem {
+    Newer(String),
     Unusable(String),
     Unavailable(String),
 }
@@ -459,7 +468,7 @@ enum Problem {
 impl Problem {
     fn into_message(self) -> String {
         match self {
-            Problem::Unusable(m) | Problem::Unavailable(m) => m,
+            Problem::Newer(m) | Problem::Unusable(m) | Problem::Unavailable(m) => m,
         }
     }
 }
@@ -525,6 +534,7 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         volume,
         recent_searches,
         playlists: playlists::read(db)?,
+        newer: None,
     })
 }
 
