@@ -1,5 +1,5 @@
 import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, IconButton, Tip } from "widgets.slint";
+import { FocusRing, IconButton, Tip, TextButton } from "widgets.slint";
 
 export global Format {
     // "1:23"
@@ -459,10 +459,13 @@ export component StatusStrip inherits Rectangle {
     // 0 to 1 while a scan runs, otherwise below 0.
     in property <float> progress: -1;
     in property <string> message;
+    // A button after the message, such as "Undo"; empty for none.
+    in property <string> action;
     callback close-message;
+    callback do-action;
     callback hover(bool);
 
-    property <bool> hovered: hover.has-hover || close.hovered;
+    property <bool> hovered: hover.has-hover || close.hovered || action-button.hovered;
     changed hovered => { root.hover(self.hovered); }
     // Slint drops the focus of a hidden item, so focus moves to the part that stays. When both
     // go the whole strip hides, and the window moves focus on.
@@ -477,8 +480,17 @@ export component StatusStrip inherits Rectangle {
         }
     }
 
+    changed action => {
+        if root.action == "" && root.message != "" && Input.region == Region.status && !left.has-focus {
+            close.focus-it();
+        }
+    }
+
+    // The message's button first: it is there for a few seconds only.
     public function focus-start() {
-        if root.text != "" {
+        if root.action != "" {
+            action-button.focus-it();
+        } else if root.text != "" {
             left.focus();
         } else {
             close.focus-it();
@@ -544,6 +556,15 @@ export component StatusStrip inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             accessible-live-region: polite;
+        }
+
+        action-button := TextButton {
+            visible: root.action != "";
+            y: (parent.height - self.height) / 2;
+            height: 24px;
+            text: root.action;
+            region: Region.status;
+            clicked => { root.do-action(); }
         }
 
         close := IconButton {

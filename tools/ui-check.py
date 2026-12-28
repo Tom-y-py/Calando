@@ -44,6 +44,7 @@ import re
 import resource
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -2560,6 +2561,433 @@ def run_checks(app, proc, music, broken):
         report(f"Calando's window lost focus before {e}; no key sent", False)
 
 
+ADDED = 1_750_000_000
+
+
+def seed_playlists(database):
+    """Playlists cannot be filled from the window before step 5.4, so they are written here."""
+    db = sqlite3.connect(database)
+
+    def node(kind, name, parent, place):
+        return db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                          "VALUES (?, ?, ?, ?)", (kind, name, parent, place)).lastrowid
+
+    def fill(playlist, tracks):
+        for place, track in enumerate(tracks):
+            db.execute("INSERT INTO playlist_entries (playlist, place, track_id, added_ms) "
+                       "VALUES (?, ?, ?, ?)", (playlist, place, track, ADDED * 1000))
+
+    sweep = [i for i, in db.execute("SELECT id FROM tracks WHERE position IS NOT NULL "
+                                    "ORDER BY position")][:4]
+    fill(node("playlist", "Road trip", None, 0), sweep)
+    work = node("folder", "Work", None, 1)
+    fill(node("playlist", "Focus", work, 0), sweep[:2])
+    fill(node("playlist", "Many", None, 2), sweep * 50)
+    db.commit()
+    db.close()
+    return len(sweep) == 4
+
+
+def playlist_page(app, name):
+    return find(app, name="Playlist " + name)
+
+
+def playlist_rows(app):
+    """The titles shown on the playlist page, by row number."""
+    main = landmark(app, "Main area")
+    names = [a.get_name() for a in atspi.find_all(main, roles={"list item"})] if main else []
+    rows = [re.match(r"(\d+), ([^,]+), ", n) for n in names]
+    return [m[2] for m in sorted((m for m in rows if m), key=lambda m: int(m[1]))]
+
+
+def focus_becomes(app, step, prefix, timeout=3):
+    return report(step, wait_for(lambda: focus_starts(app, prefix), timeout), repr(focus_name(app)))
+
+
+def on_page_play(app, step):
+    """Focus is on the page's own Play, not the bottom bar's or the name field."""
+    return report(step, wait_for(lambda: focus_name(app) == "Play"
+                                 and focus_landmark(app) == "Main area", 3), repr(focus_name(app)))
+
+
+def sweeps(*numbers):
+    return [f"Sweep part {n}" for n in numbers]
+
+
+def rows_become(app, step, *numbers):
+    want = sweeps(*numbers)
+    return report(step, wait_for(lambda: playlist_rows(app) == want, 3), str(playlist_rows(app)[:6]))
+
+
+def check_tree(app):
+    names = lambda: [a.get_name() for a in atspi.find_all(landmark(app, "Sidebar"), roles={"list item"})]
+    want = ["Road trip, playlist, 4 tracks", "Work, folder, expanded, 1 playlist",
+            "Focus, playlist, 2 tracks", "Many, playlist, 200 tracks"]
+    report("the tree says each playlist and folder with its count",
+           wait_for(lambda: [n for n in names() if n in want] == want, 5), str(names()))
+    focus_region(app, "Sidebar")
+    send(app, "Down")
+    if focus_name(app) != want[0]:
+        send(app, "Down")
+    focus_becomes(app, "Down from the sidebar's fixed items goes to the first playlist", want[0])
+    send(app, "Down")
+    send(app, "Left")
+    focus_becomes(app, "Left closes a folder", "Work, folder, collapsed")
+    report("what it holds is no longer in the tree", find(app, name=want[2]) is None)
+    send(app, "Return")
+    focus_becomes(app, "Enter opens it again", "Work, folder, expanded")
+    send(app, "Down")
+    send(app, "Left")
+    focus_becomes(app, "Left on a playlist goes to its folder", "Work, folder")
+    send(app, "Up")
+    send(app, "Return")
+    report("Enter opens the playlist's page", wait_for(lambda: playlist_page(app, "Road trip"), 3) is not None)
+    focus_becomes(app, "focus stays in the tree, now on the current page",
+                  want[0] + ", current page")
+    send(app, "F6")
+    on_page_play(app, "F6 goes to the page's Play")
+    focus_region(app, "Sidebar")
+    focus_becomes(app, "F6 round to the sidebar returns to the playlist", want[0])
+    focus_region(app, "Main area")
+
+
+def check_playlist_rows(app):
+    rows_become(app, "the page lists its tracks in order", 1, 2, 3, 4)
+    send(app, "Down")
+    focus_becomes(app, "Down from Play goes to the first row",
+                  "1, Sweep part 1, Calando Test, ")
+    send(app, "alt+Down")
+    rows_become(app, "Alt+Down moves the track down", 2, 1, 3, 4)
+    focus_becomes(app, "focus goes with it", "2, Sweep part 1,")
+    send(app, "alt+Up")
+    rows_become(app, "Alt+Up moves it back", 1, 2, 3, 4)
+    focus_becomes(app, "focus goes with it again", "1, Sweep part 1,")
+    send(app, "alt+Up")
+    time.sleep(0.3)
+    rows_become(app, "Alt+Up on the first row changes nothing", 1, 2, 3, 4)
+
+    first, third = (find(app, roles={"list item"}, prefix=f"{n}, Sweep part {n},") for n in (1, 3))
+    if first is not None and third is not None:
+        a, b = extents(first), extents(third)
+        x = a.x + a.width // 2
+        if not has(frame(app), Atspi.StateType.ACTIVE):
+            raise NotActive("the drag on the playlist")
+        xtest.drag(1, (x, a.y + a.height // 2), (x, b.y + b.height - 4))
+        xtest.move_pointer(0, 0)
+    rows_become(app, "dragging the first row below the third moves it there", 2, 3, 1, 4)
+    focus_becomes(app, "focus follows the dragged row", "3, Sweep part 1,")
+
+    send(app, "Delete")
+    rows_become(app, "Delete removes the track", 2, 3, 4)
+    focus_becomes(app, "focus is on the row that took its place", "3, Sweep part 4,")
+    message = "Removed Sweep part 1 from Road trip"
+    report("the strip says what was removed", wait_for(lambda: find(app, name=message), 2) is not None)
+    focus_region(app, "Status")
+    focus_becomes(app, "F6 to the strip lands on Undo", "Undo")
+    send(app, "Return")
+    rows_become(app, "Undo puts it back in its place", 2, 3, 1, 4)
+    focus_becomes(app, "focus is on the track that came back", "3, Sweep part 1,")
+    report("the message is gone", find(app, name=message) is None)
+
+    send(app, "End")
+    send(app, "Delete")
+    focus_becomes(app, "removing the last row moves focus to the new last row", "3, Sweep part 1,")
+    removed = time.time()
+    gone = wait_for(lambda: button(app, "Undo") is None, 13)
+    stayed = time.time() - removed
+    report("Undo stays about 10 s", gone and 9 <= stayed <= 11.5, f"{stayed:.1f} s")
+    focus_becomes(app, "focus stays on the row when it goes", "3, Sweep part 1,")
+
+    # A shorter list once left focus on a row that no longer existed, and every key dead.
+    send(app, "Home")
+    send(app, "Delete")
+    rows_become(app, "Delete on the first row", 3, 1)
+    send(app, "Down")
+    focus_becomes(app, "keys still move focus after it", "2, Sweep part 1,")
+    focus_region(app, "Status")
+    send(app, "Return")
+    rows_become(app, "Undo brings the first row back", 2, 3, 1)
+    focus_becomes(app, "with focus", "1, Sweep part 2,")
+
+    send(app, "Home")
+    send(app, "Menu")
+    focus_becomes(app, "the menu key on a row opens its menu", "Add to queue")
+    send(app, "Down")
+    focus_becomes(app, "with Remove from playlist", "Remove from playlist")
+    send(app, "Escape")
+    focus_becomes(app, "Escape closes it, focus back on the row", "1, Sweep part 2,")
+    send(app, "Down")
+    send(app, "Return")
+    report("Enter on a row plays it", title_becomes(app, "Sweep part 3"))
+    focus_becomes(app, "the playing row says so", "2, Sweep part 3, Calando Test, ")
+    report("its name ends with playing",
+           wait_for(lambda: (focus_name(app) or "").endswith(", playing"), 2), repr(focus_name(app)))
+    pause_now(app)
+    send(app, "Home")
+    send(app, "Menu")
+    send(app, "Return")
+    report("Add to queue in the row's menu says so",
+           wait_for(lambda: find(app, prefix="Added "), 2) is not None)
+    focus_becomes(app, "focus returns to the row", "1, Sweep part 2,")
+
+
+def check_added_column(app):
+    # Up from the first row goes to the buttons; the column headers come after the menu button.
+    send(app, "Up")
+    for _ in range(4):
+        if focus_starts(app, "Column headers"):
+            break
+        send(app, "Tab")
+    focus_becomes(app, "Tab reaches the column headers", "Column headers, menu")
+    send(app, "Return")
+    focus_becomes(app, "Enter opens their menu", "Show Date added")
+    send(app, "Return")
+    day = time.strftime("%Y-%m-%d", time.localtime(ADDED))
+    first = lambda: find(app, roles={"list item"}, prefix="1, Sweep part 2,")
+    report("Date added shows the day",
+           wait_for(lambda: first() is not None and f", added {day}" in first().get_name(), 3),
+           repr(first() and first().get_name()))
+    focus_becomes(app, "focus is back on the column headers", "Column headers, menu")
+
+
+def check_rename(app):
+    send(app, "F2")
+    focus_becomes(app, "F2 makes the name a text field", "Playlist name")
+    type_text(app, "draft")
+    send(app, "Escape")
+    report("Escape keeps the old name", wait_for(lambda: playlist_page(app, "Road trip"), 2) is not None)
+    on_page_play(app, "and focus goes to Play")
+    send(app, "F2")
+    type_text(app, "night drive")
+    send(app, "Return")
+    report("Enter renames the playlist", wait_for(lambda: playlist_page(app, "night drive"), 3) is not None)
+    report("in the tree too", find(app, prefix="night drive, playlist, 3 tracks") is not None)
+    page = landmark(app, "Main area")
+    before = seek_seconds(app)
+    main = wait_for(lambda: find(page, roles=BUTTON, name="Play"), 2)
+    if main is not None:
+        atspi.do_action(main, *atspi.OPERATE_ACTIONS)
+    report("Play on the renamed playlist resumes the paused track, not another one",
+           wait_for(lambda: player_button(app, "Pause"), 3) is not None
+           and playing_title(app) == "Sweep part 3", f"{playing_title(app)!r}, was at {before} s")
+    report("and it is a Pause button now",
+           wait_for(lambda: find(page, roles=BUTTON, name="Pause"), 2) is not None)
+    pause_now(app)
+    on_page_play(app, "focus goes to Play")
+    send(app, "F2")
+    send(app, "ctrl+a")
+    send(app, "Delete")
+    send(app, "Return")
+    report("an empty name is refused with a message",
+           wait_for(lambda: find(app, name="A playlist or folder needs a name"), 2) is not None
+           and playlist_page(app, "night drive") is not None)
+
+
+def check_new_and_delete(app):
+    send(app, "ctrl+n")
+    focus_becomes(app, "Ctrl+N makes a playlist and edits its name", "Playlist name")
+    type_text(app, "fresh")
+    send(app, "Return")
+    report("Enter names it", wait_for(lambda: playlist_page(app, "fresh"), 3) is not None)
+    focus_becomes(app, "an empty playlist has no Play: focus is on its menu", "Playlist menu")
+    send(app, "alt+Left")
+    report("Back goes to the playlist before", wait_for(lambda: playlist_page(app, "night drive"), 3) is not None)
+    send(app, "alt+Right")
+    report("Forward to the new one", wait_for(lambda: playlist_page(app, "fresh"), 3) is not None)
+    send(app, "Return")
+    focus_becomes(app, "Enter on its menu button opens the menu", "Add to queue")
+    send(app, "End")
+    if not focus_starts(app, "Delete playlist"):
+        send(app, "Down")
+        send(app, "Down")
+    focus_becomes(app, "Delete playlist is the last item", "Delete playlist")
+    send(app, "Return")
+    question = "Delete playlist fresh?"
+    report("it asks first", wait_for(lambda: dialog(app, question), 3) is not None)
+    report("and says the music files stay",
+           find(app, name="0 tracks. Your music files are not touched.") is not None)
+    focus_becomes(app, "focus starts on Cancel", "Cancel")
+    send(app, "alt+Left")
+    report("Alt+Left does nothing behind the question", playlist_page(app, "fresh") is not None)
+    send(app, "Escape")
+    report("Escape keeps the playlist",
+           wait_for(lambda: dialog(app, question) is None, 2) and playlist_page(app, "fresh") is not None)
+    focus_becomes(app, "focus is back on the menu button", "Playlist menu")
+    focus_region(app, "Sidebar")
+    for _ in range(8):
+        if focus_starts(app, "fresh, playlist"):
+            break
+        send(app, "Down")
+    send(app, "Delete")
+    wait_for(lambda: dialog(app, question), 3)
+    send(app, "Tab")
+    focus_becomes(app, "Tab goes to Delete playlist", "Delete playlist")
+    send(app, "Return")
+    report("it is deleted, and its page gives way to the Library",
+           wait_for(lambda: find(app, prefix="fresh, playlist") is None and card(app, ALBUM), 3) is not None)
+    focus_becomes(app, "focus goes to the playlist above", "Many, playlist")
+
+    send(app, "Menu")
+    focus_becomes(app, "the menu key on a playlist opens its menu", "Play")
+    send(app, "Escape")
+    send(app, "F2")
+    focus_becomes(app, "F2 in the tree opens the page with its name to edit", "Playlist name")
+    report("on that playlist", wait_for(lambda: playlist_page(app, "Many"), 2) is not None
+           or field_text(find(app, name="Playlist name")) == "Many")
+    send(app, "Escape")
+    focus_region(app, "Sidebar")
+    for _ in range(8):
+        if focus_starts(app, "Work, folder"):
+            break
+        send(app, "Up")
+    send(app, "Left")
+    send(app, "Right")
+    focus_becomes(app, "Right opens a folder", "Work, folder, expanded")
+    send(app, "Right")
+    focus_becomes(app, "Right again goes into it", "Focus, playlist")
+    send(app, "Left")
+    send(app, "ctrl+n")
+    focus_becomes(app, "Ctrl+N on a folder makes a playlist", "Playlist name")
+    send(app, "Escape")
+    report("inside that folder",
+           wait_for(lambda: find(app, prefix="Work, folder, expanded, 2 playlists"), 2) is not None)
+    focus_region(app, "Sidebar")
+    for _ in range(8):
+        if focus_starts(app, "New playlist, playlist"):
+            break
+        send(app, "Down")
+    send(app, "Delete")
+    wait_for(lambda: dialog(app, "Delete playlist New playlist?"), 3)
+    send(app, "Tab")
+    send(app, "Return")
+    report("deleted again",
+           wait_for(lambda: find(app, prefix="Work, folder, expanded, 1 playlist"), 3) is not None)
+
+
+def check_long_playlist(app):
+    for _ in range(8):
+        if focus_starts(app, "Many, playlist"):
+            break
+        send(app, "Down")
+    send(app, "Return")
+    wait_for(lambda: playlist_page(app, "Many"), 3)
+    focus_region(app, "Main area")
+    send(app, "Down")
+    send(app, "End")
+    focus_becomes(app, "End goes to the last of 200 rows", "200, Sweep part 4,")
+    send(app, "Page_Up")
+    send(app, "Up")
+    report("Page Up and Up move on from there",
+           wait_for(lambda: 180 < int((re.match(r"(\d+),", focus_name(app) or "") or [0, 0])[1]) < 199, 2), repr(focus_name(app)))
+    before = focus_name(app)
+    send(app, "alt+Left")
+    wait_for(lambda: playlist_page(app, "Many") is None, 3)
+    send(app, "alt+Right")
+    focus_becomes(app, "Back and Forward return to the same row", before)
+
+
+def check_missing(app, music):
+    (music / "01 Sweep part 1.flac").rename(music.parent / "away.flac")
+    send(app, "Home")
+    focus_becomes(app, "a deleted file's row stays, and says so", "1, Sweep part 1, file missing", 8)
+    send(app, "Return")
+    report("Enter on it shows its last known path",
+           wait_for(lambda: (field(app, "File: ") or "").endswith("/01 Sweep part 1.flac"), 3),
+           repr(field(app, "File: ")))
+    send(app, "Escape")
+    focus_becomes(app, "closing returns to the row", "1, Sweep part 1, file missing")
+    send(app, "Up")
+    send(app, "Home")
+    for _ in range(4):
+        if focus_starts(app, "Play") and focus_name(app) == "Play":
+            break
+        send(app, "shift+Tab")
+    on_page_play(app, "Shift+Tab goes up to Play")
+    send(app, "Return")
+    report("Play skips the missing track",
+           title_becomes(app, "Sweep part 2") and player_button(app, "Pause") is not None,
+           repr(playing_title(app)))
+    pause_now(app)
+    (music.parent / "away.flac").rename(music / "01 Sweep part 1.flac")
+    report("the row is whole again when the file is back",
+           wait_for(lambda: find(app, prefix="1, Sweep part 1, Calando Test"), 8) is not None)
+
+
+def check_narrow_tree(app, window):
+    xtest.resize(window, 900, 600)
+    wait_for(lambda: extents(frame(app)).width <= 900, 5)
+    focus_region(app, "Sidebar")
+    focus_becomes(app, "narrow: the sidebar's playlists are one button", "Playlists")
+    send(app, "Return")
+    focus_becomes(app, "it opens the tree over the page", "Many, playlist, 200 tracks")
+    send(app, "Escape")
+    report("Escape closes it, focus back on the button",
+           wait_for(lambda: focus_name(app) == "Playlists", 2)
+           and find(app, prefix="Work, folder") is None, repr(focus_name(app)))
+    send(app, "Return")
+    send(app, "Home")
+    send(app, "Down")
+    send(app, "Left")
+    focus_becomes(app, "Left in it closes a folder, focus stays there", "Work, folder, collapsed")
+    send(app, "Right")
+    send(app, "Escape")
+    send(app, "Return")
+    send(app, "Home")
+    send(app, "Return")
+    report("choosing a playlist opens it and closes the tree",
+           wait_for(lambda: playlist_page(app, "night drive"), 3) is not None
+           and wait_for(lambda: focus_name(app) == "Playlists", 2)
+           and find(app, prefix="Work, folder") is None, repr(focus_name(app)))
+    xtest.resize(window, 1280, 800)
+    wait_for(lambda: extents(frame(app)).width >= 1280, 5)
+    report("wide again: focus is in the sidebar's tree",
+           wait_for(lambda: focus_starts(app, "night drive, playlist"), 3), repr(focus_name(app)))
+
+
+def run_playlists(home, env):
+    """A second Calando, with playlists in its database."""
+    home = Path(home) / "playlists"
+    music = home / "music"
+    (home / "calando").mkdir(parents=True)
+    shutil.copytree(FOLDER, music)
+    (home / "calando" / "config.toml").write_text(f'music_folders = ["{music}"]\n')
+    env = dict(env, XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+    for seeded in (False, True):
+        proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
+        try:
+            app = wait_for(lambda: own_app(proc.pid), 10)
+            if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+                report("Calando started for the playlist checks", False)
+                return
+            wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+            if seeded:
+                window = xtest.window_of(proc.pid)
+                report("X window found for the playlist checks", window is not None)
+                check_tree(app)
+                check_playlist_rows(app)
+                check_added_column(app)
+                check_rename(app)
+                check_new_and_delete(app)
+                check_long_playlist(app)
+                check_missing(app, music)
+                if window is not None:
+                    check_narrow_tree(app, window)
+            check_quit(app, proc)
+        except NotActive as e:
+            report(f"Calando's window lost focus before {e}; no key sent", False)
+            return
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+            elif proc.returncode != 0:
+                report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                keep_cores(home)
+        if not seeded and not report("playlists written for the checks",
+                                     seed_playlists(home / "calando" / "library.db")):
+            return
+
+
 def add_albums(music, home):
     for artist, album, year, colour in EXTRA:
         art = home / f"{colour}.jpg"
@@ -2642,7 +3070,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
-    parser.add_argument("--only", choices=["queue"], help="run only these checks (the full run is the real check)")
+    parser.add_argument("--only", choices=["queue", "playlists"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -2664,24 +3092,27 @@ def main():
         env = dict(os.environ, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
                    SLINT_BACKEND="winit-software", RUST_BACKTRACE="1")
         with VirtualOutputs((SINK,)), atspi.accessibility_enabled(), xtest.closed():
-            proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
-            try:
-                app = wait_for(lambda: own_app(proc.pid), 10)
-                if report("window registered with AT-SPI", app is not None):
-                    if args.dump:
-                        wait_for(lambda: card(app, ALBUM), 10)
-                        atspi.dump(app)
-                    if args.only == "queue":
-                        run_queue_only(app, proc)
-                    else:
-                        run_checks(app, proc, music, broken / "broken.flac")
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=10)
-                elif proc.returncode != 0:
-                    report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
-                    keep_cores(home)
+            if args.only != "playlists":
+                proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
+                try:
+                    app = wait_for(lambda: own_app(proc.pid), 10)
+                    if report("window registered with AT-SPI", app is not None):
+                        if args.dump:
+                            wait_for(lambda: card(app, ALBUM), 10)
+                            atspi.dump(app)
+                        if args.only == "queue":
+                            run_queue_only(app, proc)
+                        else:
+                            run_checks(app, proc, music, broken / "broken.flac")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                    elif proc.returncode != 0:
+                        report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                        keep_cores(home)
+            if args.only != "queue":
+                run_playlists(home, env)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)

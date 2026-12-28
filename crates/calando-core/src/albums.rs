@@ -271,6 +271,17 @@ pub fn sorted_tracks(
     order
 }
 
+/// "42 s", "38 min", "2 h 4 min"
+pub fn length_text(length: std::time::Duration) -> String {
+    let seconds = length.as_secs_f64().round() as u64;
+    let minutes = (seconds as f64 / 60.0).round() as u64;
+    match (seconds, minutes) {
+        (0..60, _) => format!("{seconds} s"),
+        (_, 0..60) => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
 /// "2 discs, 32 tracks, 2 h 4 min": the exact lengths added up, rounded once.
 pub fn totals(album: &Album, tracks: &[Track]) -> String {
     let discs = {
@@ -284,13 +295,7 @@ pub fn totals(album: &Album, tracks: &[Track]) -> String {
         discs.len()
     };
     let length: std::time::Duration = album.tracks.iter().map(|&n| tracks[n].length).sum();
-    let seconds = length.as_secs_f64().round() as u64;
-    let minutes = (seconds as f64 / 60.0).round() as u64;
-    let time = match (seconds, minutes) {
-        (0..60, _) => format!("{seconds} s"),
-        (_, 0..60) => format!("{minutes} min"),
-        _ => format!("{} h {} min", minutes / 60, minutes % 60),
-    };
+    let time = length_text(length);
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let tracks = count(album.tracks.len(), "track", "tracks");

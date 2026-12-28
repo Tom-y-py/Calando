@@ -51,6 +51,7 @@ export component IconButton inherits Rectangle {
     out property <bool> has-focus: fs.has-focus;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
+    callback key(KeyEvent) -> EventResult;
 
     width: Theme.button;
     height: Theme.button;
@@ -121,7 +122,7 @@ export component IconButton inherits Rectangle {
                 root.clicked();
                 return accept;
             }
-            reject
+            root.key(e)
         }
     }
 
@@ -472,6 +473,7 @@ export component TextButton inherits Rectangle {
     in property <bool> primary;
     in property <Region> region;
     out property <bool> has-focus: fs.has-focus;
+    out property <bool> hovered: ta.has-hover;
     callback clicked;
     callback focused;
     // Keys the button does not take itself.

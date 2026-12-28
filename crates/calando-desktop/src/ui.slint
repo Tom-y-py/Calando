@@ -4,12 +4,14 @@ import { IconButton, MenuButton, SearchField, SidebarItem } from "widgets.slint"
 import { AlbumGrid, Card, GridRow } from "grid.slint";
 import { AlbumPage, TrackRow } from "album.slint";
 import { TrackList, ListRow } from "tracks.slint";
-import { InfoDialog, Field } from "dialog.slint";
+import { InfoDialog, ConfirmDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
+import { PlaylistPage, PlaylistRow } from "playlist.slint";
+import { PlaylistTree, TreeRow } from "sidebar.slint";
 import { SidePanel, QueueRow } from "queue.slint";
 import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo }
+export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -19,7 +21,7 @@ export component AppWindow inherits Window {
     // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
     out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
-    // The page in the main area: "library", "album" or "search".
+    // The page in the main area: "library", "album", "search" or "playlist".
     in-out property <string> page: "library";
     // The Library's tab: "Albums" or "Tracks".
     in-out property <string> library-tab: "Albums";
@@ -55,6 +57,25 @@ export component AppWindow inherits Window {
     in property <int> search-album-count;
     out property <int> search-focus: results.focus-item;
     out property <length> search-scroll: results.scroll;
+    in property <[TreeRow]> tree-rows;
+    // The selected line of both trees, the sidebar's and the narrow window's.
+    in-out property <int> tree-selected;
+    // The tree line with focus, or -1: a new playlist goes into the folder there.
+    out property <int> tree-focus: Input.region == Region.sidebar && root.side-item == 3 && (!root.narrow || root.tree-open) ? root.tree-selected : -1;
+    in property <int> playlist-id: -1;
+    in property <string> playlist-name;
+    in property <string> playlist-totals;
+    in property <[image]> playlist-covers;
+    in property <[PlaylistRow]> playlist-rows;
+    in property <bool> playlist-can-play;
+    in property <bool> playlist-has-current;
+    out property <int> playlist-selected: playlist.selected;
+    out property <int> playlist-focus: playlist.focus-item;
+    out property <length> playlist-scroll: playlist.scroll;
+    in-out property <bool> confirm-open;
+    in property <string> confirm-heading;
+    in property <string> confirm-text;
+    in property <string> confirm-action;
     in property <[string]> recent-searches;
     in property <bool> queue-has-now;
     in property <QueueRow> queue-now;
@@ -85,6 +106,8 @@ export component AppWindow inherits Window {
     in property <string> status-spoken;
     in property <float> progress: -1;
     in property <string> message;
+    // The message's button, such as "Undo".
+    in property <string> message-action;
     in property <int> problems;
     in property <string> window-title: "Calando";
     in property <bool> can-back;
@@ -121,6 +144,24 @@ export component AppWindow inherits Window {
     callback toggle-mute;
     callback close-message;
     callback message-hover(bool);
+    callback message-do;
+    callback new-playlist;
+    callback open-playlist(int);
+    callback toggle-folder(int);
+    callback play-playlist(int);
+    callback add-playlist(int);
+    callback rename-playlist(int);
+    callback delete-playlist(int);
+    callback playlist-play-pause;
+    callback playlist-shuffle;
+    callback playlist-renamed(int, string);
+    callback playlist-play-track(int);
+    callback playlist-add-track(int);
+    callback playlist-track-info(int);
+    callback playlist-remove(int);
+    callback playlist-move(int, int);
+    callback playlist-rows-shown(int, int);
+    callback confirmed;
     callback quit;
     // The search field's text was edited by the user.
     callback search-edited(string);
@@ -172,8 +213,19 @@ export component AppWindow inherits Window {
     // Escape closed the recent searches; they show again once focus leaves the field.
     property <bool> recent-dismissed;
     property <bool> recent-shown: (search.has-focus || recent.has-focus) && search.text == ""
-        && root.recent-searches.length > 0 && !root.recent-dismissed && !root.dialog-open;
-    changed dialog-open => { Input.modal = root.dialog-open; }
+        && root.recent-searches.length > 0 && !root.recent-dismissed && !root.modal;
+    property <bool> modal: root.dialog-open || root.confirm-open;
+    changed modal => { Input.modal = root.modal; }
+    // Text is being typed: the keys that edit it keep their meaning.
+    property <bool> typing: search.has-focus || playlist.name-focused;
+    // What had the sidebar's focus last: 0 Library, 1 Problems, 2 New playlist, 3 the tree
+    // (its button in a narrow window).
+    property <int> side-item;
+    // In a narrow window the tree opens over the page.
+    property <bool> tree-open;
+    changed narrow => { root.close-tree(); }
+    // Where focus was when the question was asked.
+    property <Region> confirm-from;
     // Slint drops the focus of a hidden or removed item, which leaves every key dead.
     changed side-panel-open => {
         if !root.side-panel-open && Input.region == Region.side-panel {
@@ -186,7 +238,7 @@ export component AppWindow inherits Window {
         }
     }
     changed problems => {
-        if root.problems == 0 && Input.region == Region.sidebar {
+        if root.problems == 0 && Input.region == Region.sidebar && root.side-item == 1 {
             library.focus-it();
         }
     }
@@ -247,7 +299,7 @@ export component AppWindow inherits Window {
                 search.focus-it();
             }
         } else if r == Region.sidebar {
-            library.focus-it();
+            root.focus-side(root.side-item);
         } else if r == Region.main {
             root.focus-page();
         } else if r == Region.side-panel {
@@ -259,6 +311,91 @@ export component AppWindow inherits Window {
         }
     }
 
+    // A sidebar item, or the one above it when it is not there.
+    function focus-side(item: int) {
+        if item == 3 && root.narrow {
+            tree-button.focus-it();
+        } else if item == 3 && root.tree-rows.length > 0 {
+            tree.focus-last();
+        } else if item >= 2 {
+            root.focus-new();
+        } else if item == 1 && root.problems > 0 {
+            problems.focus-it();
+        } else {
+            library.focus-it();
+        }
+    }
+
+    function focus-new() {
+        if root.narrow {
+            new-narrow.focus-it();
+        } else {
+            new-button.focus-it();
+        }
+    }
+
+    // Down from the sidebar's fixed items: into the tree.
+    function side-below() {
+        if root.narrow {
+            tree-button.focus-it();
+        } else if root.tree-rows.length > 0 {
+            tree.focus-first();
+        } else {
+            new-button.focus-it();
+        }
+    }
+
+    function side-above() {
+        if root.problems > 0 {
+            problems.focus-it();
+        } else {
+            library.focus-it();
+        }
+    }
+
+    function close-tree() {
+        if root.tree-open {
+            root.tree-open = false;
+            tree-over.close-menu();
+        }
+        if Input.region == Region.sidebar && !root.modal {
+            root.enter(Region.sidebar);
+        }
+    }
+
+    // Rust made the tree again; `line` is where its selected line went.
+    public function tree-changed(line: int) {
+        if root.tree-rows.length == 0 && Input.region == Region.sidebar && root.side-item == 3 && !root.narrow && !root.modal {
+            new-button.focus-it();
+        }
+        tree.rows-changed(line);
+        tree-over.rows-changed(line);
+    }
+
+    public function playlist-rows-changed(line: int, take-focus: bool) {
+        playlist.rows-changed(line, take-focus);
+    }
+
+    // The playlist page shows: its name becomes a text field.
+    public function rename-shown() {
+        root.tree-open = false;
+        playlist.start-rename();
+    }
+
+    public function ask() {
+        root.confirm-from = Input.region;
+        root.confirm-open = true;
+    }
+
+    function answered() {
+        root.confirm-open = false;
+        root.enter(root.confirm-from);
+    }
+
+    public function focus-main() {
+        root.focus-page();
+    }
+
     // The item of the shown page that had focus last, or its start item.
     function focus-page() {
         Input.region = Region.main;
@@ -266,6 +403,8 @@ export component AppWindow inherits Window {
             album.focus-last();
         } else if root.page == "search" {
             results.focus-last();
+        } else if root.page == "playlist" {
+            playlist.focus-last();
         } else if root.library-tab == "Tracks" {
             tracks.focus-last();
         } else if root.album-count > 0 {
@@ -280,9 +419,12 @@ export component AppWindow inherits Window {
     // Shows a page with the focus item and scroll position of its visit; it takes focus when
     // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
     // album page starts on Play.
-    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album" or "search".
+    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album", "search" or
+    // "playlist".
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
-        let take = Input.region == Region.main && !root.dialog-open;
+        let take = Input.region == Region.main && !root.modal;
+        playlist.finish-rename();
+        playlist.close-menus();
         grid.close-menus();
         album.close-menus();
         tracks.close-menus();
@@ -290,6 +432,15 @@ export component AppWindow inherits Window {
         root.page = page == "tracks" ? "library" : page;
         if page == "search" {
             results.restore(item, scroll, take);
+        } else if page == "playlist" {
+            if fresh {
+                playlist.reset();
+                if take {
+                    playlist.focus-start();
+                }
+            } else {
+                playlist.restore(item, scroll, take);
+            }
         } else if page == "tracks" {
             root.library-tab = "Tracks";
             tracks.restore(item, scroll, take);
@@ -357,7 +508,7 @@ export component AppWindow inherits Window {
             }
             return;
         }
-        let take = Input.region == Region.main && !root.dialog-open;
+        let take = Input.region == Region.main && !root.modal;
         grid.close-menus();
         tracks.close-menus();
         root.tab-shown(name);
@@ -394,13 +545,21 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || root.dialog-open {
+            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || tree.menu-open || tree-over.menu-open || root.modal {
                 return reject;
             }
             // In a narrow window the panel covers the page like a menu, so Escape in it closes it
             // (docs/design.md section 14); on the page Escape keeps its meaning (owner's choice).
             if e.text == Key.Escape && root.narrow && root.side-panel-open && Input.region == Region.side-panel {
                 root.panel-tab = "";
+                return accept;
+            }
+            if e.text == Key.Escape && root.tree-open {
+                root.close-tree();
+                return accept;
+            }
+            if e.text == "n" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                root.new-playlist();
                 return accept;
             }
             // Ctrl+Page Up and Down switch the side panel's tabs while focus is in it.
@@ -449,7 +608,7 @@ export component AppWindow inherits Window {
                 }
             }
             // Text field first (docs/design.md section 12): in the search field these keys edit.
-            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !search.has-focus {
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !root.typing {
                 if e.text == Key.LeftArrow {
                     root.previous();
                     return accept;
@@ -459,7 +618,7 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
-            if e.modifiers.shift && !e.modifiers.alt && !e.modifiers.control && !search.has-focus && root.current >= 0 {
+            if e.modifiers.shift && !e.modifiers.alt && !e.modifiers.control && !root.typing && root.current >= 0 {
                 if e.text == Key.LeftArrow {
                     root.seek(max(root.position - 5, 0));
                     return accept;
@@ -507,7 +666,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             // Text field first (docs/design.md section 12): in the search field "/" is typed.
-            if e.text == "/" && !search.has-focus && !e.modifiers.control && !e.modifiers.alt {
+            if e.text == "/" && !root.typing && !e.modifiers.control && !e.modifiers.alt {
                 search.focus-it();
                 return accept;
             }
@@ -603,7 +762,6 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         padding: Theme.s1;
                         spacing: Theme.s0;
-                        alignment: start;
                         library := SidebarItem {
                             text: "Library";
                             icon: @image-url("/usr/share/icons/Adwaita/symbolic/places/folder-music-symbolic.svg");
@@ -613,6 +771,13 @@ export component AppWindow inherits Window {
                             moved(step) => {
                                 if step > 0 && root.problems > 0 {
                                     problems.focus-it();
+                                } else if step > 0 {
+                                    root.side-below();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.side-item = 0;
                                 }
                             }
                         }
@@ -627,8 +792,119 @@ export component AppWindow inherits Window {
                             moved(step) => {
                                 if step < 0 {
                                     library.focus-it();
+                                } else {
+                                    root.side-below();
                                 }
                             }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.side-item = 1;
+                                }
+                            }
+                        }
+                        // Shrunk to icons: the tree opens over the page.
+                        tree-button := SidebarItem {
+                            visible: root.narrow;
+                            height: self.visible ? Theme.row : 0;
+                            text: "Playlists";
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-list-bullet-symbolic.svg");
+                            narrow: true;
+                            activated => {
+                                root.tree-open = !root.tree-open;
+                                if root.tree-open && root.tree-rows.length > 0 {
+                                    tree-over.focus-last();
+                                }
+                            }
+                            moved(step) => {
+                                if step < 0 {
+                                    root.side-above();
+                                } else {
+                                    new-narrow.focus-it();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.side-item = 3;
+                                }
+                            }
+                        }
+                        new-narrow := SidebarItem {
+                            visible: root.narrow;
+                            height: self.visible ? Theme.row : 0;
+                            text: "New playlist";
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/list-add-symbolic.svg");
+                            narrow: true;
+                            activated => { root.new-playlist(); }
+                            moved(step) => {
+                                if step < 0 {
+                                    tree-button.focus-it();
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.side-item = 2;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            visible: !root.narrow;
+                            height: self.visible ? Theme.button + Theme.s1 : 0;
+                            Text {
+                                x: Theme.s2;
+                                y: Theme.s1;
+                                height: Theme.button;
+                                text: "PLAYLISTS";
+                                color: Theme.muted;
+                                font-size: Theme.font-small;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            new-button := IconButton {
+                                x: parent.width - self.width;
+                                y: Theme.s1;
+                                icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/list-add-symbolic.svg");
+                                name: "New playlist";
+                                tip: "New playlist (Ctrl+N)";
+                                region: Region.sidebar;
+                                clicked => { root.new-playlist(); }
+                                key(e) => {
+                                    if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                                        return reject;
+                                    }
+                                    if e.text == Key.UpArrow {
+                                        root.side-above();
+                                        return accept;
+                                    }
+                                    if e.text == Key.DownArrow && root.tree-rows.length > 0 {
+                                        tree.focus-first();
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                                changed has-focus => {
+                                    if self.has-focus {
+                                        root.side-item = 2;
+                                    }
+                                }
+                            }
+                        }
+                        tree := PlaylistTree {
+                            visible: !root.narrow;
+                            vertical-stretch: 1;
+                            rows: root.tree-rows;
+                            selected <=> root.tree-selected;
+                            marked: root.side-item == 3;
+                            current: root.page == "playlist" ? root.playlist-id : -1;
+                            holds: !root.narrow && !root.modal && Input.region == Region.sidebar && root.side-item == 3;
+                            open(id) => { root.open-playlist(id); }
+                            toggle(id) => { root.toggle-folder(id); }
+                            play(id) => { root.play-playlist(id); }
+                            add-to-queue(id) => { root.add-playlist(id); }
+                            rename(id) => { root.rename-playlist(id); }
+                            delete(id) => { root.delete-playlist(id); }
+                            focused => { root.side-item = 3; }
+                            leave-up => { root.side-above(); }
                         }
                     }
                 }
@@ -695,6 +971,29 @@ export component AppWindow inherits Window {
                         cards-shown(first, last) => { root.search-cards-shown(first, last); }
                         columns-changed(n) => { root.search-columns-changed(n); }
                     }
+                    playlist := PlaylistPage {
+                        visible: root.page == "playlist";
+                        active: self.visible;
+                        playlist-id: root.playlist-id;
+                        name: root.playlist-name;
+                        totals: root.playlist-totals;
+                        covers: root.playlist-covers;
+                        rows: root.playlist-rows;
+                        can-play: root.playlist-can-play;
+                        has-current: root.playlist-has-current;
+                        playing: root.playing;
+                        play-pause => { root.playlist-play-pause(); }
+                        shuffle => { root.playlist-shuffle(); }
+                        add-to-queue => { root.add-playlist(root.playlist-id); }
+                        rename(id, name) => { root.playlist-renamed(id, name); }
+                        delete => { root.delete-playlist(root.playlist-id); }
+                        play-track(i) => { root.playlist-play-track(i); }
+                        add-track(i) => { root.playlist-add-track(i); }
+                        track-info(i) => { root.playlist-track-info(i); }
+                        remove-track(i) => { root.playlist-remove(i); }
+                        move-track(from, to) => { root.playlist-move(from, to); }
+                        rows-shown(first, last) => { root.playlist-rows-shown(first, last); }
+                    }
                     album := AlbumPage {
                         visible: root.page == "album";
                         active: self.visible;
@@ -760,6 +1059,8 @@ export component AppWindow inherits Window {
                 spoken: root.status-spoken;
                 progress: root.progress;
                 message: root.message;
+                action: root.message == "" ? "" : root.message-action;
+                do-action => { root.message-do(); }
                 close-message => { root.close-message(); }
                 hover(on) => { root.message-hover(on); }
             }
@@ -818,6 +1119,78 @@ export component AppWindow inherits Window {
             leave => {
                 root.recent-dismissed = true;
                 search.focus-it();
+            }
+        }
+
+        // A click beside the narrow window's playlist tree closes it.
+        if root.tree-open: TouchArea {
+            pointer-event(e) => {
+                Input.pointer(e);
+                if e.kind == PointerEventKind.down {
+                    root.close-tree();
+                }
+            }
+            scroll-event(e) => { accept }
+        }
+        Rectangle {
+            visible: root.tree-open;
+            x: Theme.sidebar-narrow;
+            y: Theme.topbar-height;
+            width: Theme.sidebar-width;
+            height: min(root.height - Theme.topbar-height - Theme.bottombar-height, max(1, root.tree-rows.length) * Theme.row + 2 * Theme.s1);
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.control-edge;
+            border-radius: Theme.radius-small;
+            if root.tree-rows.length == 0: Text {
+                text: "No playlists yet";
+                color: Theme.muted;
+            }
+            tree-over := PlaylistTree {
+                x: Theme.s1;
+                y: Theme.s1;
+                width: parent.width - 2 * Theme.s1;
+                height: parent.height - 2 * Theme.s1;
+                rows: root.tree-rows;
+                selected <=> root.tree-selected;
+                marked: true;
+                current: root.page == "playlist" ? root.playlist-id : -1;
+                holds: root.tree-open && !root.modal && Input.region == Region.sidebar;
+                open(id) => {
+                    root.close-tree();
+                    root.open-playlist(id);
+                }
+                toggle(id) => { root.toggle-folder(id); }
+                play(id) => {
+                    root.close-tree();
+                    root.play-playlist(id);
+                }
+                add-to-queue(id) => {
+                    root.close-tree();
+                    root.add-playlist(id);
+                }
+                rename(id) => { root.rename-playlist(id); }
+                delete(id) => {
+                    root.close-tree();
+                    root.delete-playlist(id);
+                }
+                focused => { root.side-item = 3; }
+            }
+        }
+
+        if root.confirm-open: ConfirmDialog {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            heading: root.confirm-heading;
+            text: root.confirm-text;
+            action: root.confirm-action;
+            init => { self.focus-start(); }
+            cancel => { root.answered(); }
+            confirm => {
+                root.answered();
+                root.confirmed();
             }
         }
 

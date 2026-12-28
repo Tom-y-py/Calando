@@ -1,0 +1,387 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Input, Region } from "theme.slint";
+import { FocusRing, MenuItem } from "widgets.slint";
+
+// One line of the sidebar's playlist tree: a playlist, or a folder that opens and closes.
+export struct TreeRow {
+    id: int,
+    name: string,
+    folder: bool,
+    open: bool,
+    depth: int,
+    // The line of the folder it is in, or -1.
+    parent: int,
+    // "Road trip, playlist, 42 tracks", for screen readers.
+    spoken: string,
+}
+
+component TreeItem inherits Rectangle {
+    in property <TreeRow> node;
+    in property <bool> current;
+    in property <bool> selected;
+    // The selected line shows while focus is elsewhere.
+    in property <bool> marked;
+    // The tree holds focus, so a selected line takes focus when selected.
+    in property <bool> holds;
+    // The tree bumps this to move focus to its selected line.
+    in property <int> request;
+    callback activated;
+    callback menu(length, length);
+    callback focused;
+    callback key(KeyEvent) -> EventResult;
+
+    height: Theme.row;
+    border-radius: Theme.radius-small;
+    background: ta.pressed || (root.selected && root.marked) ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+
+    // `holds` again here: by now focus may have been sent elsewhere, such as to a new
+    // playlist's name.
+    changed request => {
+        if root.selected && root.holds {
+            fs.focus();
+        }
+    }
+    changed selected => {
+        if root.selected && root.holds {
+            fs.focus();
+        }
+    }
+    init => {
+        if root.selected && root.holds {
+            fs.focus();
+        }
+    }
+
+    if root.current: Rectangle {
+        x: 0;
+        y: Theme.s1;
+        width: 3px;
+        height: parent.height - 2 * Theme.s1;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s2 + root.node.depth * Theme.s3;
+        padding-right: Theme.s1;
+        spacing: Theme.s1;
+        if root.node.folder: Text {
+            width: 12px;
+            text: root.node.open ? "▾" : "▸";
+            color: Theme.muted;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.node.name;
+            color: Theme.text;
+            font-weight: root.current ? 700 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.activated();
+        }
+        pointer-event(e) => {
+            Input.pointer(e);
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                fs.focus();
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.current ? root.node.spoken + ", current page" : root.node.spoken;
+        accessible-action-default => { root.activated(); }
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        focus-gained => {
+            Input.region = Region.sidebar;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.menu(root.width / 2, root.height / 2);
+                return accept;
+            }
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                return reject;
+            }
+            if e.text == Key.Return {
+                root.activated();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: Rectangle {
+        border-width: Theme.focus-width;
+        border-color: Theme.accent;
+        border-radius: Theme.radius-small;
+    }
+}
+
+// The playlists and their folders (docs/design.md sections 8 and 14), in the sidebar or, in a
+// narrow window, over the page.
+export component PlaylistTree inherits Rectangle {
+    in property <[TreeRow]> rows;
+    // The playlist whose page shows, or -1.
+    in property <int> current;
+    // Shown, and focus in the sidebar is in the tree.
+    in property <bool> holds;
+    in-out property <int> selected;
+    in property <bool> marked;
+    out property <bool> menu-open: menu.is-open;
+    callback open(int);
+    callback toggle(int);
+    callback play(int);
+    callback add-to-queue(int);
+    callback rename(int);
+    callback delete(int);
+    callback focused;
+    // Up from the first line.
+    callback leave-up;
+
+    property <int> request;
+    property <int> menu-row;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <int> page-rows: max(1, floor(list.visible-height / Theme.row));
+    property <int> first-line: floor(-list.content-y / Theme.row);
+    property <int> last-line: ceil((-list.content-y + list.visible-height) / Theme.row) - 1;
+    // ListView destroys a line scrolled off screen, and with it the focus it held.
+    changed first-line => { root.keep-focus-on-screen(); }
+    changed last-line => { root.keep-focus-on-screen(); }
+
+    function keep-focus-on-screen() {
+        if root.holds && root.rows.length > 0 && (root.selected < root.first-line || root.selected > root.last-line) {
+            root.select(clamp(root.selected, ceil(-list.content-y / Theme.row),
+                max(0, floor((-list.content-y + list.visible-height) / Theme.row) - 1)));
+        }
+    }
+
+    public function close-menu() {
+        menu.close();
+    }
+
+    public function focus-last() {
+        root.focus-row(root.selected);
+    }
+
+    public function focus-first() {
+        root.focus-row(0);
+    }
+
+    function select(i: int) {
+        if i == root.selected {
+            root.request += 1;
+        } else {
+            root.selected = i;
+        }
+    }
+
+    function focus-row(i: int) {
+        let to = clamp(i, 0, max(0, root.rows.length - 1));
+        let top = to * Theme.row;
+        root.focused();
+        if top < -list.content-y {
+            list.content-y = -top;
+        } else if top + Theme.row > -list.content-y + list.visible-height {
+            list.content-y = -(top + Theme.row - list.visible-height);
+        }
+        root.select(to);
+    }
+
+    // Rust made the tree again; `line` is where the selected line went.
+    public function rows-changed(line: int) {
+        menu.close();
+        root.selected = clamp(line, 0, max(0, root.rows.length - 1));
+        if root.holds && root.rows.length > 0 {
+            root.focus-row(root.selected);
+        }
+    }
+
+    function row-key(i: int, e: KeyEvent) -> EventResult {
+        let node = root.rows[i];
+        if e.text == Key.DownArrow {
+            root.focus-row(i + 1);
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            if i == 0 {
+                root.leave-up();
+            } else {
+                root.focus-row(i - 1);
+            }
+            return accept;
+        }
+        if e.text == Key.Home {
+            root.focus-row(0);
+            return accept;
+        }
+        if e.text == Key.End {
+            root.focus-row(root.rows.length - 1);
+            return accept;
+        }
+        if e.text == Key.PageDown {
+            root.focus-row(i + root.page-rows);
+            return accept;
+        }
+        if e.text == Key.PageUp {
+            root.focus-row(i - root.page-rows);
+            return accept;
+        }
+        // Right opens a folder, then goes into it; Left closes it, or goes to the folder above.
+        if e.text == Key.RightArrow {
+            if node.folder && !node.open {
+                root.toggle(node.id);
+            } else if node.folder && i + 1 < root.rows.length && root.rows[i + 1].depth > node.depth {
+                root.focus-row(i + 1);
+            }
+            return accept;
+        }
+        if e.text == Key.LeftArrow {
+            if node.folder && node.open {
+                root.toggle(node.id);
+            } else if node.parent >= 0 {
+                root.focus-row(node.parent);
+            }
+            return accept;
+        }
+        if e.text == Key.F2 && !node.folder {
+            root.rename(node.id);
+            return accept;
+        }
+        if e.text == Key.Delete && !node.folder {
+            root.delete(node.id);
+            return accept;
+        }
+        reject
+    }
+
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Playlists";
+
+    list := ListView {
+        for row[i] in root.rows: TreeItem {
+            width: list.visible-width;
+            node: row;
+            current: !row.folder && row.id == root.current;
+            selected: i < root.rows.length && i == root.selected;
+            marked: root.marked;
+            holds: root.holds;
+            request: root.request;
+            activated => {
+                if row.folder {
+                    root.toggle(row.id);
+                } else {
+                    root.open(row.id);
+                }
+            }
+            focused => {
+                root.selected = i;
+                root.focused();
+            }
+            menu(x, y) => {
+                if !row.folder {
+                    root.menu-row = i;
+                    root.menu-x = self.absolute-position.x - root.absolute-position.x + x;
+                    root.menu-y = self.absolute-position.y - root.absolute-position.y + y;
+                    menu.show();
+                }
+            }
+            key(e) => { root.row-key(i, e) }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 200px;
+        Rectangle {
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-small;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Playlist menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                item-play := MenuItem {
+                    text: "Play";
+                    activated => {
+                        menu.close();
+                        root.play(root.rows[root.menu-row].id);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            item-add.focus-it();
+                        } else {
+                            item-delete.focus-it();
+                        }
+                    }
+                }
+                item-add := MenuItem {
+                    text: "Add to queue";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.add-to-queue(root.rows[root.menu-row].id);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            item-rename.focus-it();
+                        } else {
+                            item-play.focus-it();
+                        }
+                    }
+                }
+                item-rename := MenuItem {
+                    text: "Rename";
+                    key: "F2";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.rename(root.rows[root.menu-row].id);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            item-delete.focus-it();
+                        } else {
+                            item-add.focus-it();
+                        }
+                    }
+                }
+                item-delete := MenuItem {
+                    text: "Delete playlist";
+                    key: "Del";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.delete(root.rows[root.menu-row].id);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            item-play.focus-it();
+                        } else {
+                            item-rename.focus-it();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

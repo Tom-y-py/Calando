@@ -5,6 +5,7 @@ mod history;
 mod info;
 mod list;
 mod nowplaying;
+mod playlist;
 mod queue;
 mod rows;
 mod search;
@@ -17,12 +18,12 @@ use std::time::Duration;
 
 use calando_core::Track;
 use calando_core::config::{self, Env};
-use calando_core::control::{self, Command, Event, QueueView, Repeat};
+use calando_core::control::{self, Command, Event, Node, QueueView, Repeat};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo } from "src/ui.slint";
+    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
@@ -30,6 +31,7 @@ use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
 use nowplaying::NowPlaying;
+use playlist::Playlists;
 use queue::QueuePanel;
 use search::{Opened, Search};
 
@@ -38,6 +40,7 @@ use search::{Opened, Search};
 enum Page {
     Library(Tab),
     Album(AlbumKey),
+    Playlist(i64),
     /// The search results for this text, on this tab.
     Search(String, search::Tab),
 }
@@ -85,6 +88,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         q.art_changed(&app, g, hash);
                     }
                 });
+                with_playlists(|p| {
+                    for hash in &changed {
+                        p.art_changed(&app, g, hash);
+                    }
+                });
                 with_now(|n| {
                     for hash in &changed {
                         n.art_changed(&app, g, hash);
@@ -98,11 +106,13 @@ fn main() -> Result<(), slint::PlatformError> {
     LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
     SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
     QUEUE.with(|q| *q.borrow_mut() = Some(QueuePanel::new(&app)));
+    PLAYLISTS.with(|p| *p.borrow_mut() = Some(Playlists::new(&app)));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
 
     queue_callbacks(&app, &core);
+    playlist_callbacks(&app, &core);
 
     let c = core.clone();
     app.on_play_album(move |pos| {
@@ -259,8 +269,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_toggle_mute(move || c.send(Command::SetMute(!w.unwrap().get_muted())));
     let w = app.as_weak();
     app.on_close_message(move || {
-        MESSAGE_TIMER.with(Timer::stop);
-        w.unwrap().set_message("".into());
+        clear_message(&w.unwrap());
     });
     let w = app.as_weak();
     app.on_message_hover(move |hovering| {
@@ -342,6 +351,7 @@ thread_local! {
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
+    static PLAYLISTS: RefCell<Option<Playlists>> = const { RefCell::new(None) };
     static NOW: RefCell<NowPlaying> = RefCell::new(NowPlaying::default());
     static QUEUE_TIMES: RefCell<Vec<std::time::Duration>> = const { RefCell::new(Vec::new()) };
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
@@ -366,6 +376,10 @@ fn with_search<R>(f: impl FnOnce(&mut Search) -> R) -> Option<R> {
 
 fn with_queue<R>(f: impl FnOnce(&mut QueuePanel) -> R) -> Option<R> {
     QUEUE.with(|q| q.borrow_mut().as_mut().map(f))
+}
+
+fn with_playlists<R>(f: impl FnOnce(&mut Playlists) -> R) -> Option<R> {
+    PLAYLISTS.with(|p| p.borrow_mut().as_mut().map(f))
 }
 
 fn with_now<R>(f: impl FnOnce(&mut NowPlaying) -> R) -> R {
@@ -431,6 +445,175 @@ fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
             open(&w.unwrap(), Page::Album(key));
         }
     });
+}
+
+/// The sidebar's playlists and the playlist page (docs/design.md sections 8 and 14).
+fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_new_playlist(move || {
+        let line = w.unwrap().get_tree_focus();
+        if let Some((name, folder)) = with_playlists(|p| (p.new_name(), p.folder_at(line))) {
+            c.send(Command::CreatePlaylist {
+                name,
+                folder,
+                tracks: Vec::new(),
+            });
+        }
+    });
+    let w = app.as_weak();
+    app.on_open_playlist(move |id| open(&w.unwrap(), Page::Playlist(id.into())));
+    let w = app.as_weak();
+    app.on_toggle_folder(move |id| {
+        let app = w.unwrap();
+        let selected = app.get_tree_selected();
+        if let Some(line) = with_playlists(|p| p.toggle(id.into(), selected)) {
+            app.invoke_tree_changed(line);
+        }
+    });
+    let c = core.clone();
+    app.on_play_playlist(move |id| {
+        let command = with_grid(|g| with_playlists(|p| p.play(g.tracks(), id.into())));
+        if let Some(command) = command.flatten().flatten() {
+            c.send(command);
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_add_playlist(move |id| {
+        let command = with_grid(|g| with_playlists(|p| p.add_all(g.tracks(), id.into())));
+        if let Some(command) = command.flatten().flatten() {
+            add_to_queue(&w.unwrap(), &c, command);
+        }
+    });
+    let w = app.as_weak();
+    app.on_rename_playlist(move |id| rename_playlist(&w.unwrap(), id.into()));
+    let w = app.as_weak();
+    app.on_delete_playlist(move |id| {
+        let app = w.unwrap();
+        let id = id.into();
+        if let Some((name, text)) = with_playlists(|p| (p.name(id), p.delete_text(id))) {
+            ASKED.set(Some(id));
+            app.set_confirm_heading(format!("Delete playlist {name}?").into());
+            app.set_confirm_text(text.into());
+            app.set_confirm_action("Delete playlist".into());
+            app.invoke_ask();
+        }
+    });
+    let c = core.clone();
+    app.on_confirmed(move || {
+        if let Some(id) = ASKED.take() {
+            c.send(Command::DeleteNode(id));
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_playlist_play_pause(move || {
+        if let Some(command) = with_playlists(|p| p.play_pause(&w.unwrap())).flatten() {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_playlist_shuffle(move || {
+        play_shuffled(&c, with_playlists(|p| p.play_all()).flatten());
+    });
+    let c = core.clone();
+    app.on_playlist_renamed(move |id, name| {
+        c.send(Command::RenameNode(id.into(), name.to_string()));
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_playlist_play_track(move |row| {
+        // A missing file cannot play: Enter shows its last known path instead.
+        match with_playlists(|p| p.play_row(row as usize)).flatten() {
+            Some(command) => c.send(command),
+            None => w.unwrap().invoke_playlist_track_info(row),
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_playlist_add_track(move |row| {
+        let entry = with_playlists(|p| p.entry(row as usize)).flatten();
+        if let Some(track) = entry.and_then(|e| e.track) {
+            add_to_queue(&w.unwrap(), &c, Command::AddToQueue(vec![track]));
+        }
+    });
+    let w = app.as_weak();
+    app.on_playlist_track_info(move |row| {
+        let Some(entry) = with_playlists(|p| p.entry(row as usize)).flatten() else {
+            return;
+        };
+        let track = entry
+            .track
+            .and_then(|t| with_grid(|g| g.tracks().get(t).cloned()).flatten());
+        show_info(&w.unwrap(), move || match track {
+            Some(track) => info::track(&track),
+            None => info::missing(&entry),
+        });
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_playlist_remove(move |row| {
+        if let Some((command, text)) = with_playlists(|p| p.remove(row as usize)).flatten() {
+            c.send(command);
+            let app = w.unwrap();
+            app.set_message_action("".into());
+            say(&app, text);
+            app.set_message_action("Undo".into());
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_message_do(move || {
+        let app = w.unwrap();
+        // Focus first: the strip goes with its message, and would take focus with it.
+        app.invoke_focus_main();
+        clear_message(&app);
+        if let Some(command) = with_playlists(|p| p.undo()) {
+            c.send(command);
+        }
+    });
+    let c = core.clone();
+    app.on_playlist_move(move |from, to| {
+        let command = with_playlists(|p| p.move_track(from as usize, to as usize));
+        if let Some(command) = command.flatten() {
+            c.send(command);
+        }
+    });
+    app.on_playlist_rows_shown(move |first, last| {
+        let shown = (first >= 0).then_some((first as usize, last.max(0) as usize));
+        with_grid(|g| with_playlists(|p| p.rows_shown(g, shown)));
+    });
+}
+
+thread_local! {
+    /// The playlist the open question asks about deleting.
+    static ASKED: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+/// Opens a playlist with its name ready to be edited.
+fn rename_playlist(app: &AppWindow, id: i64) {
+    open(app, Page::Playlist(id));
+    if NAV.with(|n| n.borrow().page == Page::Playlist(id)) {
+        app.invoke_rename_shown();
+    }
+}
+
+fn show_playlists(app: &AppWindow, nodes: Arc<Vec<Node>>) {
+    let selected = app.get_tree_selected();
+    if let Some(line) = with_playlists(|p| p.set_nodes(nodes, selected)) {
+        app.invoke_tree_changed(line);
+    }
+    refresh_playlist_page(app);
+    prune_history(app);
+}
+
+/// New playlists or a new track list while a playlist page is shown: its rows again, or the
+/// Library when the playlist is gone.
+fn refresh_playlist_page(app: &AppWindow) {
+    if !NAV.with(|n| matches!(n.borrow().page, Page::Playlist(_))) {
+        return;
+    }
+    match with_grid(|g| with_playlists(|p| p.refresh(app, g)))
+        .flatten()
+        .flatten()
+    {
+        Some(at) => app.invoke_playlist_rows_changed(at.line, at.take_focus),
+        None => arrive(app, library_visit(app), false),
+    }
 }
 
 /// Shows a new queue in the panel, or the same one after playback stopped.
@@ -682,6 +865,7 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
         Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
         Page::Search(..) => (app.get_search_focus(), app.get_search_scroll()),
+        Page::Playlist(_) => (app.get_playlist_focus(), app.get_playlist_scroll()),
     };
     Visit {
         page,
@@ -700,12 +884,17 @@ fn open(app: &AppWindow, page: Page) {
     {
         return;
     }
+    if let Page::Playlist(id) = page
+        && with_playlists(|p| p.has(id)) != Some(true)
+    {
+        return;
+    }
     let leaving = leaving(app);
     NAV.with(|n| n.borrow_mut().history.open(leaving));
     let (focus, scroll) = match page {
         // The Library's tabs keep their own focus item and scroll position.
         Page::Library(tab) => tab_state(app, tab),
-        Page::Album(_) | Page::Search(..) => (0, 0.0),
+        Page::Album(_) | Page::Search(..) | Page::Playlist(_) => (0, 0.0),
     };
     arrive(
         app,
@@ -718,7 +907,7 @@ fn open(app: &AppWindow, page: Page) {
     );
 }
 
-/// Shows the page of a visit. An album no longer in the library shows the Library instead.
+/// Shows the page of a visit. An album or playlist no longer in the library shows the Library instead.
 fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
     let mut to = to;
     if let Page::Album(key) = &to.page {
@@ -728,6 +917,11 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         if shown.is_none() {
             to = library_visit(app);
         }
+    }
+    if let Page::Playlist(id) = to.page
+        && with_grid(|g| with_playlists(|p| p.show(app, g, id))).flatten() != Some(true)
+    {
+        to = library_visit(app);
     }
     // The field always matches the page: leaving the results clears it, coming back puts
     // their text in it (docs/design.md section 14).
@@ -758,6 +952,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                     "tracks"
                 }
                 Page::Album(_) => "album",
+                Page::Playlist(_) => "playlist",
                 _ => "library",
             }
         }
@@ -790,6 +985,27 @@ fn play_shuffled(core: &control::CoreHandle, play: Option<Command>) {
     }
 }
 
+/// Shows a message in the status strip for a while. Undo is promised for its whole time, so a
+/// message that comes meanwhile waits for it.
+fn say(app: &AppWindow, message: String) {
+    if !app.get_message().is_empty() && !app.get_message_action().is_empty() {
+        LATER.set(Some(message));
+        return;
+    }
+    app.set_message(message.into());
+    app.set_message_action("".into());
+    start_message_timer(app.as_weak());
+}
+
+fn clear_message(app: &AppWindow) {
+    MESSAGE_TIMER.with(Timer::stop);
+    app.set_message("".into());
+    app.set_message_action("".into());
+    if let Some(message) = LATER.take() {
+        say(app, message);
+    }
+}
+
 /// Sends Add to queue and confirms it in the status strip (docs/design.md section 14).
 fn add_to_queue(app: &AppWindow, core: &control::CoreHandle, command: Command) {
     if let Command::AddToQueue(tracks) = &command {
@@ -797,8 +1013,7 @@ fn add_to_queue(app: &AppWindow, core: &control::CoreHandle, command: Command) {
             1 => "Added 1 track to queue".to_string(),
             n => format!("Added {} tracks to queue", thousands(n)),
         };
-        app.set_message(text.into());
-        start_message_timer(app.as_weak());
+        say(app, text);
     }
     core.send(command);
 }
@@ -813,7 +1028,11 @@ fn show_info(app: &AppWindow, read: impl FnOnce() -> info::Info + Send + 'static
     std::thread::spawn(move || {
         let info = read();
         let _ = w.upgrade_in_event_loop(move |app| {
-            if app.get_dialog_open() || INFO_ASKED.get() != asked || !app.get_main_focused() {
+            if app.get_dialog_open()
+                || app.get_confirm_open()
+                || INFO_ASKED.get() != asked
+                || !app.get_main_focused()
+            {
                 return;
             }
             app.set_dialog_heading(info.heading.into());
@@ -837,6 +1056,8 @@ const MESSAGE_TIME: Duration = Duration::from_secs(10);
 
 thread_local! {
     static MESSAGE_TIMER: Timer = Timer::default();
+    /// The newest message waiting for Undo to go.
+    static LATER: Cell<Option<String>> = const { Cell::new(None) };
     static STRIP_HOVERED: Cell<bool> = const { Cell::new(false) };
     /// Counts info dialog requests and page changes, so a late answer is known.
     static INFO_ASKED: Cell<u64> = const { Cell::new(0) };
@@ -851,7 +1072,7 @@ fn start_message_timer(window: Weak<AppWindow>) {
     MESSAGE_TIMER.with(|timer| {
         timer.start(TimerMode::SingleShot, MESSAGE_TIME, move || {
             if let Some(app) = window.upgrade() {
-                app.set_message("".into());
+                clear_message(&app);
             }
         })
     });
@@ -885,7 +1106,7 @@ fn refresh_album_page(app: &AppWindow) {
     }
 }
 
-/// Visits to albums no longer in the library go from the history.
+/// Visits to albums and playlists that are gone go from the history.
 fn prune_history(app: &AppWindow) {
     with_grid(|g| {
         NAV.with(|n| {
@@ -894,6 +1115,7 @@ fn prune_history(app: &AppWindow) {
             n.history.retain(&current, |p| match p {
                 Page::Library(_) | Page::Search(..) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
+                Page::Playlist(id) => with_playlists(|p| p.has(*id)) == Some(true),
             });
             update_history_buttons(app, &n.history);
         })
@@ -958,6 +1180,8 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         }
                         with_album(|a| a.set_current(&app, None));
                         refresh_search(&app);
+                        with_playlists(|p| p.set_current(&app, None));
+                        refresh_playlist_page(&app);
                         refresh_album_page(&app);
                         prune_history(&app);
                     })
@@ -978,6 +1202,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         with_grid(|g| g.set_playing(&app, Some(number)));
                         with_list(|l| l.set_playing(Some(number)));
                         with_album(|a| a.set_current(&app, Some(number)));
+                        with_playlists(|p| p.set_current(&app, Some(number)));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, Some(number))));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
@@ -996,6 +1221,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 }
                 Event::QueueChanged(queue) => Box::new(move |app| {
                     show_queue(&app, &queue, stopped);
+                    with_playlists(|p| p.set_playing_from(&app, &queue.next_from_name));
                     show_queue_panel(&app, Some(queue), stopped);
                 }),
                 Event::VolumeChanged { volume, muted } => Box::new(move |app| {
@@ -1005,8 +1231,13 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 Event::ThumbnailsReady(hashes) => Box::new(move |_| {
                     with_grid(|g| g.thumbnails_ready(&hashes));
                 }),
-                // Shown from step 5.3 on.
-                Event::PlaylistsChanged(_) | Event::PlaylistMade(_) => continue,
+                Event::PlaylistsChanged(nodes) => Box::new(move |app| show_playlists(&app, nodes)),
+                Event::PlaylistMade(id) => Box::new(move |app| {
+                    // Made late, while a dialog is open: it is in the tree, and focus stays.
+                    if !app.get_dialog_open() && !app.get_confirm_open() {
+                        rename_playlist(&app, id);
+                    }
+                }),
                 Event::RecentSearches(list) => Box::new(move |app| {
                     let items: Vec<slint::SharedString> =
                         list.iter().map(|s| s.as_str().into()).collect();
@@ -1035,6 +1266,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_current(-1);
                         with_grid(|g| g.set_playing(&app, None));
                         with_album(|a| a.set_current(&app, None));
+                        with_playlists(|p| p.set_current(&app, None));
                         with_list(|l| l.set_playing(None));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, None)));
                         app.set_position(0.0);
@@ -1051,8 +1283,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 // Skipped files and other messages show in the status strip for 10 seconds.
                 Event::Error(message) => Box::new(move |app| {
                     eprintln!("calando: {message}");
-                    app.set_message(message.into());
-                    start_message_timer(app.as_weak());
+                    say(&app, message);
                 }),
             };
             if window.upgrade_in_event_loop(update).is_err() {

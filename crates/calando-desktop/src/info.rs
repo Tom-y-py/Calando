@@ -2,7 +2,7 @@
 //! details opens the files, so callers run these off the window thread.
 
 use calando_core::Track;
-use calando_core::control::{self, Album, Details};
+use calando_core::control::{self, Album, Details, Entry};
 
 pub struct Info {
     pub heading: String,
@@ -48,6 +48,19 @@ pub fn track(track: &Track) -> Info {
         heading: "Track info".to_string(),
         fields,
         path: track.path.display().to_string(),
+    }
+}
+
+/// A playlist's track whose file is gone: what was last known of it.
+pub fn missing(entry: &Entry) -> Info {
+    Info {
+        heading: "Track info".to_string(),
+        fields: vec![
+            ("Title".to_string(), entry.title.clone()),
+            ("Artist".to_string(), entry.artists.join(", ")),
+            ("Format".to_string(), "File missing".to_string()),
+        ],
+        path: entry.path.display().to_string(),
     }
 }
 

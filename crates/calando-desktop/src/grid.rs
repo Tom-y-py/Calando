@@ -91,6 +91,8 @@ pub struct Grid {
     /// The art of the queue panel's rows on screen.
     queue_art: Vec<String>,
     now_art: Vec<String>,
+    /// The art of the playlist page: its cover and its rows on screen.
+    playlist_art: Vec<String>,
 }
 
 impl Grid {
@@ -115,6 +117,7 @@ impl Grid {
             search_art: Vec::new(),
             queue_art: Vec::new(),
             now_art: Vec::new(),
+            playlist_art: Vec::new(),
         }
     }
 
@@ -294,6 +297,7 @@ impl Grid {
             .iter()
             .chain(&self.queue_art)
             .chain(&self.now_art)
+            .chain(&self.playlist_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -322,6 +326,12 @@ impl Grid {
     /// The queue panel shows this art on its rows: it is wanted as if on screen.
     pub fn set_queue_art(&mut self, hashes: Vec<String>) {
         self.queue_art = hashes;
+        self.want();
+    }
+
+    /// The playlist page shows this art: it is wanted as if on screen.
+    pub fn set_playlist_art(&mut self, hashes: Vec<String>) {
+        self.playlist_art = hashes;
         self.want();
     }
 

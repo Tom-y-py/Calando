@@ -146,3 +146,91 @@ export component InfoDialog inherits Rectangle {
         }
     }
 }
+
+// A question that must be answered (docs/design.md section 14): focus starts on Cancel, so a
+// quick Enter never does the thing asked about.
+export component ConfirmDialog inherits Rectangle {
+    in property <string> heading;
+    in property <string> text;
+    in property <string> action;
+    callback cancel;
+    callback confirm;
+
+    public function focus-start() {
+        cancel-button.focus-it();
+    }
+
+    background: #000000a0;
+
+    TouchArea { }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            Input.keyboard = true;
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                if cancel-button.has-focus {
+                    confirm-button.focus-it();
+                } else {
+                    cancel-button.focus-it();
+                }
+                return accept;
+            }
+            reject
+        }
+        key-pressed(e) => { accept }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(480px, root.width - 2 * Theme.s4);
+            height: layout.preferred-height;
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-card;
+            accessible-role: groupbox;
+            accessible-label: root.heading;
+            accessible-description: root.text;
+
+            layout := VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s2;
+                Text {
+                    text: root.heading;
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.text;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                }
+                Rectangle { height: Theme.s1; }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    alignment: end;
+                    cancel-button := TextButton {
+                        text: "Cancel";
+                        region: Region.main;
+                        clicked => { root.cancel(); }
+                    }
+                    confirm-button := TextButton {
+                        text: root.action;
+                        region: Region.main;
+                        clicked => { root.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}
