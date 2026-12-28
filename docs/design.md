@@ -947,13 +947,13 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 - **Delete removes without asking.** The status strip shows "Removed Take On Me from Road trip" with Undo for 10 seconds; only the last removal can be undone. Why Undo here and not in the queue: a playlist is kept, and a stray Delete in a long list may go unnoticed for a long time.
 - **Reordering** as in the queue: a drop line when dragging; Alt+Up/Down read the new position.
 - **Rename (F2):** the name in the header becomes editable in place. Enter saves, Escape cancels; an empty name is refused and the old name stays.
-- **New playlist (Ctrl+N):** created in the folder that has focus, or at the top level; its page opens with the name in rename mode. Empty page: "This playlist is empty. Add tracks with "Add to playlist" in any track menu, or drag them onto it in the sidebar."
-- **"Add to playlist" submenu:** "New playlist..." first, then the playlists, folders as sub-lists. The status strip confirms "Added to Road trip".
+- **New playlist (Ctrl+N):** created in the folder that has focus in the sidebar or whose page has it, or at the top level; its page opens with the name in rename mode. Empty page: "This playlist is empty. Add tracks with "Add to playlist" in any track menu, or drag them onto it in the sidebar."
+- **"Add to playlist" submenu:** "New playlist..." first, then the playlists, with each folder's name as a heading over its playlists. Why not sub-lists: a flat list needs fewer keys. The list opens in the menu's place. The status strip confirms "Added to Road trip".
 - **Duplicates:** one track: "Already in Road trip. Add anyway?" with Skip (focused) and Add anyway. An album with some duplicates: "3 of 12 tracks are already in Road trip" with Skip duplicates (focused) and Add all.
 
 **Folders**
 
-- **Folder page:** header "FOLDER, Work, 3 playlists". Play plays its playlists one after another; Shuffle shuffles all their tracks together. Subfolders first as cards with a folder icon, then playlist cards, all with the card rules.
+- **Folder page:** header "FOLDER, Work, 3 playlists" ("1 folder, 3 playlists" when it holds folders too). Play plays its playlists one after another; Shuffle shuffles all their tracks together. Subfolders first as cards with a folder icon, then playlist cards, all with the card rules. F2 on a card opens its page with the name editable, as in the sidebar.
 - **Move to folder** in the playlist menu is the keyboard version of dragging into a folder.
 - **Deleting a folder never deletes playlists:** they move up one level, so there is no confirmation.
 - **Sidebar:** "Work, folder, expanded, 3 playlists". Dragging onto a folder highlights it; between items shows the drop line.

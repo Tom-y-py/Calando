@@ -21,12 +21,13 @@ Feature: Search in the core
   "twenties" the 2020s. A decade word is also searched as text. A bare year
   such as "1985" is searched as text only, never against the year tag.
 
-  Results: tracks and albums (artists come with the artist page in milestone
-  5, playlists with playlists), each in the library's own order: tracks by
-  album artist, album, disc and number, albums by Artist sort. The top result
+  Results: tracks, albums and playlists (artists come with the artist page in
+  milestone 5), each in the library's own order: tracks by album artist, album,
+  disc and number, albums by Artist sort, playlists as in the sidebar. A
+  playlist matches by its name alone; folders are not searched. The top result
   is the best match: a result whose whole title or whole artist name is the
-  search comes first; among equals an album comes before a track; then the
-  library order. Each result marks the parts of its title and artist (and of
+  search comes first; among equals an album comes before a playlist, and that
+  before a track; then the library order. Each result marks the parts of its title and artist (and of
   the file name it was found by) that matched, as byte ranges of the UTF-8
   text shown.
 
@@ -197,3 +198,58 @@ Feature: Search in the core
     Scenario: Marks on an album
       When I search for "kind"
       Then the album result "Kind of Blue" marks "Kind" in its title and nothing in its artist
+
+  Rule: Playlists are found by name
+
+    Background:
+      Given these playlists:
+        | name           | folder |
+        | Road trip      |        |
+        | Work           | yes    |
+        | Björk for work |        |
+        | Post           |        |
+        | Davis          |        |
+
+    Scenario Outline: A search finds the playlist
+      When I search for "<search>"
+      Then the playlist results are <playlists>
+
+      Examples:
+        | search    | playlists        |
+        | road      | "Road trip"      |
+        | trip road | "Road trip"      |
+        | bjork     | "Björk for work" |
+        | road jazz | nothing          |
+
+    Scenario: Folders are not found
+      When I search for "work"
+      Then the playlist results are "Björk for work"
+
+    Scenario: A playlist is not found by its tracks' names
+      Given the playlist "Road trip" holds "Hyperballad"
+      When I search for "hyperballad"
+      Then the playlist results are nothing
+      And the track results are "Hyperballad"
+
+    Scenario: Only a playlist is found
+      When I search for "road trip"
+      Then the top result is the playlist "Road trip"
+
+    Scenario: An album comes before a playlist with the same whole name
+      When I search for "post"
+      Then the top result is the album "Post"
+
+    Scenario: A playlist's whole name comes before parts of other names
+      When I search for "davis"
+      Then the top result is the playlist "Davis"
+
+    Scenario: With no whole name, a playlist comes before a track
+      Given these playlists:
+        | name        | folder |
+        | Loader list |        |
+      When I search for "loader"
+      Then the top result is the playlist "Loader list"
+
+    Scenario: Marks in a playlist's name, accents included
+      When I search for "bjork"
+      Then the playlist result "Björk for work" marks "Björk"

@@ -1,6 +1,6 @@
 //! The search results page (docs/design.md sections 5 and 14) on top of the core's search:
 //! track rows and the top result with the matching parts in bold, and the albums found, which
-//! the grid shows as cards. The index is built again only when a search runs after the track
+//! the grid shows as cards; the playlists found go to their own cards. The index is built again only when a search runs after the track
 //! list changed.
 
 use std::ops::Range;
@@ -14,6 +14,7 @@ use slint::{ModelRc, VecModel};
 
 use crate::album::{spoken_time, time};
 use crate::grid::{Grid, play_album};
+use crate::playlist::Playlists;
 use crate::rows::{AlbumLookup, ArtImages, OnDemand, Rows};
 use crate::{AppWindow, Piece, SearchRow, TopResult};
 
@@ -27,6 +28,7 @@ pub enum Tab {
     All,
     Tracks,
     Albums,
+    Playlists,
 }
 
 pub fn tab_name(tab: Tab) -> &'static str {
@@ -34,6 +36,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         Tab::All => "All",
         Tab::Tracks => "Tracks",
         Tab::Albums => "Albums",
+        Tab::Playlists => "Playlists",
     }
 }
 
@@ -41,6 +44,7 @@ pub fn tab_named(name: &str) -> Tab {
     match name {
         "Tracks" => Tab::Tracks,
         "Albums" => Tab::Albums,
+        "Playlists" => Tab::Playlists,
         _ => Tab::All,
     }
 }
@@ -48,6 +52,7 @@ pub fn tab_named(name: &str) -> Tab {
 /// What opening the top result does.
 pub enum Opened {
     Album(usize),
+    Playlist(i64),
     Play(Command),
 }
 
@@ -61,6 +66,8 @@ pub struct Search {
     /// Rows on screen.
     shown: (usize, usize),
     top_art: Option<String>,
+    /// The name and size of a playlist that is the top result.
+    top_playlist: (String, String),
     playing: Option<usize>,
     /// The text last sent to the recent searches.
     remembered: Option<String>,
@@ -77,6 +84,7 @@ impl Search {
             rows,
             shown: (0, ALL_ROWS - 1),
             top_art: None,
+            top_playlist: Default::default(),
             playing: None,
             remembered: None,
         }
@@ -100,18 +108,24 @@ impl Search {
 
     /// Searches and shows the results. Gives whether the text is new, which puts the page back
     /// to its start; the same text again (a rescan, Back) keeps places, clamped.
-    pub fn run(&mut self, app: &AppWindow, grid: &mut Grid, text: &str) -> bool {
+    pub fn run(
+        &mut self,
+        app: &AppWindow,
+        grid: &mut Grid,
+        playlists: &mut Playlists,
+        text: &str,
+    ) -> bool {
         let fresh = text != self.text;
         self.text = text.to_string();
         let index = self
             .index
             .get_or_insert_with(|| SearchIndex::new(grid.tracks(), grid.albums()));
-        self.results = index.search(text);
-        self.make(app, grid);
+        self.results = index.search(text, playlists.nodes());
+        self.make(app, grid, playlists);
         fresh
     }
 
-    fn make(&mut self, app: &AppWindow, grid: &mut Grid) {
+    fn make(&mut self, app: &AppWindow, grid: &mut Grid, playlists: &mut Playlists) {
         let hits = std::mem::take(&mut self.results.tracks);
         let lookup = grid.lookup();
         let art = ArtImages::of(grid, &lookup, hits.iter().map(|h| h.track));
@@ -127,7 +141,19 @@ impl Search {
             }
         });
         grid.set_search(app, self.results.albums.iter().map(|h| h.album).collect());
+        let found: Vec<i64> = self.results.playlists.iter().map(|h| h.id).collect();
+        playlists.set_found(app, grid, &found);
+        let top_playlist = match self.results.top {
+            Some(Top::Playlist(id)) => playlists.nodes().iter().find(|n| n.id == id),
+            _ => None,
+        };
+        self.top_playlist = top_playlist
+            .map(|n| (n.name.clone(), playlists.size(n)))
+            .unwrap_or_default();
         self.top_art = match self.results.top {
+            Some(Top::Playlist(_)) => {
+                top_playlist.and_then(|n| playlists.covers_of(grid, n).into_iter().next())
+            }
             Some(Top::Album(a)) => grid.albums()[a].art.as_ref().map(|a| a.hash.clone()),
             Some(Top::Track(t)) => grid
                 .album_of(t)
@@ -152,6 +178,19 @@ impl Search {
                     artist: pieces(&album.artist, hit.map_or(&none, |h| &h.artist_marks)),
                     name: format!("Top result: {}, album, {}", album.title, album.artist).into(),
                     playing: self.playing.is_some_and(|t| album.tracks.contains(&t)),
+                    art,
+                    art_state,
+                }
+            }
+            Some(Top::Playlist(id)) => {
+                let (name, size) = &self.top_playlist;
+                let hit = self.results.playlists.iter().find(|h| h.id == id);
+                TopResult {
+                    kind: "playlist".into(),
+                    title: pieces(name, hit.map_or(&[], |h| &h.name_marks)),
+                    artist: pieces(size, &[]),
+                    name: format!("Top result: {name}, playlist, {size}").into(),
+                    playing: false,
                     art,
                     art_state,
                 }
@@ -248,13 +287,20 @@ impl Search {
     pub fn open_top(&self) -> Option<Opened> {
         match self.results.top? {
             Top::Album(a) => Some(Opened::Album(a)),
+            Top::Playlist(id) => Some(Opened::Playlist(id)),
             Top::Track(t) => self.play_track(t).map(Opened::Play),
         }
     }
 
-    pub fn play_top(&self, albums: &[Album]) -> Option<Command> {
+    pub fn play_top(
+        &self,
+        albums: &[Album],
+        tracks: &[Track],
+        playlists: &mut Playlists,
+    ) -> Option<Command> {
         match self.results.top? {
             Top::Album(a) => play_album(&albums[a]),
+            Top::Playlist(id) => playlists.play(tracks, id),
             Top::Track(t) => self.play_track(t),
         }
     }

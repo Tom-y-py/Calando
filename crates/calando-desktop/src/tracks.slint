@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, MenuItem, TabBar } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { FocusRing, MenuItem, RowArea, TabBar } from "widgets.slint";
 
 // One row of the Library's Tracks tab.
 export struct ListRow {
@@ -73,6 +73,8 @@ component ColumnHeader inherits Rectangle {
 
 component ListRowItem inherits Rectangle {
     in property <ListRow> track;
+    // Its place in the list.
+    in property <int> index;
     in property <bool> selected;
     // The tab holds the focus of the main area, so a selected row takes focus when selected.
     in property <bool> in-main;
@@ -106,16 +108,12 @@ component ListRowItem inherits Rectangle {
         }
     }
 
-    ta := TouchArea {
-        clicked => { fs.focus(); }
+    ta := RowArea {
+        source: Source.list-track;
+        index: root.index;
+        chosen => { fs.focus(); }
+        menu(x, y) => { root.menu(x, y); }
         double-clicked => { root.play(); }
-        pointer-event(e) => {
-            Input.pointer(e);
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                fs.focus();
-                root.menu(self.mouse-x, self.mouse-y);
-            }
-        }
     }
 
     HorizontalLayout {
@@ -488,6 +486,7 @@ export component TrackList inherits Rectangle {
                             x: Theme.s4;
                             width: parent.width - 2 * Theme.s4;
                             track: row;
+                            index: i;
                             selected: i == root.selected;
                             // A row past the end of a new, shorter list is about to go: it must
                             // not take focus.
@@ -571,7 +570,17 @@ export component TrackList inherits Rectangle {
                         root.add-to-queue(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-info.focus-it(); }
+                    moved(step) => { if step > 0 { menu-playlist.focus-it(); } else { menu-info.focus-it(); } }
+                }
+                menu-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Adding.pick(Source.list-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-add.focus-it(); } }
                 }
                 menu-info := MenuItem {
                     text: "Track info";
@@ -582,7 +591,7 @@ export component TrackList inherits Rectangle {
                         root.info(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-add.focus-it(); }
+                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
             }
         }

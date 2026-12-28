@@ -414,6 +414,7 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 
 - **Goal:** "Add to playlist" in every track and album menu, the "already in" question, dragging tracks onto the sidebar, the folder page, "Move to folder" and dragging playlists into folders. Playlists join search results.
 - **UI check:** the submenu by keyboard only, Skip focused first, a drag onto a playlist and one into a folder.
+- **Done (2026-12-28):** `adding.rs` (the list, the question, what is dragged), `picker.slint`, `folder.slint`, `shelf.rs` (cards of playlists and folders), playlist names in the core's search. The full UI check passes 528/528. Choices: the list opens in the menu's place with folder names as headings; "New playlist..." there makes it at the top level; only track rows can be dragged, not album cards; clicking a folder opens its page and its triangle opens and closes it; `[+]` is a menu; Play on a folder includes the folders in it; in the search's top result a playlist ranks after an album and before a track; Ctrl+N on a folder's page makes the playlist in it; F2 on a card opens its page to rename it. Known limits: a rescan while a row is dragged from the album, Tracks or search lists may lose the drop; the list takes about 0.1 s to open with 1,000 playlists; no keyboard way to reorder the tree.
 
 ### Step 5.5: .m3u import and export
 

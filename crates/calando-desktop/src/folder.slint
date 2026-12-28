@@ -1,0 +1,331 @@
+import { Theme, Input, Region } from "theme.slint";
+import { IconButton, MenuItem, NameField, TextButton } from "widgets.slint";
+import { AlbumGrid, GridRow } from "grid.slint";
+
+// The page of a playlist folder (docs/design.md sections 8 and 14): what it holds, as cards.
+export component FolderPage inherits Rectangle {
+    in property <int> folder-id;
+    in property <string> name;
+    // "1 folder, 3 playlists"
+    in property <string> totals;
+    in property <[GridRow]> rows;
+    in property <int> count;
+    // Some track in it can be played.
+    in property <bool> can-play;
+    in property <bool> has-current;
+    in property <bool> playing;
+    // Shown and holding the main area.
+    in property <bool> active;
+    // What had the page's focus last: -1 Play, -3 the folder menu button, -4 Shuffle, -7 the
+    // name being edited, else the selected card.
+    out property <int> focus-item: root.head-item < 0 ? root.head-item : grid.selected;
+    out property <length> scroll: grid.scroll;
+    out property <bool> menu-open: page-menu.is-open || grid.menu-open;
+    out property <bool> name-focused: name-field.has-focus;
+    callback play-pause;
+    callback shuffle;
+    callback add-to-queue;
+    callback rename(int, string);
+    callback delete;
+    // At this place in the window.
+    callback move-to-folder(length, length);
+    // These name a card by its place.
+    callback open-card(int);
+    callback rename-card(int);
+    callback play-card(int);
+    callback shuffle-card(int);
+    callback add-card(int);
+    callback move-card(int, length, length);
+    callback rows-shown(int, int);
+    callback columns-changed(int);
+
+    // As `focus-item`, with 0 for any card.
+    property <int> head-item: -1;
+    // The rename ends when focus goes elsewhere in the window, as on the playlist page.
+    property <bool> on-name: root.head-item == -7 && Input.region == Region.main;
+    changed on-name => {
+        if !root.on-name {
+            root.finish-rename();
+        }
+    }
+    property <string> shown: (root.active ? "1" : "0") + " " + grid.first-row + " " + grid.last-row + " " + root.folder-id;
+    changed shown => {
+        if root.active {
+            root.rows-shown(grid.first-row, grid.last-row);
+        } else {
+            root.rows-shown(-1, -1);
+        }
+    }
+
+    // The start item when the page opens: the first card, or the menu of an empty folder.
+    public function focus-start() {
+        if root.count > 0 {
+            root.head-item = 0;
+            grid.focus-start();
+        } else {
+            root.focus-head();
+        }
+    }
+
+    // Play, or the menu of a folder with nothing to play.
+    function focus-head() {
+        if root.can-play {
+            root.head-item = -1;
+            play-button.focus-it();
+        } else {
+            root.head-item = -3;
+            more-button.focus-it();
+        }
+    }
+
+    public function focus-last() {
+        if root.head-item == -3 {
+            more-button.focus-it();
+        } else if root.head-item == -4 && root.can-play {
+            shuffle-button.focus-it();
+        } else if root.head-item == 0 && root.count > 0 {
+            grid.focus-start();
+        } else {
+            root.focus-head();
+        }
+    }
+
+    public function restore(item: int, scroll: length, take-focus: bool) {
+        root.close-menus();
+        root.head-item = min(item, 0);
+        grid.restore(max(item, 0), scroll, false);
+        if take-focus {
+            root.focus-last();
+        }
+    }
+
+    // Another folder: the top of the page, the first card selected.
+    public function reset() {
+        root.close-menus();
+        root.head-item = root.count > 0 ? 0 : -3;
+        grid.show-start();
+    }
+
+    public function close-menus() {
+        page-menu.close();
+        grid.close-menus();
+    }
+
+    // Rust made the cards again.
+    public function rows-changed(new-width: bool) {
+        page-menu.close();
+        grid.rows-changed(new-width);
+        // Slint drops the focus of a hidden item.
+        if root.active && !Input.modal && Input.region == Region.main && !root.can-play && (root.head-item == -1 || root.head-item == -4) {
+            root.focus-head();
+        }
+    }
+
+    public function start-rename() {
+        root.close-menus();
+        if !name-field.editing {
+            root.head-item = -7;
+            name-field.start();
+        }
+    }
+
+    public function finish-rename() {
+        name-field.finish();
+    }
+
+    function header-key(e: KeyEvent) -> EventResult {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == Key.DownArrow && root.count > 0 {
+            root.head-item = 0;
+            grid.focus-start();
+            return accept;
+        }
+        reject
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.F2 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                if root.head-item == 0 && root.count > 0 {
+                    root.rename-card(grid.selected);
+                } else {
+                    root.start-rename();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        // Under the page, so the mouse side buttons work on its empty parts too. A right-click
+        // on the header opens the folder menu, as `[...]` does.
+        TouchArea {
+            pointer-event(e) => {
+                Input.pointer(e);
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                    page-menu.show();
+                }
+            }
+        }
+
+        VerticalLayout {
+            VerticalLayout {
+                // Else it shares the page's height with the cards.
+                height: self.preferred-height;
+                padding: Theme.s4;
+                spacing: Theme.s1;
+                Text {
+                    text: "FOLDER";
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+                name-field := NameField {
+                    node: root.folder-id;
+                    name: root.name;
+                    kind: "Folder";
+                    renamed(id, name) => { root.rename(id, name); }
+                    left => { root.focus-head(); }
+                    double-clicked => { root.start-rename(); }
+                }
+                Text {
+                    text: root.totals;
+                    color: Theme.muted;
+                    font-size: Theme.font-body;
+                    accessible-role: text;
+                }
+                Rectangle { height: Theme.s1; }
+                Rectangle {
+                    height: Theme.button;
+                    HorizontalLayout {
+                        // Slint keeps the spacing after the hidden Play and Shuffle.
+                        x: root.can-play ? 0 : -2 * Theme.s2;
+                        width: parent.width;
+                        spacing: Theme.s2;
+                        alignment: start;
+                        play-button := TextButton {
+                            visible: root.can-play;
+                            text: root.has-current && root.playing ? "Pause" : "Play";
+                            icon: root.has-current && root.playing
+                                ? @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg")
+                                : @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
+                            primary: true;
+                            region: Region.main;
+                            clicked => { root.play-pause(); }
+                            focused => { root.head-item = -1; }
+                            key(e) => { root.header-key(e) }
+                        }
+                        shuffle-button := TextButton {
+                            visible: root.can-play;
+                            text: "Shuffle";
+                            region: Region.main;
+                            clicked => { root.shuffle(); }
+                            focused => { root.head-item = -4; }
+                            key(e) => { root.header-key(e) }
+                        }
+                        more-button := IconButton {
+                            icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-more-horizontal-symbolic.svg");
+                            name: "Folder menu";
+                            region: Region.main;
+                            clicked => { page-menu.show(); }
+                            key(e) => { root.header-key(e) }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.head-item = -3;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.count == 0: Text {
+                    text: "This folder is empty. Drag playlists onto it in the sidebar, or use \"Move to folder\" in a playlist's menu.";
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Playlists";
+                grid := AlbumGrid {
+                    header: false;
+                    playlists: true;
+                    active: root.active && root.head-item == 0;
+                    rows: root.rows;
+                    count: root.count;
+                    open(pos) => { root.open-card(pos); }
+                    play(pos) => { root.play-card(pos); }
+                    shuffle(pos) => { root.shuffle-card(pos); }
+                    add-to-queue(pos) => { root.add-card(pos); }
+                    move-to-folder(pos, x, y) => { root.move-card(pos, x, y); }
+                    columns-changed(n) => { root.columns-changed(n); }
+                    card-focused => { root.head-item = 0; }
+                    emptied => { root.focus-head(); }
+                    up-out => { root.focus-head(); }
+                }
+            }
+        }
+    }
+
+    page-menu := PopupWindow {
+        x: more-button.absolute-position.x - root.absolute-position.x;
+        y: more-button.absolute-position.y - root.absolute-position.y + Theme.button + Theme.s0;
+        width: 200px;
+        Rectangle {
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-small;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Folder menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                page-add := MenuItem {
+                    text: "Add to queue";
+                    activated => {
+                        page-menu.close();
+                        root.add-to-queue();
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-rename.focus-it(); } else { page-delete.focus-it(); } }
+                }
+                page-rename := MenuItem {
+                    text: "Rename";
+                    key: "F2";
+                    first: false;
+                    activated => {
+                        page-menu.close();
+                        root.start-rename();
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-move.focus-it(); } else { page-add.focus-it(); } }
+                }
+                page-move := MenuItem {
+                    text: "Move to folder";
+                    first: false;
+                    activated => {
+                        page-menu.close();
+                        root.move-to-folder(more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-delete.focus-it(); } else { page-rename.focus-it(); } }
+                }
+                page-delete := MenuItem {
+                    text: "Delete folder";
+                    first: false;
+                    activated => {
+                        page-menu.close();
+                        root.delete();
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-add.focus-it(); } else { page-move.focus-it(); } }
+                }
+            }
+        }
+    }
+}

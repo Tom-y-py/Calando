@@ -44,6 +44,26 @@ export global Theme {
 // Regions in F6 order (docs/design.md section 1).
 export enum Region { top, sidebar, main, side-panel, status, player }
 
+// Where tracks to add to a playlist come from; the index that goes with it is the row's or the
+// card's place there.
+export enum Source { library-card, search-card, album, album-track, list-track, search-track, playlist-track }
+
+// Adding tracks to a playlist (docs/design.md section 14), from any page: by the menu, or by
+// dragging rows onto the sidebar.
+export global Adding {
+    // "Add to playlist" was chosen: the list of playlists opens at this place in the window.
+    callback pick(Source, int, length, length);
+    // Rows are being dragged; Rust sets `dragging` when they hold a track that can be added.
+    callback drag(Source, int);
+    callback drop();
+    in-out property <bool> dragging;
+    // What is dragged: its title.
+    in-out property <string> text;
+    // The pointer in the window.
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
 export global Input {
     // Set by any key press and cleared by any click: the focus outline shows only while set.
     in-out property <bool> keyboard;
@@ -57,6 +77,8 @@ export global Input {
     // pointer: so the mouse side buttons work everywhere.
     public function pointer(e: PointerEvent) {
         if e.kind == PointerEventKind.down {
+            // A row that went while it was dragged never said the drag ended.
+            Adding.dragging = false;
             if e.button == PointerEventButton.back {
                 self.back();
             } else if e.button == PointerEventButton.forward {

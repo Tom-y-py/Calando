@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, IconButton, MenuItem, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { FocusRing, IconButton, MenuItem, NameField, TextButton } from "widgets.slint";
 import { Art } from "search.slint";
 
 // One track of the playlist page.
@@ -32,12 +32,13 @@ component PlaylistRowItem inherits Rectangle {
     callback menu(length, length);
     callback focused;
     callback key(KeyEvent) -> EventResult;
-    // The pointer's height in the window while dragging this row.
     callback drag-start;
-    callback drag-move(length);
+    // Where the pointer is in the window while dragging this row.
+    callback drag-move(length, length);
     callback drag-end;
 
     property <bool> hovered: ta.has-hover;
+    property <length> press-x;
     property <length> press-y;
     property <bool> dragging;
     property <string> name: root.track.missing
@@ -77,12 +78,12 @@ component PlaylistRowItem inherits Rectangle {
             if !self.pressed {
                 return;
             }
-            if !root.dragging && abs(self.mouse-y - root.press-y) > 6px {
+            if !root.dragging && (abs(self.mouse-y - root.press-y) > 6px || abs(self.mouse-x - root.press-x) > 6px) {
                 root.dragging = true;
                 root.drag-start();
             }
             if root.dragging {
-                root.drag-move(self.absolute-position.y + self.mouse-y);
+                root.drag-move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         pointer-event(e) => {
@@ -95,6 +96,7 @@ component PlaylistRowItem inherits Rectangle {
                 return;
             }
             if e.kind == PointerEventKind.down {
+                root.press-x = self.mouse-x;
                 root.press-y = self.mouse-y;
                 root.dragging = false;
             } else if e.kind == PointerEventKind.up && root.dragging {
@@ -244,12 +246,14 @@ export component PlaylistPage inherits Rectangle {
     out property <int> focus-item: -1;
     out property <length> scroll: -sv.content-y;
     out property <bool> menu-open: page-menu.is-open || track-menu.is-open || missing-menu.is-open || column-menu.is-open;
-    out property <bool> name-focused: input.has-focus;
+    out property <bool> name-focused: name-field.has-focus;
     callback play-pause;
     callback shuffle;
     callback add-to-queue;
     callback rename(int, string);
     callback delete;
+    // At this place in the window.
+    callback move-to-folder(length, length);
     callback play-track(int);
     callback add-track(int);
     callback track-info(int);
@@ -258,9 +262,6 @@ export component PlaylistPage inherits Rectangle {
     // First and last row on screen, -1 while the page is not shown.
     callback rows-shown(int, int);
 
-    property <bool> renaming;
-    property <int> rename-id;
-    property <string> rename-from;
     // The rename ends when focus goes elsewhere in the window. The field losing focus is not
     // enough to know: it also does when the user switches to another program.
     property <bool> on-name: root.focus-item == -7 && Input.region == Region.main;
@@ -370,7 +371,7 @@ export component PlaylistPage inherits Rectangle {
         root.dragging = false;
         root.selected = clamp(line, 0, max(0, root.rows.length - 1));
         sv.content-y = -clamp(-sv.content-y, 0, max(0, root.content-height() - sv.visible-height));
-        if !root.active || Input.modal || root.renaming {
+        if !root.active || Input.modal || name-field.editing {
             return;
         }
         if take-focus && root.rows.length > 0 {
@@ -389,29 +390,16 @@ export component PlaylistPage inherits Rectangle {
     // The name in the header becomes a text field.
     public function start-rename() {
         root.close-menus();
-        if root.renaming {
+        if name-field.editing {
             return;
         }
         sv.content-y = 0;
-        root.rename-id = root.playlist-id;
-        root.rename-from = root.name;
         root.focus-item = -7;
-        input.text = root.name;
-        root.renaming = true;
-        Input.region = Region.main;
-        input.focus();
-        input.select-all();
+        name-field.start();
     }
 
-    // Leaving the field keeps the new name, unless it is empty; the page may be gone by then,
-    // so the playlist renamed is the one the field was opened for.
     public function finish-rename() {
-        if root.renaming {
-            root.renaming = false;
-            if !input.text.is-empty && input.text != root.rename-from {
-                root.rename(root.rename-id, input.text);
-            }
-        }
+        name-field.finish();
     }
 
     pure function content-height() -> length {
@@ -456,8 +444,16 @@ export component PlaylistPage inherits Rectangle {
     }
 
     function drop() {
-        if root.dragging {
+        // Over the sidebar; also when the rows were made again since the drag began, as what is
+        // dragged was noted by its file.
+        if Adding.dragging {
             root.dragging = false;
+            Adding.drop();
+        } else if root.dragging {
+            root.dragging = false;
+            if Adding.x < root.absolute-position.x {
+                return;
+            }
             let to = root.drop-gap > root.drag-from ? root.drop-gap - 1 : root.drop-gap;
             if to != root.drag-from {
                 root.move-track(root.drag-from, to);
@@ -605,82 +601,13 @@ export component PlaylistPage inherits Rectangle {
                         font-weight: 700;
                         accessible-role: none;
                     }
-                    Rectangle {
-                        height: 52px;
-                        Text {
-                            x: 0;
-                            width: parent.width;
-                            visible: !root.renaming;
-                            text: root.name;
-                            color: Theme.text;
-                            font-size: 36px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            accessible-role: text;
-                            accessible-label: "Playlist " + root.name;
-                            TouchArea {
-                                pointer-event(e) => { Input.pointer(e); }
-                                double-clicked => { root.start-rename(); }
-                            }
-                            Tooltip {
-                                Rectangle {
-                                    background: Theme.popup-bg;
-                                    border-width: 1px;
-                                    border-color: Theme.line;
-                                    border-radius: Theme.radius-small;
-                                    HorizontalLayout {
-                                        padding: Theme.s1;
-                                        Text {
-                                            text: root.name;
-                                            color: Theme.text;
-                                            font-size: Theme.font-small;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Rectangle {
-                            visible: root.renaming;
-                            background: Theme.raised-bg;
-                            border-width: Theme.focus-width;
-                            border-color: Theme.accent;
-                            border-radius: Theme.radius-small;
-                            clip: true;
-                            input := TextInput {
-                                x: Theme.s1;
-                                width: parent.width - 2 * Theme.s1;
-                                height: parent.height;
-                                color: Theme.text;
-                                font-size: 32px;
-                                font-weight: 700;
-                                single-line: true;
-                                vertical-alignment: center;
-                                accessible-label: "Playlist name";
-                                key-pressed(e) => {
-                                    if e.text == Key.Tab || e.text == Key.Backtab {
-                                        root.finish-rename();
-                                        root.focus-start();
-                                        return accept;
-                                    }
-                                    if e.text == Key.Return {
-                                        root.renaming = false;
-                                        // An empty name is sent too: the core refuses it and says so.
-                                        if self.text != root.rename-from {
-                                            root.rename(root.rename-id, self.text);
-                                        }
-                                        root.focus-start();
-                                        return accept;
-                                    }
-                                    if e.text == Key.Escape {
-                                        root.renaming = false;
-                                        root.focus-start();
-                                        return accept;
-                                    }
-                                    reject
-                                }
-                            }
-                        }
+                    name-field := NameField {
+                        node: root.playlist-id;
+                        name: root.name;
+                        kind: "Playlist";
+                        renamed(id, name) => { root.rename(id, name); }
+                        left => { root.focus-start(); }
+                        double-clicked => { root.start-rename(); }
                     }
                     Text {
                         text: root.totals;
@@ -845,12 +772,24 @@ export component PlaylistPage inherits Rectangle {
                     drag-start => {
                         root.drag-from = self.i;
                         root.dragging = true;
+                        Adding.x = root.absolute-position.x;
                     }
-                    drag-move(y) => { root.drag-y = y; }
+                    drag-move(x, y) => {
+                        root.drag-y = y;
+                        Adding.x = x;
+                        Adding.y = y;
+                        // Inside the page a drag moves the track; over the sidebar it adds it to
+                        // another playlist.
+                        if x >= root.absolute-position.x {
+                            Adding.dragging = false;
+                        } else if root.dragging && !Adding.dragging {
+                            Adding.drag(Source.playlist-track, root.drag-from);
+                        }
+                    }
                     drag-end => { root.drop(); }
                 }
                 // The 2 px line where a dragged track will land (docs/design.md section 14).
-                if root.dragging: Rectangle {
+                if root.dragging && Adding.x >= root.absolute-position.x: Rectangle {
                     x: 0;
                     y: root.drop-gap * root.line - 1px;
                     width: parent.width;
@@ -900,11 +839,21 @@ export component PlaylistPage inherits Rectangle {
                     cancelled => { page-menu.close(); }
                     moved(step) => {
                         if step > 0 {
-                            page-delete.focus-it();
+                            page-move.focus-it();
                         } else {
                             page-add.focus-it();
                         }
                     }
+                }
+                page-move := MenuItem {
+                    text: "Move to folder";
+                    first: false;
+                    activated => {
+                        page-menu.close();
+                        root.move-to-folder(more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-delete.focus-it(); } else { page-rename.focus-it(); } }
                 }
                 page-delete := MenuItem {
                     text: "Delete playlist";
@@ -918,7 +867,7 @@ export component PlaylistPage inherits Rectangle {
                         if step > 0 {
                             page-add.focus-it();
                         } else {
-                            page-rename.focus-it();
+                            page-move.focus-it();
                         }
                     }
                 }
@@ -949,11 +898,21 @@ export component PlaylistPage inherits Rectangle {
                     cancelled => { track-menu.close(); }
                     moved(step) => {
                         if step > 0 {
-                            track-remove.focus-it();
+                            track-playlist.focus-it();
                         } else {
                             track-details.focus-it();
                         }
                     }
+                }
+                track-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Adding.pick(Source.playlist-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { track-remove.focus-it(); } else { track-add.focus-it(); } }
                 }
                 track-remove := MenuItem {
                     text: "Remove from playlist";
@@ -968,7 +927,7 @@ export component PlaylistPage inherits Rectangle {
                         if step > 0 {
                             track-details.focus-it();
                         } else {
-                            track-add.focus-it();
+                            track-playlist.focus-it();
                         }
                     }
                 }

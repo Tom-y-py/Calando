@@ -64,12 +64,12 @@ fn main() {
         let mut times: Vec<Duration> = (0..21)
             .map(|_| {
                 let started = Instant::now();
-                std::hint::black_box(index.search(query));
+                std::hint::black_box(index.search(query, &[]));
                 started.elapsed()
             })
             .collect();
         times.sort();
-        let results = index.search(query);
+        let results = index.search(query, &[]);
         println!(
             "{query:>10}: {:>5} tracks, {:>4} albums, median {:.1} ms, slowest {:.1} ms",
             results.tracks.len(),

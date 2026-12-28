@@ -707,9 +707,9 @@ def check_search(app, music):
            tracks_tab is not None and tracks_tab.get_name() == "Tracks, 4 results" and enabled(tracks_tab)
            and albums_tab is not None and albums_tab.get_name() == "Albums, 1 result" and enabled(albums_tab),
            f"{tracks_tab and tracks_tab.get_name()!r}, {albums_tab and albums_tab.get_name()!r}")
-    report("the results have no Artists or Playlists tab yet",
-           find(app, roles={"page tab"}, prefix="Artists") is None
-           and find(app, roles={"page tab"}, prefix="Playlists") is None)
+    report("the results have no Artists tab yet", find(app, roles={"page tab"}, prefix="Artists") is None)
+    playlists_tab = find(app, roles={"page tab"}, prefix="Playlists")
+    report("without playlists their tab is disabled", playlists_tab is not None and not enabled(playlists_tab))
     top = f"Top result: {ALBUM}, album, {ARTIST}"
     send(app, "Return")
     report("Enter in the field moves focus to the top result",
@@ -2012,6 +2012,8 @@ def check_dialogs(app):
     report("the menu key on a row opens its menu on Add to queue",
            wait_for(lambda: focus_name(app) == "Add to queue", 2), repr(focus_name(app)))
     send(app, "Down")
+    focus_becomes(app, "with Add to playlist", "Add to playlist")
+    send(app, "Down")
     send(app, "Return")
     report("its Track info opens the dialog", wait_for(lambda: dialog(app, "Track info"), 3) is not None)
     send(app, "Escape")
@@ -2024,8 +2026,9 @@ def check_dialogs(app):
                   wait_for(lambda: focus_name(app) == "Album menu", 2), repr(focus_name(app))):
         return
     send(app, "Return")
-    report("the album menu opens on Album info", wait_for(lambda: focus_name(app) == "Album info", 2),
-           repr(focus_name(app)))
+    focus_becomes(app, "the album menu opens on Add to playlist", "Add to playlist")
+    send(app, "Down")
+    focus_becomes(app, "with Album info under it", "Album info")
     send(app, "Return")
     report("Album info opens", wait_for(lambda: dialog(app, "Album info"), 3) is not None)
     report("Album info shows the album's format",
@@ -2121,6 +2124,24 @@ def check_history(app):
     xtest.move_pointer(0, 0)
 
     send(app, "alt+Right")
+    wait_for(lambda: album_page(app, LAST) is not None, 3)
+    send(app, "alt+Left")
+    wait_for(lambda: focus_starts(app, LAST + ","), 3)
+    send(app, "Home")
+    send(app, "Return")
+    wait_for(lambda: album_page(app, ALBUM) is not None, 3)
+    send(app, "alt+Left")
+    wait_for(lambda: focus_starts(app, ALBUM + ","), 3)
+    send(app, "alt+Right")
+    wait_for(lambda: album_page(app, ALBUM) is not None, 3)
+    on_page_play(app, "Forward to an album left with focus on Play lands on Play")
+    send(app, "Down")
+    report("Down from there goes to the first track",
+           wait_for(lambda: focus_name(app) == row_name(1), 2), repr(focus_name(app)))
+    send(app, "alt+Left")
+    wait_for(lambda: focus_starts(app, ALBUM + ","), 3)
+    send(app, "End")
+    send(app, "Return")
     wait_for(lambda: album_page(app, LAST) is not None, 3)
     focus_region(app, "Sidebar")
     library = find(app, name="Library")
@@ -2565,7 +2586,7 @@ ADDED = 1_750_000_000
 
 
 def seed_playlists(database):
-    """Playlists cannot be filled from the window before step 5.4, so they are written here."""
+    """The same playlists each time, without filling them in the window first."""
     db = sqlite3.connect(database)
 
     def node(kind, name, parent, place):
@@ -2634,8 +2655,8 @@ def check_tree(app):
     send(app, "Left")
     focus_becomes(app, "Left closes a folder", "Work, folder, collapsed")
     report("what it holds is no longer in the tree", find(app, name=want[2]) is None)
-    send(app, "Return")
-    focus_becomes(app, "Enter opens it again", "Work, folder, expanded")
+    send(app, "Right")
+    focus_becomes(app, "Right opens it again", "Work, folder, expanded")
     send(app, "Down")
     send(app, "Left")
     focus_becomes(app, "Left on a playlist goes to its folder", "Work, folder")
@@ -2713,7 +2734,9 @@ def check_playlist_rows(app):
     send(app, "Menu")
     focus_becomes(app, "the menu key on a row opens its menu", "Add to queue")
     send(app, "Down")
-    focus_becomes(app, "with Remove from playlist", "Remove from playlist")
+    focus_becomes(app, "with Add to playlist", "Add to playlist")
+    send(app, "Down")
+    focus_becomes(app, "and Remove from playlist", "Remove from playlist")
     send(app, "Escape")
     focus_becomes(app, "Escape closes it, focus back on the row", "1, Sweep part 2,")
     send(app, "Down")
@@ -2796,10 +2819,7 @@ def check_new_and_delete(app):
     report("Forward to the new one", wait_for(lambda: playlist_page(app, "fresh"), 3) is not None)
     send(app, "Return")
     focus_becomes(app, "Enter on its menu button opens the menu", "Add to queue")
-    send(app, "End")
-    if not focus_starts(app, "Delete playlist"):
-        send(app, "Down")
-        send(app, "Down")
+    send(app, "Up")
     focus_becomes(app, "Delete playlist is the last item", "Delete playlist")
     send(app, "Return")
     question = "Delete playlist fresh?"
@@ -2944,6 +2964,202 @@ def check_narrow_tree(app, window):
            wait_for(lambda: focus_starts(app, "night drive, playlist"), 3), repr(focus_name(app)))
 
 
+def tree_names(app):
+    side = landmark(app, "Sidebar")
+    names = [a.get_name() for a in atspi.find_all(side, roles={"list item"})] if side else []
+    return [re.sub(r", current page$", "", n) for n in names]
+
+
+def to_tree(app, prefix):
+    focus_region(app, "Sidebar")
+    send(app, "Home")
+    keys_until(app, "Down", lambda n: n.startswith(prefix), 12)
+
+
+def drag_to(app, source, target, down=0.5):
+    """Drags the middle of one list row to a point `down` the height of another."""
+    a, b = (wait_for(lambda: find(app, roles={"list item"}, prefix=p), 3) for p in (source, target))
+    if not report(f"both ends of the drag are there: {source!r}, {target!r}", bool(a and b)):
+        return
+    a, b = extents(a), extents(b)
+    if not has(frame(app), Atspi.StateType.ACTIVE):
+        raise NotActive("a drag to the sidebar")
+    xtest.drag(1, (a.x + a.width // 3, a.y + a.height // 2),
+               (b.x + b.width // 2, b.y + int(b.height * down)))
+    xtest.move_pointer(0, 0)
+
+
+def tree_has(app, step, name):
+    return report(step, wait_for(lambda: name in tree_names(app), 3), str(tree_names(app)))
+
+
+def check_adding(app):
+    """On the playlist "night drive": Sweep parts 2, 3 and 1."""
+    to_tree(app, "night drive, playlist")
+    send(app, "Return")
+    wait_for(lambda: playlist_page(app, "night drive"), 3)
+    focus_region(app, "Main area")
+    keys_until(app, "Down", lambda n: n.startswith("1, Sweep part 2,"), 3)
+    send(app, "Menu")
+    keys_until(app, "Down", lambda n: n == "Add to playlist", 4)
+    send(app, "Return")
+    focus_becomes(app, "Add to playlist opens the list on New playlist...", "New playlist...")
+    seen = []
+    for _ in range(4):
+        send(app, "Down")
+        seen.append((focus_name(app) or "").split(",")[0])
+    report("Down goes over the playlists, past the folder's name, and round",
+           seen == ["night drive", "Focus", "Many", "New playlist..."], str(seen))
+    send(app, "Escape")
+    focus_becomes(app, "Escape closes the list, focus back on the row", "1, Sweep part 2,")
+
+    def add_to(name):
+        send(app, "Menu")
+        keys_until(app, "Down", lambda n: n == "Add to playlist", 4)
+        send(app, "Return")
+        keys_until(app, "Down", lambda n: n.startswith(name), 5)
+        send(app, "Return")
+
+    question = "Already in Focus"
+    add_to("Focus")
+    report("a track the playlist holds is asked about",
+           wait_for(lambda: dialog(app, question), 3) is not None)
+    focus_becomes(app, "focus starts on Skip", "Skip")
+    send(app, "Return")
+    focus_becomes(app, "Skip closes it, focus back on the row", "1, Sweep part 2,")
+    tree_has(app, "and adds nothing", "Focus, playlist, 2 tracks")
+    add_to("Focus")
+    wait_for(lambda: dialog(app, question), 3)
+    send(app, "Tab")
+    focus_becomes(app, "Tab goes to Add anyway", "Add anyway")
+    send(app, "Return")
+    tree_has(app, "Add anyway adds it", "Focus, playlist, 3 tracks")
+    report("the strip says so", wait_for(lambda: find(app, name="Added to Focus"), 2) is not None)
+
+    drag_to(app, "2, Sweep part 3,", "Focus, playlist")
+    tree_has(app, "a track dragged onto a playlist is added", "Focus, playlist, 4 tracks")
+    rows_become(app, "and stays where it was", 2, 3, 1)
+
+    focus_region(app, "Main area")
+    send(app, "Home")
+    if focus_name(app) == "Play":
+        send(app, "Down")
+    add_to("New playlist...")
+    focus_becomes(app, "New playlist... opens its page with the name to edit", "Playlist name")
+    type_text(app, "picked")
+    send(app, "Return")
+    tree_has(app, "it holds the track", "picked, playlist, 1 track")
+
+    send(app, "alt+Left")
+    focus_region(app, "Sidebar")
+    keys_until(app, "Up", lambda n: n.startswith("Library"), 12)
+    send(app, "Return")
+    wait_for(lambda: card(app, ALBUM), 3)
+    focus_region(app, "Main area")
+    keys_until(app, "Tab", lambda n: n.startswith(ALBUM + ","), 5)
+    add_to("picked")
+    heading = "1 of 4 tracks is already in picked"
+    report("an album says how many it holds", wait_for(lambda: dialog(app, heading), 3) is not None)
+    focus_becomes(app, "focus starts on Skip duplicates", "Skip duplicates")
+    send(app, "Escape")
+    focus_becomes(app, "Escape goes back to the card", ALBUM)
+    tree_has(app, "and adds nothing at all", "picked, playlist, 1 track")
+    add_to("picked")
+    wait_for(lambda: dialog(app, heading), 3)
+    send(app, "Return")
+    tree_has(app, "Skip duplicates adds the rest", "picked, playlist, 4 tracks")
+
+
+def check_folders(app):
+    order = lambda: [n.split(",")[0] for n in tree_names(app)
+                     if ", playlist, " in n or ", folder, " in n]
+    drag_to(app, "picked, playlist", "Work, folder")
+    tree_has(app, "a playlist dragged onto a folder goes into it", "Work, folder, expanded, 2 playlists")
+    report("as the last in it", order() == ["night drive", "Work", "Focus", "picked", "Many"], str(order()))
+    drag_to(app, "Many, playlist", "night drive, playlist", 0.1)
+    report("dragged to the top edge of the first, a playlist becomes the first",
+           wait_for(lambda: order() == ["Many", "night drive", "Work", "Focus", "picked"], 3), str(order()))
+
+    to_tree(app, "Work, folder")
+    send(app, "Return")
+    report("Enter on a folder opens its page", wait_for(lambda: find(app, name="Folder Work"), 3) is not None)
+    focus_region(app, "Main area")
+    focus_becomes(app, "F6 goes to its first card", "Focus, ")
+    send(app, "F2")
+    focus_becomes(app, "F2 on a card opens its page with the name to edit", "Playlist name")
+    report("the card's name", field_text(find(app, name="Playlist name")) == "Focus")
+    send(app, "Escape")
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the card", "Focus, ")
+    send(app, "ctrl+n")
+    focus_becomes(app, "Ctrl+N on a folder's page makes a playlist", "Playlist name")
+    type_text(app, "inside")
+    send(app, "Return")
+    tree_has(app, "in that folder", "Work, folder, expanded, 3 playlists")
+    to_tree(app, "inside, playlist")
+    send(app, "Delete")
+    wait_for(lambda: dialog(app, "Delete playlist inside?"), 3)
+    send(app, "Tab")
+    send(app, "Return")
+    tree_has(app, "deleted again", "Work, folder, expanded, 2 playlists")
+    to_tree(app, "Work, folder")
+    send(app, "Return")
+    wait_for(lambda: find(app, name="Folder Work"), 3)
+    focus_region(app, "Main area")
+    send(app, "Menu")
+    keys_until(app, "Down", lambda n: n == "Move to folder", 5)
+    send(app, "Return")
+    focus_becomes(app, "Move to folder lists the top level first", "Top level")
+    send(app, "Down")
+    focus_becomes(app, "and marks the folder it is in", "Work, current")
+    send(app, "Up")
+    send(app, "Return")
+    tree_has(app, "Top level moves it out", "Work, folder, expanded, 1 playlist")
+    focus_becomes(app, "focus is on the card that took its place", "picked, ")
+    send(app, "Return")
+    report("Enter on a card opens the playlist", wait_for(lambda: playlist_page(app, "picked"), 3) is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the card", "picked, ")
+
+    send(app, "slash")
+    type_text(app, "picked")
+    report("search finds a playlist by name",
+           wait_for(lambda: find(app, prefix="Top result: picked, playlist"), 3) is not None)
+    send(app, "Return")
+    send(app, "Return")
+    report("Enter on the top result opens it", wait_for(lambda: playlist_page(app, "picked"), 3) is not None)
+
+    send(app, "alt+Left")
+    wait_for(lambda: focus_starts(app, "Top result: picked"), 3)
+    atspi.do_action(find(app, roles={"page tab"}, prefix="Playlists, 1 result"), *atspi.OPERATE_ACTIONS)
+    report("the Playlists tab shows it as a card",
+           wait_for(lambda: find(landmark(app, "Main area"), prefix="picked, Playlist, 4 tracks"), 3) is not None)
+
+    atspi.do_action(button(app, "New playlist or folder"), *atspi.OPERATE_ACTIONS)
+    focus_becomes(app, "the sidebar's [+] offers a playlist", "New playlist")
+    send(app, "Down")
+    focus_becomes(app, "and a folder", "New folder")
+    send(app, "Escape")
+    to_tree(app, "Many, playlist")
+    send(app, "ctrl+shift+n")
+    focus_becomes(app, "Ctrl+Shift+N makes a folder and edits its name", "Folder name")
+    type_text(app, "gym")
+    send(app, "Return")
+    tree_has(app, "Enter names it", "gym, folder, expanded, 0 playlists")
+    to_tree(app, "Work, folder")
+    send(app, "Return")
+    wait_for(lambda: find(app, name="Folder Work"), 3)
+    page_play = wait_for(lambda: find(landmark(app, "Main area"), roles=BUTTON, name="Play"), 2)
+    atspi.do_action(page_play, *atspi.OPERATE_ACTIONS)
+    report("Play on a folder plays its playlist from the start", title_becomes(app, "Sweep part 2"),
+           repr(playing_title(app)))
+    pause_now(app)
+    to_tree(app, "Work, folder")
+    send(app, "Delete")
+    report("deleting a folder asks nothing and keeps its playlists",
+           wait_for(lambda: "Work" not in order(), 3) and "picked" in order(), str(order()))
+
+
 def run_playlists(home, env):
     """A second Calando, with playlists in its database."""
     home = Path(home) / "playlists"
@@ -2972,6 +3188,8 @@ def run_playlists(home, env):
                 check_missing(app, music)
                 if window is not None:
                     check_narrow_tree(app, window)
+                check_adding(app)
+                check_folders(app)
             check_quit(app, proc)
         except NotActive as e:
             report(f"Calando's window lost focus before {e}; no key sent", False)

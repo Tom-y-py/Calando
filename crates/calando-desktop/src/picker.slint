@@ -1,0 +1,165 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MenuItem } from "widgets.slint";
+
+export struct PickRow {
+    id: int,
+    name: string,
+    // "Road trip, playlist, 42 tracks", for screen readers.
+    spoken: string,
+    depth: int,
+    // Its place among the lines that can be chosen; -1 for a folder that only holds the lines
+    // under it.
+    place: int,
+}
+
+component PickItem inherits MenuItem {
+    in property <bool> selected;
+    // The list bumps this to move focus to its selected line.
+    in property <int> request;
+    callback shown;
+    changed request => {
+        if self.selected {
+            self.focus-it();
+        }
+    }
+    changed selected => {
+        if self.selected {
+            self.focus-it();
+            self.shown();
+        }
+    }
+}
+
+component PickList inherits Rectangle {
+    in property <string> heading;
+    in property <[PickRow]> rows;
+    // How many lines can be chosen.
+    in property <int> count;
+    callback picked(int);
+    callback cancelled;
+
+    property <int> selected;
+    property <int> request;
+
+    // Repeated lines are made before the popup shows, too early to take focus.
+    Timer {
+        interval: 1ms;
+        running: root.request == 0;
+        triggered => { root.request += 1; }
+    }
+
+    function show(row: int) {
+        let top = row * Theme.row;
+        if top < -sv.content-y {
+            sv.content-y = -(row <= 1 ? 0 : top);
+        } else if top + Theme.row > -sv.content-y + sv.visible-height {
+            sv.content-y = -(top + Theme.row - sv.visible-height);
+        }
+    }
+
+    background: Theme.popup-bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius-small;
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.heading;
+
+    VerticalLayout {
+        padding: Theme.s0;
+        HorizontalLayout {
+            height: Theme.button;
+            padding-left: Theme.s2;
+            Text {
+                text: root.heading;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: root.rows.length * Theme.row;
+            for row[i] in root.rows: Rectangle {
+                y: i * Theme.row;
+                width: sv.visible-width;
+                height: Theme.row;
+                if row.place < 0: Text {
+                    x: Theme.s2 + row.depth * Theme.s3;
+                    width: parent.width - self.x - Theme.s1;
+                    height: parent.height;
+                    text: row.name;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+                if row.place >= 0: PickItem {
+                    text: row.name;
+                    spoken: row.spoken;
+                    indent: row.depth * Theme.s3;
+                    first: false;
+                    selected: row.place == root.selected;
+                    request: root.request;
+                    shown => { root.show(i); }
+                    activated => { root.picked(row.id); }
+                    cancelled => { root.cancelled(); }
+                    // Down from the last goes to the first, as in the menus.
+                    moved(step) => { root.selected = mod(root.selected + step, root.count); }
+                }
+            }
+        }
+    }
+}
+
+// The list a menu item opens in the menu's place: playlists for "Add to playlist", folders for
+// "Move to folder" (docs/design.md section 14). Its first line can always be chosen.
+export component Picker inherits Rectangle {
+    in property <string> heading;
+    in property <[PickRow]> rows;
+    // How many lines can be chosen.
+    in property <int> count;
+    in property <length> window-width;
+    in property <length> window-height;
+    out property <bool> is-open: menu.is-open;
+    callback picked(int);
+
+    property <length> at-x;
+    property <length> at-y;
+
+    public function show(x: length, y: length) {
+        root.at-x = x;
+        root.at-y = y;
+        menu.show();
+    }
+
+    public function close() {
+        menu.close();
+    }
+
+    width: 0;
+    height: 0;
+
+    menu := PopupWindow {
+        x: clamp(root.at-x, 0, root.window-width - self.width);
+        y: clamp(root.at-y, 0, root.window-height - self.height);
+        width: 260px;
+        height: min(root.rows.length * Theme.row + Theme.button + 2 * Theme.s0, 400px);
+        // Not on a click inside, which may be on the scroll bar or a folder.
+        close-policy: close-on-click-outside;
+        PickList {
+            width: 100%;
+            height: 100%;
+            heading: root.heading;
+            rows: root.rows;
+            count: root.count;
+            picked(id) => {
+                menu.close();
+                root.picked(id);
+            }
+            cancelled => { menu.close(); }
+        }
+    }
+}

@@ -8,6 +8,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::albums::{self, Album, Sort};
+use crate::playlists::{Kind, Node};
 use crate::scan::Track;
 
 /// Text folded for matching, with where each folded byte came from in the original.
@@ -182,9 +183,17 @@ pub struct AlbumHit {
     pub artist_marks: Vec<Range<usize>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistHit {
+    pub id: i64,
+    pub name_marks: Vec<Range<usize>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Top {
     Album(usize),
+    /// The playlist's id.
+    Playlist(i64),
     Track(usize),
 }
 
@@ -193,6 +202,7 @@ pub struct Results {
     pub top: Option<Top>,
     pub tracks: Vec<TrackHit>,
     pub albums: Vec<AlbumHit>,
+    pub playlists: Vec<PlaylistHit>,
 }
 
 impl Index {
@@ -269,7 +279,9 @@ impl Index {
         }
     }
 
-    pub fn search(&self, query: &str) -> Results {
+    /// Playlists are given with each search, not indexed: they change without the track list, and
+    /// only their names are searched.
+    pub fn search(&self, query: &str, playlists: &[Node]) -> Results {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         if words.is_empty() {
             return Results::default();
@@ -310,7 +322,7 @@ impl Index {
                 continue;
             }
             let whole_name = is_whole(&entry.title) || is_whole(&entry.artist);
-            consider((!whole_name, 1, place), Top::Track(n));
+            consider((!whole_name, 2, place), Top::Track(n));
             tracks.push(TrackHit {
                 track: n,
                 title_marks: marks(&entry.title),
@@ -343,10 +355,26 @@ impl Index {
             });
         }
 
+        let mut found_playlists = Vec::new();
+        for (place, node) in playlists.iter().enumerate() {
+            if node.kind == Kind::Folder {
+                continue;
+            }
+            let name = Folded::new(&node.name);
+            if words.iter().all(|word| name.text.contains(word.as_str())) {
+                consider((!is_whole(&name), 1, place), Top::Playlist(node.id));
+                found_playlists.push(PlaylistHit {
+                    id: node.id,
+                    name_marks: marks(&name),
+                });
+            }
+        }
+
         Results {
             top: best.map(|(_, top)| top),
             tracks,
             albums,
+            playlists: found_playlists,
         }
     }
 }
@@ -443,7 +471,7 @@ mod tests {
         let albums = albums::group(&tracks);
         assert_eq!(albums[0].artist, albums::VARIOUS_ARTISTS);
         let index = Index::new(&tracks, &albums);
-        assert_eq!(index.search("various"), Results::default());
-        assert_eq!(index.search("summer").albums.len(), 1);
+        assert_eq!(index.search("various", &[]), Results::default());
+        assert_eq!(index.search("summer", &[]).albums.len(), 1);
     }
 }

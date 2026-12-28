@@ -93,6 +93,8 @@ pub struct Grid {
     now_art: Vec<String>,
     /// The art of the playlist page: its cover and its rows on screen.
     playlist_art: Vec<String>,
+    /// The covers of the playlists the search found.
+    found_art: Vec<String>,
 }
 
 impl Grid {
@@ -118,6 +120,7 @@ impl Grid {
             queue_art: Vec::new(),
             now_art: Vec::new(),
             playlist_art: Vec::new(),
+            found_art: Vec::new(),
         }
     }
 
@@ -238,6 +241,7 @@ impl Grid {
             year: album.year.map(|y| y.to_string()).unwrap_or_default().into(),
             art,
             art_state,
+            covers: ModelRc::default(),
             playing: self.playing == Some(a),
         }
     }
@@ -298,6 +302,7 @@ impl Grid {
             .chain(&self.queue_art)
             .chain(&self.now_art)
             .chain(&self.playlist_art)
+            .chain(&self.found_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -332,6 +337,12 @@ impl Grid {
     /// The playlist page shows this art: it is wanted as if on screen.
     pub fn set_playlist_art(&mut self, hashes: Vec<String>) {
         self.playlist_art = hashes;
+        self.want();
+    }
+
+    /// The search page shows these covers of playlists: they are wanted as if on screen.
+    pub fn set_found_art(&mut self, hashes: Vec<String>) {
+        self.found_art = hashes;
         self.want();
     }
 

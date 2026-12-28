@@ -153,6 +153,10 @@ export component ConfirmDialog inherits Rectangle {
     in property <string> heading;
     in property <string> text;
     in property <string> action;
+    // The safe button, where focus starts.
+    in property <string> safe: "Cancel";
+    // Escape.
+    callback dismiss;
     callback cancel;
     callback confirm;
 
@@ -170,7 +174,7 @@ export component ConfirmDialog inherits Rectangle {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             if e.text == Key.Escape {
-                root.cancel();
+                root.dismiss();
                 return accept;
             }
             if e.text == Key.Tab || e.text == Key.Backtab {
@@ -209,7 +213,7 @@ export component ConfirmDialog inherits Rectangle {
                     wrap: word-wrap;
                     accessible-role: none;
                 }
-                Text {
+                if root.text != "": Text {
                     text: root.text;
                     color: Theme.text;
                     wrap: word-wrap;
@@ -220,7 +224,7 @@ export component ConfirmDialog inherits Rectangle {
                     spacing: Theme.s2;
                     alignment: end;
                     cancel-button := TextButton {
-                        text: "Cancel";
+                        text: root.safe;
                         region: Region.main;
                         clicked => { root.cancel(); }
                     }

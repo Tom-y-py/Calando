@@ -29,7 +29,9 @@ pub use crate::albums::{
 pub use crate::art::read_big as read_big_art;
 pub use crate::details::{Details, album_format, read as details};
 pub use crate::playlists::{Entry, Kind, Node};
-pub use crate::search::{AlbumHit, Index as SearchIndex, Results as SearchResults, Top, TrackHit};
+pub use crate::search::{
+    AlbumHit, Index as SearchIndex, PlaylistHit, Results as SearchResults, Top, TrackHit,
+};
 
 /// `docs/design.md` section 5: the last 10 searches are kept.
 const RECENT_SEARCHES: usize = 10;

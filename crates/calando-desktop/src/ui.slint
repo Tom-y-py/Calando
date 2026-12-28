@@ -1,6 +1,6 @@
-import { Theme, Input, Region } from "theme.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
 import { BottomBar, StatusStrip } from "bottombar.slint";
-import { IconButton, MenuButton, SearchField, SidebarItem } from "widgets.slint";
+import { IconButton, MenuButton, MenuItem, SearchField, SidebarItem, Tip } from "widgets.slint";
 import { AlbumGrid, Card, GridRow } from "grid.slint";
 import { AlbumPage, TrackRow } from "album.slint";
 import { TrackList, ListRow } from "tracks.slint";
@@ -8,10 +8,12 @@ import { InfoDialog, ConfirmDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
 import { PlaylistPage, PlaylistRow } from "playlist.slint";
 import { PlaylistTree, TreeRow } from "sidebar.slint";
+import { FolderPage } from "folder.slint";
+import { Picker, PickRow } from "picker.slint";
 import { SidePanel, QueueRow } from "queue.slint";
 import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow }
+export { Input, Region, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -21,7 +23,7 @@ export component AppWindow inherits Window {
     // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
     out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
-    // The page in the main area: "library", "album", "search" or "playlist".
+    // The page in the main area: "library", "album", "search", "playlist" or "folder".
     in-out property <string> page: "library";
     // The Library's tab: "Albums" or "Tracks".
     in-out property <string> library-tab: "Albums";
@@ -48,20 +50,26 @@ export component AppWindow inherits Window {
     in property <[Field]> dialog-fields;
     in property <string> dialog-path;
     in-out property <string> search-text <=> search.text;
-    // The results' tab: "All", "Tracks" or "Albums".
+    // The results' tab: "All", "Tracks", "Albums" or "Playlists".
     in-out property <string> search-tab: "All";
     in property <TopResult> search-top;
     in property <[SearchRow]> search-rows;
     in property <[GridRow]> search-grid-rows;
     in property <[Card]> search-first-cards;
     in property <int> search-album-count;
+    in property <[GridRow]> search-playlist-rows;
+    in property <[Card]> search-first-playlists;
+    in property <int> search-playlist-count;
     out property <int> search-focus: results.focus-item;
     out property <length> search-scroll: results.scroll;
     in property <[TreeRow]> tree-rows;
     // The selected line of both trees, the sidebar's and the narrow window's.
     in-out property <int> tree-selected;
-    // The tree line with focus, or -1: a new playlist goes into the folder there.
-    out property <int> tree-focus: Input.region == Region.sidebar && root.side-item == 3 && (!root.narrow || root.tree-open) ? root.tree-selected : -1;
+    // The playlist or folder that has focus in the tree, or whose page has it, else -1: a new
+    // playlist goes into it when it is a folder.
+    out property <int> node-focus: Input.region == Region.main && root.page == "folder" ? root.playlist-id
+        : Input.region == Region.sidebar && root.side-item == 3 && (!root.narrow || root.tree-open) && root.tree-selected < root.tree-rows.length ? root.tree-rows[root.tree-selected].id : -1;
+    // The playlist or folder whose page was shown last.
     in property <int> playlist-id: -1;
     in property <string> playlist-name;
     in property <string> playlist-totals;
@@ -72,10 +80,21 @@ export component AppWindow inherits Window {
     out property <int> playlist-selected: playlist.selected;
     out property <int> playlist-focus: playlist.focus-item;
     out property <length> playlist-scroll: playlist.scroll;
+    in property <[GridRow]> folder-rows;
+    in property <int> folder-count;
+    out property <int> folder-focus: folder.focus-item;
+    out property <length> folder-scroll: folder.scroll;
+    // The lines of the list that "Add to playlist" or "Move to folder" opens.
+    in property <[PickRow]> pick-rows;
+    in property <int> pick-count;
+    in property <string> pick-heading;
+    // The sidebar's playlist under dragged tracks, or -1.
+    out property <int> drop-target: tree.target-id;
     in-out property <bool> confirm-open;
     in property <string> confirm-heading;
     in property <string> confirm-text;
     in property <string> confirm-action;
+    in property <string> confirm-safe: "Cancel";
     in property <[string]> recent-searches;
     in property <bool> queue-has-now;
     in property <QueueRow> queue-now;
@@ -146,6 +165,17 @@ export component AppWindow inherits Window {
     callback message-hover(bool);
     callback message-do;
     callback new-playlist;
+    callback new-folder;
+    callback shuffle-playlist(int);
+    // Where in the window to ask for the folder.
+    callback move-to-folder(int, length, length);
+    // A line of the tree was dropped at another: 0 before it, 1 into it, 2 after it.
+    callback move-node(int, int, int);
+    callback picked(int);
+    // The playlist or folder on a card: of the search results, else of the folder page.
+    callback card-node(bool, int) -> int;
+    callback cards-shown(bool, int, int);
+    callback card-columns-changed(bool, int);
     callback open-playlist(int);
     callback toggle-folder(int);
     callback play-playlist(int);
@@ -161,7 +191,8 @@ export component AppWindow inherits Window {
     callback playlist-remove(int);
     callback playlist-move(int, int);
     callback playlist-rows-shown(int, int);
-    callback confirmed;
+    // The question was answered: 0 Escape, 1 the safe button, 2 the action.
+    callback answered(int);
     callback quit;
     // The search field's text was edited by the user.
     callback search-edited(string);
@@ -217,7 +248,7 @@ export component AppWindow inherits Window {
     property <bool> modal: root.dialog-open || root.confirm-open;
     changed modal => { Input.modal = root.modal; }
     // Text is being typed: the keys that edit it keep their meaning.
-    property <bool> typing: search.has-focus || playlist.name-focused;
+    property <bool> typing: search.has-focus || playlist.name-focused || folder.name-focused;
     // What had the sidebar's focus last: 0 Library, 1 Problems, 2 New playlist, 3 the tree
     // (its button in a narrow window).
     property <int> side-item;
@@ -379,7 +410,28 @@ export component AppWindow inherits Window {
     // The playlist page shows: its name becomes a text field.
     public function rename-shown() {
         root.tree-open = false;
-        playlist.start-rename();
+        if root.page == "folder" {
+            folder.start-rename();
+        } else {
+            playlist.start-rename();
+        }
+    }
+
+    public function folder-rows-changed(new-width: bool) {
+        folder.rows-changed(new-width);
+    }
+
+    public function search-playlist-rows-changed(new-width: bool) {
+        results.playlist-rows-changed(new-width);
+    }
+
+    // The picker was asked for in the sidebar's tree, and goes back there.
+    property <bool> tree-asked;
+    property <bool> picker-in-tree;
+
+    public function show-picker(x: length, y: length) {
+        root.picker-in-tree = root.tree-asked;
+        picker.show(x, y);
     }
 
     public function ask() {
@@ -387,9 +439,10 @@ export component AppWindow inherits Window {
         root.confirm-open = true;
     }
 
-    function answered() {
+    function answer(choice: int) {
         root.confirm-open = false;
         root.enter(root.confirm-from);
+        root.answered(choice);
     }
 
     public function focus-main() {
@@ -405,6 +458,8 @@ export component AppWindow inherits Window {
             results.focus-last();
         } else if root.page == "playlist" {
             playlist.focus-last();
+        } else if root.page == "folder" {
+            folder.focus-last();
         } else if root.library-tab == "Tracks" {
             tracks.focus-last();
         } else if root.album-count > 0 {
@@ -419,16 +474,27 @@ export component AppWindow inherits Window {
     // Shows a page with the focus item and scroll position of its visit; it takes focus when
     // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
     // album page starts on Play.
-    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album", "search" or
-    // "playlist".
+    // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album", "search",
+    // "playlist" or "folder".
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
-        let take = Input.region == Region.main && !root.modal;
+        // A menu of the page holds focus in the main area's place, and would give it back to the
+        // page that goes.
+        let in-menu = playlist.menu-open || folder.menu-open || grid.menu-open || album.menu-open
+            || tracks.menu-open || results.menu-open || (picker.is-open && !root.picker-in-tree);
+        let take = (Input.region == Region.main || in-menu) && !root.modal;
         playlist.finish-rename();
+        folder.finish-rename();
+        Adding.dragging = false;
+        picker.close();
         playlist.close-menus();
+        folder.close-menus();
         grid.close-menus();
         album.close-menus();
         tracks.close-menus();
         results.close-menus();
+        if take {
+            Input.region = Region.main;
+        }
         root.page = page == "tracks" ? "library" : page;
         if page == "search" {
             results.restore(item, scroll, take);
@@ -440,6 +506,15 @@ export component AppWindow inherits Window {
                 }
             } else {
                 playlist.restore(item, scroll, take);
+            }
+        } else if page == "folder" {
+            if fresh {
+                folder.reset();
+                if take {
+                    folder.focus-start();
+                }
+            } else {
+                folder.restore(item, scroll, take);
             }
         } else if page == "tracks" {
             root.library-tab = "Tracks";
@@ -545,7 +620,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || tree.menu-open || tree-over.menu-open || root.modal {
+            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || folder.menu-open || picker.is-open || new-menu.is-open || tree.menu-open || tree-over.menu-open || root.modal {
                 return reject;
             }
             // In a narrow window the panel covers the page like a menu, so Escape in it closes it
@@ -560,6 +635,10 @@ export component AppWindow inherits Window {
             }
             if e.text == "n" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
                 root.new-playlist();
+                return accept;
+            }
+            if e.text.to-lowercase() == "n" && e.modifiers.control && e.modifiers.shift && !e.modifiers.alt {
+                root.new-folder();
                 return accept;
             }
             // Ctrl+Page Up and Down switch the side panel's tabs while focus is in it.
@@ -831,10 +910,10 @@ export component AppWindow inherits Window {
                         new-narrow := SidebarItem {
                             visible: root.narrow;
                             height: self.visible ? Theme.row : 0;
-                            text: "New playlist";
+                            text: "New playlist or folder";
                             icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/list-add-symbolic.svg");
                             narrow: true;
-                            activated => { root.new-playlist(); }
+                            activated => { new-menu.open(self.absolute-position.x, self.absolute-position.y + self.height); }
                             moved(step) => {
                                 if step < 0 {
                                     tree-button.focus-it();
@@ -864,10 +943,9 @@ export component AppWindow inherits Window {
                                 x: parent.width - self.width;
                                 y: Theme.s1;
                                 icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/list-add-symbolic.svg");
-                                name: "New playlist";
-                                tip: "New playlist (Ctrl+N)";
+                                name: "New playlist or folder";
                                 region: Region.sidebar;
-                                clicked => { root.new-playlist(); }
+                                clicked => { new-menu.open(self.absolute-position.x, self.absolute-position.y + self.height); }
                                 key(e) => {
                                     if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
                                         return reject;
@@ -895,7 +973,7 @@ export component AppWindow inherits Window {
                             rows: root.tree-rows;
                             selected <=> root.tree-selected;
                             marked: root.side-item == 3;
-                            current: root.page == "playlist" ? root.playlist-id : -1;
+                            current: root.page == "playlist" || root.page == "folder" ? root.playlist-id : -1;
                             holds: !root.narrow && !root.modal && Input.region == Region.sidebar && root.side-item == 3;
                             open(id) => { root.open-playlist(id); }
                             toggle(id) => { root.toggle-folder(id); }
@@ -903,6 +981,12 @@ export component AppWindow inherits Window {
                             add-to-queue(id) => { root.add-playlist(id); }
                             rename(id) => { root.rename-playlist(id); }
                             delete(id) => { root.delete-playlist(id); }
+                            move-to-folder(id, x, y) => {
+                    root.tree-asked = true;
+                    root.move-to-folder(id, x, y);
+                    root.tree-asked = false;
+                }
+                            move-node(id, line, part) => { root.move-node(id, line, part); }
                             focused => { root.side-item = 3; }
                             leave-up => { root.side-above(); }
                         }
@@ -970,6 +1054,16 @@ export component AppWindow inherits Window {
                         rows-shown(first, last) => { root.search-rows-shown(first, last); }
                         cards-shown(first, last) => { root.search-cards-shown(first, last); }
                         columns-changed(n) => { root.search-columns-changed(n); }
+                        playlist-rows: root.search-playlist-rows;
+                        first-playlists: root.search-first-playlists;
+                        playlist-count: root.search-playlist-count;
+                        open-playlist(pos) => { root.open-playlist(root.card-node(true, pos)); }
+                        play-playlist(pos) => { root.play-playlist(root.card-node(true, pos)); }
+                        shuffle-playlist(pos) => { root.shuffle-playlist(root.card-node(true, pos)); }
+                        add-playlist(pos) => { root.add-playlist(root.card-node(true, pos)); }
+                        move-playlist(pos, x, y) => { root.move-to-folder(root.card-node(true, pos), x, y); }
+                        playlists-shown(first, last) => { root.cards-shown(true, first, last); }
+                        playlist-columns-changed(n) => { root.card-columns-changed(true, n); }
                     }
                     playlist := PlaylistPage {
                         visible: root.page == "playlist";
@@ -987,12 +1081,39 @@ export component AppWindow inherits Window {
                         add-to-queue => { root.add-playlist(root.playlist-id); }
                         rename(id, name) => { root.playlist-renamed(id, name); }
                         delete => { root.delete-playlist(root.playlist-id); }
+                        move-to-folder(x, y) => { root.move-to-folder(root.playlist-id, x, y); }
                         play-track(i) => { root.playlist-play-track(i); }
                         add-track(i) => { root.playlist-add-track(i); }
                         track-info(i) => { root.playlist-track-info(i); }
                         remove-track(i) => { root.playlist-remove(i); }
                         move-track(from, to) => { root.playlist-move(from, to); }
                         rows-shown(first, last) => { root.playlist-rows-shown(first, last); }
+                    }
+                    folder := FolderPage {
+                        visible: root.page == "folder";
+                        active: self.visible;
+                        folder-id: root.playlist-id;
+                        name: root.playlist-name;
+                        totals: root.playlist-totals;
+                        rows: root.folder-rows;
+                        count: root.folder-count;
+                        can-play: root.playlist-can-play;
+                        has-current: root.playlist-has-current;
+                        playing: root.playing;
+                        play-pause => { root.playlist-play-pause(); }
+                        shuffle => { root.playlist-shuffle(); }
+                        add-to-queue => { root.add-playlist(root.playlist-id); }
+                        rename(id, name) => { root.playlist-renamed(id, name); }
+                        rename-card(pos) => { root.rename-playlist(root.card-node(false, pos)); }
+                        delete => { root.delete-playlist(root.playlist-id); }
+                        move-to-folder(x, y) => { root.move-to-folder(root.playlist-id, x, y); }
+                        open-card(pos) => { root.open-playlist(root.card-node(false, pos)); }
+                        play-card(pos) => { root.play-playlist(root.card-node(false, pos)); }
+                        shuffle-card(pos) => { root.shuffle-playlist(root.card-node(false, pos)); }
+                        add-card(pos) => { root.add-playlist(root.card-node(false, pos)); }
+                        move-card(pos, x, y) => { root.move-to-folder(root.card-node(false, pos), x, y); }
+                        rows-shown(first, last) => { root.cards-shown(false, first, last); }
+                        columns-changed(n) => { root.card-columns-changed(false, n); }
                     }
                     album := AlbumPage {
                         visible: root.page == "album";
@@ -1154,7 +1275,7 @@ export component AppWindow inherits Window {
                 rows: root.tree-rows;
                 selected <=> root.tree-selected;
                 marked: true;
-                current: root.page == "playlist" ? root.playlist-id : -1;
+                current: root.page == "playlist" || root.page == "folder" ? root.playlist-id : -1;
                 holds: root.tree-open && !root.modal && Input.region == Region.sidebar;
                 open(id) => {
                     root.close-tree();
@@ -1170,12 +1291,90 @@ export component AppWindow inherits Window {
                     root.add-playlist(id);
                 }
                 rename(id) => { root.rename-playlist(id); }
+                move-to-folder(id, x, y) => {
+                    root.tree-asked = true;
+                    root.move-to-folder(id, x, y);
+                    root.tree-asked = false;
+                }
+                move-node(id, line, part) => { root.move-node(id, line, part); }
                 delete(id) => {
                     root.close-tree();
                     root.delete-playlist(id);
                 }
                 focused => { root.side-item = 3; }
             }
+        }
+
+        new-menu := Rectangle {
+            property <length> at-x;
+            property <length> at-y;
+            out property <bool> is-open: new-popup.is-open;
+            function open(x: length, y: length) {
+                self.at-x = x;
+                self.at-y = y;
+                new-popup.show();
+            }
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            new-popup := PopupWindow {
+                x: new-menu.at-x;
+                y: new-menu.at-y;
+                width: 220px;
+                Rectangle {
+                    background: Theme.popup-bg;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: Theme.radius-small;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "New playlist or folder";
+                    VerticalLayout {
+                        padding: Theme.s0;
+                        new-list := MenuItem {
+                            text: "New playlist";
+                            key: "Ctrl+N";
+                            activated => {
+                                new-popup.close();
+                                root.new-playlist();
+                            }
+                            cancelled => { new-popup.close(); }
+                            moved(step) => { new-dir.focus-it(); }
+                        }
+                        new-dir := MenuItem {
+                            text: "New folder";
+                            key: "Ctrl+Shift+N";
+                            first: false;
+                            activated => {
+                                new-popup.close();
+                                root.new-folder();
+                            }
+                            cancelled => { new-popup.close(); }
+                            moved(step) => { new-list.focus-it(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        picker := Picker {
+            x: 0;
+            y: 0;
+            heading: root.pick-heading;
+            rows: root.pick-rows;
+            count: root.pick-count;
+            window-width: root.width;
+            window-height: root.height;
+            picked(id) => { root.picked(id); }
+        }
+
+        // What dragged tracks are, or where they would go (docs/design.md section 14).
+        if Adding.dragging: Tip {
+            x: min(Adding.x + Theme.s2, root.width - self.width);
+            y: min(Adding.y + Theme.s2, root.height - self.height);
+            width: min(self.preferred-width, 320px);
+            height: self.preferred-height;
+            text: tree.has-target ? "Add to " + tree.target-name : Adding.text;
         }
 
         if root.confirm-open: ConfirmDialog {
@@ -1187,11 +1386,10 @@ export component AppWindow inherits Window {
             text: root.confirm-text;
             action: root.confirm-action;
             init => { self.focus-start(); }
-            cancel => { root.answered(); }
-            confirm => {
-                root.answered();
-                root.confirmed();
-            }
+            safe: root.confirm-safe;
+            dismiss => { root.answer(0); }
+            cancel => { root.answer(1); }
+            confirm => { root.answer(2); }
         }
 
         if root.dialog-open: InfoDialog {

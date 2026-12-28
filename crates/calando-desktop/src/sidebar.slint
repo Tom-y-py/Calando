@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, MenuItem } from "widgets.slint";
+import { Theme, Input, Region, Adding } from "theme.slint";
+import { MenuItem } from "widgets.slint";
 
 // One line of the sidebar's playlist tree: a playlist, or a folder that opens and closes.
 export struct TreeRow {
@@ -25,14 +25,25 @@ component TreeItem inherits Rectangle {
     in property <bool> holds;
     // The tree bumps this to move focus to its selected line.
     in property <int> request;
+    // Something dragged would go into it.
+    in property <bool> target;
     callback activated;
+    // The triangle of a folder was clicked.
+    callback toggled;
+    // Where the pointer is in the window while dragging this line.
+    callback drag-move(length, length);
+    callback drag-end;
+    callback drag-cancel;
     callback menu(length, length);
     callback focused;
     callback key(KeyEvent) -> EventResult;
 
+    property <length> press-y;
+    property <bool> dragging;
+
     height: Theme.row;
     border-radius: Theme.radius-small;
-    background: ta.pressed || (root.selected && root.marked) ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    background: (ta.pressed && !root.dragging) || (root.selected && root.marked) ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
 
     // `holds` again here: by now focus may have been sent elsewhere, such as to a new
     // playlist's name.
@@ -85,14 +96,37 @@ component TreeItem inherits Rectangle {
 
     ta := TouchArea {
         clicked => {
+            if root.dragging {
+                return;
+            }
             fs.focus();
-            root.activated();
+            if root.node.folder && self.mouse-x < Theme.s2 + root.node.depth * Theme.s3 + 12px + Theme.s0 {
+                root.toggled();
+            } else {
+                root.activated();
+            }
+        }
+        moved => {
+            if self.pressed && !root.dragging && abs(self.mouse-y - root.press-y) > 6px {
+                root.dragging = true;
+            }
+            if self.pressed && root.dragging {
+                root.drag-move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
         }
         pointer-event(e) => {
             Input.pointer(e);
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
                 fs.focus();
                 root.menu(self.mouse-x, self.mouse-y);
+            }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.press-y = self.mouse-y;
+                root.dragging = false;
+            } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging {
+                root.drag-end();
+            } else if e.kind == PointerEventKind.cancel {
+                root.drag-cancel();
             }
         }
     }
@@ -123,7 +157,7 @@ component TreeItem inherits Rectangle {
         }
     }
 
-    if fs.has-focus && Input.keyboard: Rectangle {
+    if root.target || (fs.has-focus && Input.keyboard): Rectangle {
         border-width: Theme.focus-width;
         border-color: Theme.accent;
         border-radius: Theme.radius-small;
@@ -147,6 +181,11 @@ export component PlaylistTree inherits Rectangle {
     callback add-to-queue(int);
     callback rename(int);
     callback delete(int);
+    // The playlist or folder, and where in the window to ask for the folder.
+    callback move-to-folder(int, length, length);
+    // It was dropped at a line: 0 before it, 1 into it, 2 after it. A line past the last is the
+    // end of the top level.
+    callback move-node(int, int, int);
     callback focused;
     // Up from the first line.
     callback leave-up;
@@ -158,6 +197,38 @@ export component PlaylistTree inherits Rectangle {
     property <int> page-rows: max(1, floor(list.visible-height / Theme.row));
     property <int> first-line: floor(-list.content-y / Theme.row);
     property <int> last-line: ceil((-list.content-y + list.visible-height) / Theme.row) - 1;
+
+    // The line the pointer is over while tracks are dragged, or a line of the tree.
+    property <int> dragged: -1;
+    property <length> drag-x: root.dragged >= 0 ? root.own-x : Adding.x;
+    property <length> drag-y: root.dragged >= 0 ? root.own-y : Adding.y;
+    property <length> own-x;
+    property <length> own-y;
+    property <bool> over: (root.dragged >= 0 || Adding.dragging) && root.visible
+        && root.drag-x >= root.absolute-position.x && root.drag-x < root.absolute-position.x + root.width
+        && root.drag-y >= root.absolute-position.y && root.drag-y < root.absolute-position.y + root.height;
+    property <float> over-at: max(0, (root.drag-y - root.absolute-position.y - list.content-y) / Theme.row);
+    property <int> over-line: min(floor(root.over-at), root.rows.length);
+    property <float> over-part: root.over-at - root.over-line;
+    property <int> drop-part: root.over-line >= root.rows.length ? 0
+        : root.rows[root.over-line].folder ? (root.over-part < 0.25 ? 0 : root.over-part > 0.75 ? 2 : 1)
+        : root.over-part < 0.5 ? 0 : 2;
+    // The playlist that dragged tracks would be added to.
+    out property <bool> has-target: root.dragged < 0 && root.over && root.over-line < root.rows.length && !root.rows[root.over-line].folder;
+    out property <int> target-id: root.has-target ? root.rows[root.over-line].id : -1;
+    out property <string> target-name: root.has-target ? root.rows[root.over-line].name : "";
+
+    function drop() {
+        let id = root.dragged;
+        let over = root.over;
+        let line = root.over-line;
+        let part = root.drop-part;
+        root.dragged = -1;
+        if over {
+            root.move-node(id, line, part);
+        }
+    }
+
     // ListView destroys a line scrolled off screen, and with it the focus it held.
     changed first-line => { root.keep-focus-on-screen(); }
     changed last-line => { root.keep-focus-on-screen(); }
@@ -257,11 +328,11 @@ export component PlaylistTree inherits Rectangle {
             }
             return accept;
         }
-        if e.text == Key.F2 && !node.folder {
+        if e.text == Key.F2 {
             root.rename(node.id);
             return accept;
         }
-        if e.text == Key.Delete && !node.folder {
+        if e.text == Key.Delete {
             root.delete(node.id);
             return accept;
         }
@@ -275,32 +346,44 @@ export component PlaylistTree inherits Rectangle {
         for row[i] in root.rows: TreeItem {
             width: list.visible-width;
             node: row;
-            current: !row.folder && row.id == root.current;
+            current: row.id == root.current;
             selected: i < root.rows.length && i == root.selected;
             marked: root.marked;
             holds: root.holds;
             request: root.request;
-            activated => {
-                if row.folder {
-                    root.toggle(row.id);
-                } else {
-                    root.open(row.id);
-                }
+            target: root.over && i == root.over-line && (root.has-target || (root.dragged >= 0 && root.dragged != row.id && root.drop-part == 1));
+            activated => { root.open(row.id); }
+            toggled => { root.toggle(row.id); }
+            drag-move(x, y) => {
+                root.own-x = x;
+                root.own-y = y;
+                root.dragged = row.id;
             }
+            drag-end => { root.drop(); }
+            drag-cancel => { root.dragged = -1; }
             focused => {
                 root.selected = i;
                 root.focused();
             }
             menu(x, y) => {
-                if !row.folder {
-                    root.menu-row = i;
-                    root.menu-x = self.absolute-position.x - root.absolute-position.x + x;
-                    root.menu-y = self.absolute-position.y - root.absolute-position.y + y;
-                    menu.show();
-                }
+                root.menu-row = i;
+                root.menu-x = self.absolute-position.x - root.absolute-position.x + x;
+                root.menu-y = self.absolute-position.y - root.absolute-position.y + y;
+                menu.show();
             }
             key(e) => { root.row-key(i, e) }
         }
+    }
+
+    // Where a dragged playlist or folder will land between others.
+    if root.dragged >= 0 && root.over && root.drop-part != 1: Rectangle {
+        property <bool> end: root.over-line >= root.rows.length;
+        property <bool> inside: !self.end && root.drop-part == 2 && root.rows[root.over-line].folder && root.rows[root.over-line].open;
+        x: Theme.s2 + (self.end ? 0 : root.rows[root.over-line].depth + (self.inside ? 1 : 0)) * Theme.s3;
+        y: (root.over-line + (root.drop-part == 2 ? 1 : 0)) * Theme.row + list.content-y - 1px;
+        width: parent.width - self.x;
+        height: 2px;
+        background: Theme.accent;
     }
 
     menu := PopupWindow {
@@ -313,7 +396,7 @@ export component PlaylistTree inherits Rectangle {
             border-color: Theme.line;
             border-radius: Theme.radius-small;
             accessible-role: AccessibleRole.list;
-            accessible-label: "Playlist menu";
+            accessible-label: root.rows[root.menu-row].folder ? "Folder menu" : "Playlist menu";
             VerticalLayout {
                 padding: Theme.s0;
                 item-play := MenuItem {
@@ -358,14 +441,24 @@ export component PlaylistTree inherits Rectangle {
                     cancelled => { menu.close(); }
                     moved(step) => {
                         if step > 0 {
-                            item-delete.focus-it();
+                            item-move.focus-it();
                         } else {
                             item-add.focus-it();
                         }
                     }
                 }
+                item-move := MenuItem {
+                    text: "Move to folder";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.move-to-folder(root.rows[root.menu-row].id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => { if step > 0 { item-delete.focus-it(); } else { item-rename.focus-it(); } }
+                }
                 item-delete := MenuItem {
-                    text: "Delete playlist";
+                    text: root.rows[root.menu-row].folder ? "Delete folder" : "Delete playlist";
                     key: "Del";
                     first: false;
                     activated => {
@@ -377,7 +470,7 @@ export component PlaylistTree inherits Rectangle {
                         if step > 0 {
                             item-play.focus-it();
                         } else {
-                            item-rename.focus-it();
+                            item-move.focus-it();
                         }
                     }
                 }

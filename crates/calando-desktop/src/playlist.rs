@@ -1,8 +1,8 @@
-//! The sidebar's playlist tree and the playlist page (docs/design.md sections 8 and 14), made
+//! The sidebar's playlist tree, and the pages of playlists and folders (docs/design.md sections 8 and 14), made
 //! from the core's playlists, and the commands their items send.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,10 +11,12 @@ use calando_core::Track;
 use calando_core::control::{self, Command, Entry, Kind, Node};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
+use crate::adding::{NEW_PLAYLIST, TOP_LEVEL};
 use crate::album::{spoken_time, time};
 use crate::grid::Grid;
 use crate::rows::{AlbumLookup, ArtImages, OnDemand, Rows};
-use crate::{AppWindow, PlaylistRow, TreeRow};
+use crate::shelf::{Item, Shelf};
+use crate::{AppWindow, PickRow, PlaylistRow, TreeRow};
 
 /// The side of the page's cover.
 const COVER: u32 = 220;
@@ -24,8 +26,12 @@ pub struct Playlists {
     closed: HashSet<i64>,
     tree: Rc<VecModel<TreeRow>>,
     tree_ids: Vec<i64>,
-    /// The playlist whose page was shown last.
+    /// The playlist or folder whose page was shown last.
     page: Option<i64>,
+    /// The cards on the folder's page, and those of the playlists a search found.
+    folder: Shelf,
+    found: Shelf,
+    /// The tracks Play plays: the page's rows, or for a folder those of all its playlists.
     model: Rc<OnDemand<Lines>>,
     /// Art of the covers shown: four, or one.
     covers: Vec<String>,
@@ -52,16 +58,25 @@ pub struct Line {
 
 impl Playlists {
     pub fn new(app: &AppWindow) -> Self {
+        let lists = Self::empty();
+        app.set_playlist_rows(ModelRc::from(lists.model.clone()));
+        app.set_tree_rows(ModelRc::from(lists.tree.clone()));
+        app.set_folder_rows(lists.folder.rows());
+        app.set_search_playlist_rows(lists.found.rows());
+        lists
+    }
+
+    fn empty() -> Self {
         let model = OnDemand::new(Lines::default());
         let tree = Rc::new(VecModel::default());
-        app.set_playlist_rows(ModelRc::from(model.clone()));
-        app.set_tree_rows(ModelRc::from(tree.clone()));
         Playlists {
             nodes: Arc::default(),
             closed: HashSet::new(),
             tree,
             tree_ids: Vec::new(),
             page: None,
+            folder: Shelf::new(),
+            found: Shelf::new(),
             model,
             covers: Vec::new(),
             big: None,
@@ -79,20 +94,268 @@ impl Playlists {
         self.nodes.iter().find(|n| n.id == id)
     }
 
+    pub fn nodes(&self) -> &Arc<Vec<Node>> {
+        &self.nodes
+    }
+
     pub fn has(&self, id: i64) -> bool {
-        self.node(id)
-            .is_some_and(|n| matches!(n.kind, Kind::Playlist(_)))
+        self.node(id).is_some()
+    }
+
+    pub fn is_folder(&self, id: i64) -> bool {
+        self.node(id).is_some_and(|n| n.kind == Kind::Folder)
+    }
+
+    /// A playlist or folder and all that is in it, in the tree's order.
+    fn within(&self, id: i64) -> Vec<&Node> {
+        let mut ids = HashSet::from([id]);
+        // A folder comes before what it holds.
+        let inside = |n: &&Node| {
+            let inside = n.id == id || n.parent.is_some_and(|p| ids.contains(&p));
+            if inside {
+                ids.insert(n.id);
+            }
+            inside
+        };
+        self.nodes.iter().filter(inside).collect()
     }
 
     pub fn name(&self, id: i64) -> String {
         self.node(id).map(|n| n.name.clone()).unwrap_or_default()
     }
 
-    fn entries(&self, id: i64) -> &[Entry] {
-        match self.node(id).map(|n| &n.kind) {
-            Some(Kind::Playlist(entries)) => entries,
-            _ => &[],
+    /// A playlist's entries, or those of all playlists in a folder, one after another.
+    fn entries(&self, id: i64) -> Vec<Entry> {
+        (self.within(id).into_iter())
+            .filter_map(|n| match &n.kind {
+                Kind::Playlist(entries) => Some(entries),
+                Kind::Folder => None,
+            })
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// The paths a playlist does not hold yet.
+    pub fn not_in(&self, id: i64, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let entries = self.entries(id);
+        let held: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
+        let fresh = paths.iter().filter(|p| !held.contains(p.as_path()));
+        fresh.cloned().collect()
+    }
+
+    /// "42 tracks", or for a folder "1 folder, 3 playlists": what is directly in it.
+    pub fn size(&self, node: &Node) -> String {
+        if let Kind::Playlist(entries) = &node.kind {
+            return tracks_text(entries.len());
         }
+        let held = self.nodes.iter().filter(|n| n.parent == Some(node.id));
+        let (folders, playlists): (Vec<_>, Vec<_>) = held.partition(|n| n.kind == Kind::Folder);
+        match (folders.len(), playlists.len()) {
+            (0, n) => counted(n, "playlist"),
+            (n, 0) => counted(n, "folder"),
+            (f, p) => format!("{}, {}", counted(f, "folder"), counted(p, "playlist")),
+        }
+    }
+
+    /// The covers of a playlist. Tracks of a list the playlists are not numbered for yet are
+    /// left out: the playlists come again right after such a list.
+    pub fn covers_of(&self, grid: &Grid, node: &Node) -> Vec<String> {
+        let Kind::Playlist(entries) = &node.kind else {
+            return Vec::new();
+        };
+        let (lookup, tracks) = (grid.lookup(), grid.tracks());
+        let numbered = entries.iter().filter_map(|e| {
+            let n = e.track?;
+            (tracks.get(n)?.path == e.path).then_some(n)
+        });
+        covers(numbered.filter_map(|n| lookup.art(n)))
+    }
+
+    fn item(&self, grid: &Grid, node: &Node) -> Item {
+        let folder = node.kind == Kind::Folder;
+        Item {
+            id: node.id,
+            name: node.name.clone(),
+            size: format!(
+                "{}, {}",
+                if folder { "Folder" } else { "Playlist" },
+                self.size(node)
+            ),
+            folder,
+            covers: self.covers_of(grid, node),
+        }
+    }
+
+    /// The playlists a search found, for its cards.
+    pub fn set_found(&mut self, app: &AppWindow, grid: &mut Grid, ids: &[i64]) {
+        let nodes: HashMap<i64, &Node> = self.nodes.iter().map(|n| (n.id, n)).collect();
+        let nodes = ids.iter().filter_map(|id| nodes.get(id));
+        let items = nodes.map(|n| self.item(grid, n)).collect();
+        self.found.visible = true;
+        self.found.set(grid, items);
+        self.show_found(app, grid, false);
+    }
+
+    fn show_found(&self, app: &AppWindow, grid: &mut Grid, new_width: bool) {
+        app.set_search_first_playlists(self.found.first_row());
+        app.set_search_playlist_count(self.found.count());
+        app.invoke_search_playlist_rows_changed(new_width);
+        grid.set_found_art(self.found.wanted());
+    }
+
+    /// The search page is left: its art is no longer wanted.
+    pub fn hide_found(&mut self, grid: &mut Grid) {
+        self.found.visible = false;
+        grid.set_found_art(Vec::new());
+    }
+
+    fn shelf(&mut self, found: bool) -> &mut Shelf {
+        if found {
+            &mut self.found
+        } else {
+            &mut self.folder
+        }
+    }
+
+    pub fn card_node(&mut self, found: bool, pos: usize) -> Option<i64> {
+        self.shelf(found).id(pos)
+    }
+
+    pub fn set_columns(&mut self, app: &AppWindow, grid: &mut Grid, found: bool, columns: usize) {
+        if !self.shelf(found).set_columns(grid, columns) {
+            return;
+        }
+        if found {
+            self.show_found(app, grid, true);
+        } else {
+            app.invoke_folder_rows_changed(true);
+            self.want(grid);
+        }
+    }
+
+    /// Card rows `first` to `last` are on screen; `None` while the page is not shown.
+    pub fn cards_shown(&mut self, grid: &mut Grid, found: bool, shown: Option<(usize, usize)>) {
+        let shelf = self.shelf(found);
+        match shown {
+            Some(rows) => shelf.shown = rows,
+            None => shelf.visible = false,
+        }
+        if found {
+            grid.set_found_art(self.found.wanted());
+        } else {
+            self.want(grid);
+        }
+    }
+
+    /// The lines "Add to playlist" opens. Folders are only there to hold their playlists.
+    pub fn playlist_lines(&self) -> Vec<PickRow> {
+        let mut lines = vec![pick_row(NEW_PLAYLIST, "New playlist...", 0, 0)];
+        let mut place = 0;
+        for (node, depth) in self.with_depth() {
+            if node.kind == Kind::Folder {
+                lines.push(pick_row(node.id as i32, &node.name, depth, -1));
+                continue;
+            }
+            place += 1;
+            let mut spoken = self.spoken(node, false);
+            if let Some(parent) = node.parent {
+                spoken.push_str(&format!(", in {}", self.name(parent)));
+            }
+            lines.push(PickRow {
+                spoken: spoken.into(),
+                ..pick_row(node.id as i32, &node.name, depth, place)
+            });
+        }
+        lines
+    }
+
+    /// The lines "Move to folder" opens: every folder it can go into.
+    pub fn folder_lines(&self, id: i64) -> Vec<PickRow> {
+        let parent = self.node(id).and_then(|n| n.parent);
+        let own: HashSet<i64> = self.within(id).iter().map(|n| n.id).collect();
+        let named = |name: &str, current: bool| match current {
+            true => format!("{name}, current"),
+            false => name.to_string(),
+        };
+        let mut lines = vec![pick_row(
+            TOP_LEVEL,
+            &named("Top level", parent.is_none()),
+            0,
+            0,
+        )];
+        for (node, depth) in self.with_depth() {
+            if node.kind == Kind::Folder && !own.contains(&node.id) {
+                let name = named(&node.name, parent == Some(node.id));
+                let place = lines.len() as i32;
+                lines.push(pick_row(node.id as i32, &name, depth + 1, place));
+            }
+        }
+        lines
+    }
+
+    fn with_depth(&self) -> impl Iterator<Item = (&Node, i32)> {
+        let mut depths: HashMap<i64, i32> = HashMap::new();
+        self.nodes.iter().map(move |node| {
+            let depth = (node.parent.and_then(|p| depths.get(&p))).map_or(0, |d| d + 1);
+            depths.insert(node.id, depth);
+            (node, depth)
+        })
+    }
+
+    /// Moves a playlist or folder to the end of a folder, or of the top level, with what the
+    /// status strip says. None when it is there already.
+    pub fn move_into(&mut self, id: i64, to: Option<i64>) -> Option<(Command, Option<String>)> {
+        if self.node(id)?.parent == to {
+            return None;
+        }
+        Some(self.move_to(id, to, usize::MAX))
+    }
+
+    fn move_to(&mut self, id: i64, to: Option<i64>, place: usize) -> (Command, Option<String>) {
+        let from = self.node(id).and_then(|n| n.parent);
+        // The core refuses to move a folder into itself, and says so.
+        let into_itself = to.is_some_and(|to| self.within(id).iter().any(|n| n.id == to));
+        let text = (from != to && !into_itself).then(|| match to {
+            Some(to) => format!("Moved {} into {}", self.name(id), self.name(to)),
+            None => format!("Moved {} to the top level", self.name(id)),
+        });
+        if let Some(to) = to.filter(|_| !into_itself) {
+            self.closed.remove(&to);
+        }
+        let command = Command::MoveNode {
+            node: id,
+            folder: to,
+            place,
+        };
+        (command, text)
+    }
+
+    /// A line of the tree was dropped at another: `part` is 0 before it, 1 into it, 2 after it.
+    /// After an open folder is the first place in it; past the last line is the end of the top
+    /// level.
+    pub fn drop_node(
+        &mut self,
+        id: i64,
+        line: usize,
+        part: i32,
+    ) -> Option<(Command, Option<String>)> {
+        let Some(&at) = self.tree_ids.get(line) else {
+            return Some(self.move_to(id, None, usize::MAX));
+        };
+        if at == id {
+            return None;
+        }
+        if part == 1 {
+            return self.move_into(id, Some(at));
+        }
+        if part == 2 && self.is_folder(at) && !self.closed.contains(&at) {
+            return Some(self.move_to(id, Some(at), 0));
+        }
+        let parent = self.node(at)?.parent;
+        let mut level = (self.nodes.iter()).filter(|n| n.parent == parent && n.id != id);
+        let place = level.position(|n| n.id == at)? + usize::from(part == 2);
+        Some(self.move_to(id, parent, place))
     }
 
     /// New playlists from the core. Gives the tree line the selected one went to.
@@ -162,38 +425,28 @@ impl Playlists {
             Kind::Playlist(entries) => {
                 format!("{}, playlist, {}", node.name, tracks_text(entries.len()))
             }
-            Kind::Folder => {
-                let inside = |n: &&Node| n.parent == Some(node.id) && n.kind != Kind::Folder;
-                let count = self.nodes.iter().filter(inside).count();
-                format!(
-                    "{}, folder, {}, {count} {}",
-                    node.name,
-                    if open { "expanded" } else { "collapsed" },
-                    if count == 1 { "playlist" } else { "playlists" }
-                )
-            }
+            Kind::Folder => format!(
+                "{}, folder, {}, {}",
+                node.name,
+                if open { "expanded" } else { "collapsed" },
+                self.size(node)
+            ),
         }
     }
 
-    /// The folder a new playlist goes into: the tree's selected line, when it is one.
-    pub fn folder_at(&self, line: i32) -> Option<i64> {
-        let id = *self.tree_ids.get(usize::try_from(line).ok()?)?;
-        (self.node(id)?.kind == Kind::Folder).then_some(id)
-    }
-
     /// "New playlist", or "New playlist 2" when there is one.
-    pub fn new_name(&self) -> String {
+    pub fn new_name(&self, plain: &str) -> String {
         let taken = |name: &str| self.nodes.iter().any(|n| n.name == name);
-        let mut name = "New playlist".to_string();
+        let mut name = plain.to_string();
         let mut n = 1;
         while taken(&name) {
             n += 1;
-            name = format!("New playlist {n}");
+            name = format!("{plain} {n}");
         }
         name
     }
 
-    /// Shows a playlist's page. False when there is no such playlist.
+    /// Shows the page of a playlist or folder. False when there is no such one.
     pub fn show(&mut self, app: &AppWindow, grid: &mut Grid, id: i64) -> bool {
         if !self.has(id) {
             return false;
@@ -233,11 +486,15 @@ impl Playlists {
 
     fn fill(&mut self, app: &AppWindow, grid: &mut Grid) {
         let Some(id) = self.page else { return };
+        let folder = self.is_folder(id);
         let tracks = grid.tracks().clone();
         let entries = checked(self.entries(id), &tracks);
         let lookup = grid.lookup();
         let numbers = || entries.iter().filter_map(|e| e.track);
-        self.covers = covers(numbers().filter_map(|t| lookup.art(t)));
+        self.covers = match folder {
+            true => Vec::new(),
+            false => covers(numbers().filter_map(|t| lookup.art(t))),
+        };
         let length: Duration = entries
             .iter()
             .filter(|e| !e.missing)
@@ -246,6 +503,11 @@ impl Playlists {
         app.set_playlist_id(id as i32);
         app.set_playlist_name(self.name(id).into());
         app.set_playlist_totals(match entries.len() {
+            _ if folder => self
+                .node(id)
+                .map(|n| self.size(n))
+                .unwrap_or_default()
+                .into(),
             0 => tracks_text(0).into(),
             n => format!("{}, {}", tracks_text(n), control::length_text(length)).into(),
         });
@@ -261,6 +523,17 @@ impl Playlists {
                 current,
             }
         });
+        self.folder.visible = folder;
+        if folder {
+            // Folders first (docs/design.md section 14).
+            let held = self.nodes.iter().filter(|n| n.parent == Some(id));
+            let (folders, playlists): (Vec<_>, Vec<_>) = held.partition(|n| n.kind == Kind::Folder);
+            let nodes = folders.into_iter().chain(playlists);
+            let items = nodes.map(|n| self.item(grid, n)).collect();
+            self.folder.set(grid, items);
+            app.set_folder_count(self.folder.count());
+            app.invoke_folder_rows_changed(false);
+        }
         self.show_covers(app, grid);
         self.show_current(app);
         self.want(grid);
@@ -315,7 +588,7 @@ impl Playlists {
     }
 
     fn want(&self, grid: &mut Grid) {
-        let mut hashes = Vec::new();
+        let mut hashes = self.folder.wanted();
         if let Some((first, last)) = self.shown {
             let lines = self.model.state();
             hashes.extend(self.covers.iter().cloned());
@@ -339,6 +612,8 @@ impl Playlists {
                 .filter(|&line| lines.art_of(line) == Some(hash))
                 .collect()
         });
+        self.folder.art_changed(grid, hash);
+        self.found.art_changed(grid, hash);
         if self.covers.iter().any(|h| h == hash) {
             self.show_covers(app, grid);
         }
@@ -377,7 +652,10 @@ impl Playlists {
 
     /// Play is Pause only while the queue plays from this playlist: its tracks can also play
     /// from their album.
-    fn show_current(&self, app: &AppWindow) {
+    fn show_current(&mut self, app: &AppWindow) {
+        let playing = self.playing.filter(|_| self.current.is_some());
+        self.folder.set_playing(playing);
+        self.found.set_playing(playing);
         let plays = self.page.is_some()
             && self.page == self.playing
             && self.current.is_some()
@@ -399,17 +677,12 @@ impl Playlists {
                 false => Command::Resume,
             });
         }
-        {
-            let entries = self.model.state().entries.clone();
-            self.play_from(self.page?, &entries, None)
-        }
+        self.play_all()
     }
 
     pub fn play_all(&mut self) -> Option<Command> {
-        {
-            let entries = self.model.state().entries.clone();
-            self.play_from(self.page?, &entries, None)
-        }
+        let entries = self.model.state().entries.clone();
+        self.play_from(self.page?, &entries, None)
     }
 
     pub fn play_row(&mut self, row: usize) -> Option<Command> {
@@ -495,8 +768,7 @@ impl Playlists {
 
 /// The entries numbered for this track list: a new list arrives before the playlists numbered
 /// for it.
-fn checked(entries: &[Entry], tracks: &[Track]) -> Vec<Entry> {
-    let mut entries = entries.to_vec();
+fn checked(mut entries: Vec<Entry>, tracks: &[Track]) -> Vec<Entry> {
     let mut numbers: Option<HashMap<&Path, usize>> = None;
     for entry in &mut entries {
         let Some(n) = entry.track else { continue };
@@ -527,10 +799,23 @@ fn covers<'a>(art: impl Iterator<Item = &'a str>) -> Vec<String> {
     covers
 }
 
-fn tracks_text(n: usize) -> String {
-    match n {
-        1 => "1 track".to_string(),
-        n => format!("{} tracks", crate::thousands(n)),
+pub fn tracks_text(n: usize) -> String {
+    counted(n, "track")
+}
+
+/// "1 track", "42 tracks"
+fn counted(n: usize, what: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{} {what}{s}", crate::thousands(n))
+}
+
+fn pick_row(id: i32, name: &str, depth: i32, place: i32) -> PickRow {
+    PickRow {
+        id,
+        name: name.into(),
+        spoken: name.into(),
+        depth,
+        place,
     }
 }
 
@@ -648,9 +933,8 @@ mod tests {
         assert_eq!(of(""), Vec::<String>::new());
     }
 
-    #[test]
-    fn entries_are_numbered_for_a_new_track_list() {
-        let entry = |id, track, path: &str| Entry {
+    fn entry(id: i64, track: Option<usize>, path: &str) -> Entry {
+        Entry {
             id,
             track,
             missing: track.is_none(),
@@ -659,7 +943,11 @@ mod tests {
             artists: Vec::new(),
             length: Duration::ZERO,
             added_ms: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn entries_are_numbered_for_a_new_track_list() {
         let track = |path: &str| Track {
             path: path.into(),
             ..Track::default()
@@ -671,9 +959,88 @@ mod tests {
             entry(4, Some(2), "/gone"),
         ];
         let numbers = |tracks: &[Track]| -> Vec<_> {
-            checked(&old, tracks).iter().map(|e| e.track).collect()
+            checked(old.to_vec(), tracks)
+                .iter()
+                .map(|e| e.track)
+                .collect()
         };
         let new = [track("/new"), track("/a"), track("/b")];
         assert_eq!(numbers(&new), [Some(1), Some(2), None, None]);
+    }
+
+    /// 1, 2 (folder: 3 (folder: 4), 5), 6
+    fn sample() -> Playlists {
+        let node = |id, parent, folder| Node {
+            id,
+            parent,
+            name: id.to_string(),
+            kind: match folder {
+                true => Kind::Folder,
+                false => Kind::Playlist(Vec::new()),
+            },
+        };
+        let mut lists = Playlists::empty();
+        lists.nodes = Arc::new(vec![
+            node(1, None, false),
+            node(2, None, true),
+            node(3, Some(2), true),
+            node(4, Some(3), false),
+            node(5, Some(2), false),
+            node(6, None, false),
+        ]);
+        lists.tree_ids = vec![1, 2, 3, 4, 5, 6];
+        lists
+    }
+
+    #[test]
+    fn a_drop_in_the_tree_gives_the_folder_and_place() {
+        const END: usize = usize::MAX;
+        let drop = |id, line, part| {
+            sample()
+                .drop_node(id, line, part)
+                .map(|(command, _)| match command {
+                    Command::MoveNode { folder, place, .. } => (folder, place),
+                    _ => panic!("not a move"),
+                })
+        };
+        assert_eq!(drop(6, 0, 0), Some((None, 0)), "before the first");
+        assert_eq!(
+            drop(1, 5, 2),
+            Some((None, 2)),
+            "after the last, itself not counted"
+        );
+        assert_eq!(drop(6, 1, 1), Some((Some(2), END)), "into a folder");
+        assert_eq!(drop(6, 1, 2), Some((Some(2), 0)), "below an open folder");
+        assert_eq!(drop(6, 3, 2), Some((Some(3), 1)), "after one in a folder");
+        assert_eq!(drop(4, 6, 0), Some((None, END)), "past the end");
+        assert_eq!(drop(1, 0, 0), None, "on itself");
+        assert_eq!(drop(5, 1, 1), None, "into the folder it is in");
+    }
+
+    #[test]
+    fn a_folder_plays_its_playlists_in_the_trees_order() {
+        let mut lists = sample();
+        let mut nodes = lists.nodes.to_vec();
+        for node in &mut nodes {
+            if let Kind::Playlist(entries) = &mut node.kind {
+                entries.push(entry(node.id, None, &format!("/{}", node.id)));
+            }
+        }
+        lists.nodes = Arc::new(nodes);
+        let ids = |id| -> Vec<i64> { lists.entries(id).iter().map(|e| e.id).collect() };
+        assert_eq!(ids(2), [4, 5]);
+        assert_eq!(ids(3), [4]);
+        assert_eq!(ids(1), [1]);
+        let paths = ["/1", "/x", "/4"].map(PathBuf::from);
+        assert_eq!(lists.not_in(1, &paths), paths[1..]);
+        assert_eq!(lists.not_in(6, &paths), paths);
+    }
+
+    #[test]
+    fn a_folder_is_not_offered_itself_or_what_it_holds() {
+        let ids = |id| -> Vec<i32> { sample().folder_lines(id).iter().map(|l| l.id).collect() };
+        assert_eq!(ids(2), [TOP_LEVEL]);
+        assert_eq!(ids(3), [TOP_LEVEL, 2]);
+        assert_eq!(ids(1), [TOP_LEVEL, 2, 3]);
     }
 }

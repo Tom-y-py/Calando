@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, IconButton, MenuItem, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { FocusRing, IconButton, MenuItem, RowArea, TextButton } from "widgets.slint";
 
 // One row of the album page's track list: a track, or a disc header when `disc` is set.
 export struct TrackRow {
@@ -17,6 +17,8 @@ export struct TrackRow {
 
 component TrackRowItem inherits Rectangle {
     in property <TrackRow> track;
+    // Its place in the list.
+    in property <int> index;
     in property <bool> show-artist;
     in property <bool> selected;
     // The page holds the focus of the main area, so a selected row takes focus when selected.
@@ -54,16 +56,12 @@ component TrackRowItem inherits Rectangle {
         }
     }
 
-    ta := TouchArea {
-        clicked => { fs.focus(); }
+    ta := RowArea {
+        source: Source.album-track;
+        index: root.index;
+        chosen => { fs.focus(); }
+        menu(x, y) => { root.menu(x, y); }
         double-clicked => { root.play(); }
-        pointer-event(e) => {
-            Input.pointer(e);
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                fs.focus();
-                root.menu(self.mouse-x, self.mouse-y);
-            }
-        }
     }
 
     HorizontalLayout {
@@ -557,6 +555,7 @@ export component AlbumPage inherits Rectangle {
                             if row.disc == "": TrackRowItem {
                                 width: parent.width;
                                 track: row;
+                                index: i;
                                 show-artist: root.show-artist;
                                 selected: i == root.selected;
                                 in-main: root.active && !Input.modal && Input.region == Region.main && root.rows-focused;
@@ -633,14 +632,25 @@ export component AlbumPage inherits Rectangle {
             accessible-label: "Album menu";
             VerticalLayout {
                 padding: Theme.s0;
-                MenuItem {
+                album-to-playlist := MenuItem {
+                    text: "Add to playlist";
+                    activated => {
+                        album-menu.close();
+                        Adding.pick(Source.album, 0, more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
+                    }
+                    cancelled => { album-menu.close(); }
+                    moved(step) => { album-details.focus-it(); }
+                }
+                album-details := MenuItem {
                     text: "Album info";
                     key: "Ctrl+I";
+                    first: false;
                     activated => {
                         album-menu.close();
                         root.album-info();
                     }
                     cancelled => { album-menu.close(); }
+                    moved(step) => { album-to-playlist.focus-it(); }
                 }
             }
         }
@@ -667,7 +677,17 @@ export component AlbumPage inherits Rectangle {
                         root.add-track(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-info.focus-it(); }
+                    moved(step) => { if step > 0 { menu-playlist.focus-it(); } else { menu-info.focus-it(); } }
+                }
+                menu-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Adding.pick(Source.album-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-add.focus-it(); } }
                 }
                 menu-info := MenuItem {
                     text: "Track info";
@@ -678,7 +698,7 @@ export component AlbumPage inherits Rectangle {
                         root.track-info(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-add.focus-it(); }
+                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
             }
         }

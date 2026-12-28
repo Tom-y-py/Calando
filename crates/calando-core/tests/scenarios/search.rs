@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calando_core::Track;
-use calando_core::control::{self, Command, Event, SearchIndex, SearchResults, Top};
+use calando_core::control::{
+    self, Command, Entry, Event, Kind, Node, SearchIndex, SearchResults, Top,
+};
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 
@@ -15,6 +17,7 @@ use crate::world::*;
 pub(crate) struct SearchTest {
     tracks: Vec<Track>,
     albums: Vec<control::Album>,
+    playlists: Vec<Node>,
     results: SearchResults,
 }
 
@@ -55,6 +58,11 @@ fn made_up_track(file: &str, title: &str, artist: &str) -> Track {
 impl SearchTest {
     fn track_title(&self, n: usize) -> &str {
         &self.tracks[n].title
+    }
+
+    fn playlist_name(&self, id: i64) -> &str {
+        let found = self.playlists.iter().find(|n| n.id == id);
+        &found.expect("a playlist with that id").name
     }
 
     fn track_hit(&self, title: &str) -> &control::TrackHit {
@@ -118,7 +126,7 @@ fn search_for(world: &mut Calando, text: String) {
     let test = &mut world.search;
     test.albums = control::albums(&test.tracks);
     let index = SearchIndex::new(&test.tracks, &test.albums);
-    test.results = index.search(&text);
+    test.results = index.search(&text, &test.playlists);
 }
 
 #[then(expr = "the track results are {}")]
@@ -131,6 +139,57 @@ fn track_results(world: &mut Calando, list: String) {
         .map(|h| test.track_title(h.track))
         .collect();
     assert_eq!(titles, quoted(&list));
+}
+
+#[given("these playlists:")]
+fn these_playlists(world: &mut Calando, step: &Step) {
+    world.search.playlists = (1..)
+        .zip(table_rows(step))
+        .map(|(id, row)| Node {
+            id,
+            parent: None,
+            name: cell(&row, "name").to_string(),
+            kind: match cell(&row, "folder") {
+                "yes" => Kind::Folder,
+                _ => Kind::Playlist(Vec::new()),
+            },
+        })
+        .collect();
+}
+
+#[given(expr = "the playlist {string} holds {string}")]
+fn playlist_holds(world: &mut Calando, name: String, title: String) {
+    let test = &mut world.search;
+    let n = (test.tracks.iter().position(|t| t.title == title)).expect("a track with that title");
+    let node = (test.playlists.iter_mut().find(|p| p.name == name)).expect("that playlist");
+    node.kind = Kind::Playlist(vec![Entry {
+        id: 1,
+        track: Some(n),
+        missing: false,
+        path: test.tracks[n].path.clone(),
+        title,
+        artists: test.tracks[n].artists.clone(),
+        length: test.tracks[n].length,
+        added_ms: 0,
+    }]);
+}
+
+#[then(expr = "the playlist results are {}")]
+fn playlist_results(world: &mut Calando, list: String) {
+    let test = &world.search;
+    let names: Vec<&str> = (test.results.playlists.iter())
+        .map(|h| test.playlist_name(h.id))
+        .collect();
+    assert_eq!(names, quoted(&list));
+}
+
+#[then(expr = "the playlist result {string} marks {string}")]
+fn playlist_marks(world: &mut Calando, name: String, in_name: String) {
+    let test = &world.search;
+    let hit = (test.results.playlists.iter())
+        .find(|h| test.playlist_name(h.id) == name)
+        .expect("that playlist in the results");
+    assert_eq!(marked(&name, &hit.name_marks), [in_name]);
 }
 
 #[then(expr = "the album results are {}")]
@@ -149,7 +208,7 @@ fn album_results(world: &mut Calando, list: String) {
 fn no_results(world: &mut Calando) {
     let results = &world.search.results;
     assert!(
-        results.tracks.is_empty() && results.albums.is_empty(),
+        results.tracks.is_empty() && results.albums.is_empty() && results.playlists.is_empty(),
         "{results:?}"
     );
 }
@@ -159,11 +218,12 @@ fn no_top(world: &mut Calando) {
     assert_eq!(world.search.results.top, None);
 }
 
-#[then(regex = r#"^the top result is the (album|track) "([^"]*)"$"#)]
+#[then(regex = r#"^the top result is the (album|playlist|track) "([^"]*)"$"#)]
 fn top_result(world: &mut Calando, kind: String, title: String) {
     let test = &world.search;
     let shown = match test.results.top {
         Some(Top::Album(a)) => ("album", test.albums[a].title.as_str()),
+        Some(Top::Playlist(id)) => ("playlist", test.playlist_name(id)),
         Some(Top::Track(n)) => ("track", test.track_title(n)),
         None => panic!("there is no top result"),
     };

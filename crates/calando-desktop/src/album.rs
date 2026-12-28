@@ -257,7 +257,8 @@ impl AlbumPage {
     }
 
     /// The tracks that can be played, as track list numbers.
-    fn playable(&self) -> Vec<usize> {
+    /// Its tracks without those whose file is gone.
+    pub fn playable(&self) -> Vec<usize> {
         let Some(album) = &self.album else {
             return Vec::new();
         };

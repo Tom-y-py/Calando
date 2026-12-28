@@ -1,4 +1,4 @@
-import { Theme, Input, Region } from "theme.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
 
 export component FocusRing inherits Rectangle {
     in property <length> radius;
@@ -28,6 +28,53 @@ export component Tip inherits Rectangle {
             text: root.text;
             color: Theme.text;
             font-size: Theme.font-small;
+            overflow: elide;
+        }
+    }
+}
+
+// The pointer area of a track row: a click chooses it, a right-click opens its menu, and a drag
+// takes its track to a playlist in the sidebar.
+export component RowArea inherits TouchArea {
+    in property <Source> source;
+    in property <int> index;
+    callback chosen;
+    callback menu(length, length);
+
+    property <length> press-x;
+    property <length> press-y;
+    property <bool> dragged;
+
+    clicked => {
+        if !root.dragged {
+            root.chosen();
+        }
+    }
+    moved => {
+        if !root.pressed {
+            return;
+        }
+        Adding.x = root.absolute-position.x + root.mouse-x;
+        Adding.y = root.absolute-position.y + root.mouse-y;
+        if !root.dragged && (abs(root.mouse-x - root.press-x) > 6px || abs(root.mouse-y - root.press-y) > 6px) {
+            root.dragged = true;
+            Adding.drag(root.source, root.index);
+        }
+    }
+    pointer-event(e) => {
+        Input.pointer(e);
+        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+            root.chosen();
+            root.menu(root.mouse-x, root.mouse-y);
+        }
+        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+            root.press-x = root.mouse-x;
+            root.press-y = root.mouse-y;
+            root.dragged = false;
+        } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && Adding.dragging {
+            Adding.drop();
+        } else if e.kind == PointerEventKind.cancel {
+            Adding.dragging = false;
         }
     }
 }
@@ -242,6 +289,9 @@ export component SearchField inherits Rectangle {
 export component MenuItem inherits Rectangle {
     in property <string> text;
     in property <string> key;
+    // What a screen reader hears, when the text alone says too little.
+    in property <string> spoken: self.text;
+    in property <length> indent;
     // The item that has focus when the menu opens.
     in property <bool> first: true;
     callback activated;
@@ -253,12 +303,13 @@ export component MenuItem inherits Rectangle {
         fs.focus();
     }
 
-    height: Theme.row;
+    // An item hidden for this menu takes no room.
+    height: self.visible ? Theme.row : 0;
     border-radius: Theme.radius-small;
     background: ta.has-hover || fs.has-focus ? Theme.hover : transparent;
 
     HorizontalLayout {
-        padding-left: Theme.s2;
+        padding-left: Theme.s2 + root.indent;
         padding-right: Theme.s2;
         Text {
             horizontal-stretch: 1;
@@ -266,6 +317,7 @@ export component MenuItem inherits Rectangle {
             color: Theme.text;
             font-size: Theme.font-body;
             vertical-alignment: center;
+            overflow: elide;
             accessible-role: none;
         }
         Text {
@@ -284,7 +336,7 @@ export component MenuItem inherits Rectangle {
 
     fs := FocusScope {
         accessible-role: AccessibleRole.list-item;
-        accessible-label: root.text;
+        accessible-label: root.spoken;
         accessible-description: root.key;
         accessible-action-default => { root.activated(); }
         focus-on-click: false;
@@ -674,6 +726,121 @@ export component TabBar inherits Rectangle {
             current: root.current == root.second;
             clicked => { root.switch(root.second, true); }
             key(e) => { root.key(e) }
+        }
+    }
+}
+
+// The big name of a playlist or folder page, which turns into a text field to rename it
+// (docs/design.md section 14).
+export component NameField inherits Rectangle {
+    in property <int> node;
+    in property <string> name;
+    // "Playlist" or "Folder", for screen readers.
+    in property <string> kind;
+    out property <bool> editing;
+    out property <bool> has-focus: input.has-focus;
+    callback renamed(int, string);
+    // Enter, Escape or Tab ended it: focus goes back to the page's items.
+    callback left;
+    callback double-clicked;
+
+    property <int> edited-node;
+    property <string> old-name;
+
+    public function start() {
+        root.edited-node = root.node;
+        root.old-name = root.name;
+        input.text = root.name;
+        root.editing = true;
+        Input.region = Region.main;
+        input.focus();
+        input.select-all();
+    }
+
+    // Leaving the field keeps the new name, unless it is empty; the page may be gone by then,
+    // so what is renamed is what the field was opened for.
+    public function finish() {
+        if root.editing {
+            root.editing = false;
+            if !input.text.is-empty && input.text != root.old-name {
+                root.renamed(root.edited-node, input.text);
+            }
+        }
+    }
+
+    height: 52px;
+    Text {
+        x: 0;
+        width: parent.width;
+        visible: !root.editing;
+        text: root.name;
+        color: Theme.text;
+        font-size: 36px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: root.kind + " " + root.name;
+        TouchArea {
+            pointer-event(e) => { Input.pointer(e); }
+            double-clicked => { root.double-clicked(); }
+        }
+        Tooltip {
+            Rectangle {
+                background: Theme.popup-bg;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius-small;
+                HorizontalLayout {
+                    padding: Theme.s1;
+                    Text {
+                        text: root.name;
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.editing;
+        background: Theme.raised-bg;
+        border-width: Theme.focus-width;
+        border-color: Theme.accent;
+        border-radius: Theme.radius-small;
+        clip: true;
+        input := TextInput {
+            x: Theme.s1;
+            width: parent.width - 2 * Theme.s1;
+            height: parent.height;
+            color: Theme.text;
+            font-size: 32px;
+            font-weight: 700;
+            single-line: true;
+            vertical-alignment: center;
+            accessible-label: root.kind + " name";
+            key-pressed(e) => {
+                if e.text == Key.Tab || e.text == Key.Backtab {
+                    root.finish();
+                    root.left();
+                    return accept;
+                }
+                if e.text == Key.Return {
+                    root.editing = false;
+                    // An empty name is sent too: the core refuses it and says so.
+                    if self.text != root.old-name {
+                        root.renamed(root.edited-node, self.text);
+                    }
+                    root.left();
+                    return accept;
+                }
+                if e.text == Key.Escape {
+                    root.editing = false;
+                    root.left();
+                    return accept;
+                }
+                reject
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+mod adding;
 mod album;
 mod art;
 mod grid;
@@ -9,8 +10,10 @@ mod playlist;
 mod queue;
 mod rows;
 mod search;
+mod shelf;
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -23,7 +26,7 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow } from "src/ui.slint";
+    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
@@ -40,6 +43,7 @@ use search::{Opened, Search};
 enum Page {
     Library(Tab),
     Album(AlbumKey),
+    /// A playlist or a folder.
     Playlist(i64),
     /// The search results for this text, on this tab.
     Search(String, search::Tab),
@@ -113,6 +117,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     queue_callbacks(&app, &core);
     playlist_callbacks(&app, &core);
+    adding::connect(&app, &core);
 
     let c = core.clone();
     app.on_play_album(move |pos| {
@@ -451,13 +456,22 @@ fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
 fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
     let (c, w) = (core.clone(), app.as_weak());
     app.on_new_playlist(move || {
-        let line = w.unwrap().get_tree_focus();
-        if let Some((name, folder)) = with_playlists(|p| (p.new_name(), p.folder_at(line))) {
+        let at = w.unwrap().get_node_focus().into();
+        let made = with_playlists(|p| (p.new_name("New playlist"), p.is_folder(at).then_some(at)));
+        if let Some((name, folder)) = made {
             c.send(Command::CreatePlaylist {
                 name,
                 folder,
                 tracks: Vec::new(),
             });
+        }
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_new_folder(move || {
+        let at = w.unwrap().get_node_focus().into();
+        let made = with_playlists(|p| (p.new_name("New folder"), p.is_folder(at).then_some(at)));
+        if let Some((name, folder)) = made {
+            c.send(Command::CreateFolder { name, folder });
         }
     });
     let w = app.as_weak();
@@ -477,6 +491,24 @@ fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
             c.send(command);
         }
     });
+    let c = core.clone();
+    app.on_shuffle_playlist(move |id| {
+        let command = with_grid(|g| with_playlists(|p| p.play(g.tracks(), id.into())));
+        play_shuffled(&c, command.flatten().flatten());
+    });
+    app.on_card_node(|found, pos| {
+        let id = with_playlists(|p| p.card_node(found, pos as usize)).flatten();
+        id.map_or(-1, |id| id as i32)
+    });
+    app.on_cards_shown(|found, first, last| {
+        let shown = (first >= 0).then_some((first as usize, last.max(0) as usize));
+        with_grid(|g| with_playlists(|p| p.cards_shown(g, found, shown)));
+    });
+    let w = app.as_weak();
+    app.on_card_columns_changed(move |found, n| {
+        let app = w.unwrap();
+        with_grid(|g| with_playlists(|p| p.set_columns(&app, g, found, n.max(1) as usize)));
+    });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_add_playlist(move |id| {
         let command = with_grid(|g| with_playlists(|p| p.add_all(g.tracks(), id.into())));
@@ -486,23 +518,45 @@ fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
     });
     let w = app.as_weak();
     app.on_rename_playlist(move |id| rename_playlist(&w.unwrap(), id.into()));
-    let w = app.as_weak();
+    let (c, w) = (core.clone(), app.as_weak());
     app.on_delete_playlist(move |id| {
         let app = w.unwrap();
         let id = id.into();
-        if let Some((name, text)) = with_playlists(|p| (p.name(id), p.delete_text(id))) {
-            ASKED.set(Some(id));
-            app.set_confirm_heading(format!("Delete playlist {name}?").into());
-            app.set_confirm_text(text.into());
-            app.set_confirm_action("Delete playlist".into());
-            app.invoke_ask();
-        }
-    });
-    let c = core.clone();
-    app.on_confirmed(move || {
-        if let Some(id) = ASKED.take() {
+        let Some((name, folder)) = with_playlists(|p| (p.name(id), p.is_folder(id))) else {
+            return;
+        };
+        // What a folder holds stays, so there is nothing to ask about.
+        if folder {
             c.send(Command::DeleteNode(id));
+            say(
+                &app,
+                format!("Deleted folder {name}, what was in it moved up"),
+            );
+            return;
         }
+        let text = with_playlists(|p| p.delete_text(id)).unwrap_or_default();
+        ask(
+            &app,
+            Question::Delete(id),
+            &format!("Delete playlist {name}?"),
+            &text,
+            "Cancel",
+            "Delete playlist",
+        );
+    });
+    let (c, w) = (core.clone(), app.as_weak());
+    app.on_answered(move |choice| match (ASKED.take(), choice) {
+        (Some(Question::Delete(id)), ACTION) => c.send(Command::DeleteNode(id)),
+        (Some(Question::Add { playlist, all, .. }), ACTION) => {
+            adding::send_add(&w.unwrap(), &c, playlist, all);
+        }
+        (
+            Some(Question::Add {
+                playlist, fresh, ..
+            }),
+            SAFE,
+        ) => adding::send_add(&w.unwrap(), &c, playlist, fresh),
+        _ => {}
     });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_playlist_play_pause(move || {
@@ -579,12 +633,35 @@ fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
     });
 }
 
-thread_local! {
-    /// The playlist the open question asks about deleting.
-    static ASKED: Cell<Option<i64>> = const { Cell::new(None) };
+/// What the open question is about.
+enum Question {
+    Delete(i64),
+    /// Some of the tracks are in the playlist already; `fresh` are those that are not.
+    Add {
+        playlist: i64,
+        fresh: Vec<PathBuf>,
+        all: Vec<PathBuf>,
+    },
 }
 
-/// Opens a playlist with its name ready to be edited.
+/// Answers to a question: its safe button and its action. Escape is neither.
+const SAFE: i32 = 1;
+const ACTION: i32 = 2;
+
+thread_local! {
+    static ASKED: Cell<Option<Question>> = const { Cell::new(None) };
+}
+
+fn ask(app: &AppWindow, about: Question, heading: &str, text: &str, safe: &str, action: &str) {
+    ASKED.set(Some(about));
+    app.set_confirm_heading(heading.into());
+    app.set_confirm_text(text.into());
+    app.set_confirm_safe(safe.into());
+    app.set_confirm_action(action.into());
+    app.invoke_ask();
+}
+
+/// Opens a playlist or folder with its name ready to be edited.
 fn rename_playlist(app: &AppWindow, id: i64) {
     open(app, Page::Playlist(id));
     if NAV.with(|n| n.borrow().page == Page::Playlist(id)) {
@@ -598,6 +675,7 @@ fn show_playlists(app: &AppWindow, nodes: Arc<Vec<Node>>) {
         app.invoke_tree_changed(line);
     }
     refresh_playlist_page(app);
+    run_search_again(app);
     prune_history(app);
 }
 
@@ -722,15 +800,16 @@ fn connect_search(app: &AppWindow, core: &Rc<control::CoreHandle>) {
                 open(&w.unwrap(), Page::Album(key));
             }
         }
+        Some(Opened::Playlist(id)) => open(&w.unwrap(), Page::Playlist(id)),
         Some(Opened::Play(command)) => c.send(command),
         None => {}
     });
     let c = core.clone();
     app.on_search_play_top(move || {
-        if let Some(command) = with_grid(|g| with_search(|s| s.play_top(g.albums())))
-            .flatten()
-            .flatten()
-        {
+        let command = with_grid(|g| {
+            with_playlists(|p| with_search(|s| s.play_top(g.albums(), g.tracks(), p)))
+        });
+        if let Some(command) = command.flatten().flatten().flatten() {
             c.send(command);
         }
     });
@@ -823,8 +902,24 @@ fn search_edited(app: &AppWindow, text: &str) {
             *t = text.to_string();
         }
     });
-    if let Some(fresh) = with_grid(|g| with_search(|s| s.run(app, g, text))).flatten() {
+    let fresh = run_search(app, text);
+    app.invoke_search_results_changed(fresh);
+}
+
+/// Searches; gives whether the text is new.
+fn run_search(app: &AppWindow, text: &str) -> bool {
+    with_grid(|g| with_playlists(|p| with_search(|s| s.run(app, g, p, text))))
+        .flatten()
+        .flatten()
+        .unwrap_or(true)
+}
+
+/// The results on screen, after the tracks or playlists changed.
+fn run_search_again(app: &AppWindow) {
+    if let Page::Search(text, tab) = NAV.with(|n| n.borrow().page.clone()) {
+        let fresh = run_search(app, &text);
         app.invoke_search_results_changed(fresh);
+        show_search_cards(tab);
     }
 }
 
@@ -865,6 +960,9 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
         Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
         Page::Search(..) => (app.get_search_focus(), app.get_search_scroll()),
+        Page::Playlist(_) if app.get_page() == "folder" => {
+            (app.get_folder_focus(), app.get_folder_scroll())
+        }
         Page::Playlist(_) => (app.get_playlist_focus(), app.get_playlist_scroll()),
     };
     Visit {
@@ -931,9 +1029,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                 app.set_search_text(text.as_str().into());
             }
             app.set_search_tab(search::tab_name(*tab).into());
-            let fresh = with_grid(|g| with_search(|s| s.run(app, g, text)))
-                .flatten()
-                .unwrap_or(true);
+            let fresh = run_search(app, text);
             app.invoke_search_results_changed(fresh);
             show_search_cards(*tab);
             "search"
@@ -945,6 +1041,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
             with_grid(|g| {
                 g.hide(Cards::Search);
                 with_search(|s| s.hide(g));
+                with_playlists(|p| p.hide_found(g));
             });
             match page {
                 Page::Library(Tab::Tracks) => {
@@ -952,6 +1049,9 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                     "tracks"
                 }
                 Page::Album(_) => "album",
+                Page::Playlist(id) if with_playlists(|p| p.is_folder(*id)) == Some(true) => {
+                    "folder"
+                }
                 Page::Playlist(_) => "playlist",
                 _ => "library",
             }
@@ -1082,13 +1182,8 @@ fn start_message_timer(window: Weak<AppWindow>) {
 /// again with the same text.
 fn refresh_search(app: &AppWindow) {
     with_search(|s| s.stale(app));
-    let page = NAV.with(|n| n.borrow().page.clone());
-    if let Page::Search(text, tab) = page {
-        let fresh = with_grid(|g| with_search(|s| s.run(app, g, &text)))
-            .flatten()
-            .unwrap_or(true);
-        app.invoke_search_results_changed(fresh);
-        show_search_cards(tab);
+    if NAV.with(|n| matches!(n.borrow().page, Page::Search(..))) {
+        run_search_again(app);
     } else {
         with_grid(|g| g.set_search(app, Vec::new()));
     }

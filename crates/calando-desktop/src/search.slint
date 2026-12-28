@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, MenuItem, TabItem, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { FocusRing, MenuItem, RowArea, TabItem, TextButton } from "widgets.slint";
 import { AlbumCard, AlbumGrid, Card, GridRow } from "grid.slint";
 
 // A piece of a name; `bold` marks the part that matched the search.
@@ -25,7 +25,7 @@ export struct SearchRow {
     art-state: int,
 }
 
-// The best match, shown big. `kind` is "album", "track", or "" with no results.
+// The best match, shown big. `kind` is "album", "playlist", "track", or "" with no results.
 export struct TopResult {
     kind: string,
     title: [Piece],
@@ -85,6 +85,8 @@ export component Art inherits Rectangle {
 
 component SearchTrackRow inherits Rectangle {
     in property <SearchRow> track;
+    // Its place in the list.
+    in property <int> index;
     in property <bool> selected;
     // The results hold the focus of the main area, so a selected row takes focus when selected.
     in property <bool> in-main;
@@ -117,16 +119,12 @@ component SearchTrackRow inherits Rectangle {
         }
     }
 
-    ta := TouchArea {
-        clicked => { fs.focus(); }
+    ta := RowArea {
+        source: Source.search-track;
+        index: root.index;
+        chosen => { fs.focus(); }
+        menu(x, y) => { root.menu(x, y); }
         double-clicked => { root.play(); }
-        pointer-event(e) => {
-            Input.pointer(e);
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                fs.focus();
-                root.menu(self.mouse-x, self.mouse-y);
-            }
-        }
     }
 
     HorizontalLayout {
@@ -268,7 +266,7 @@ component TopTile inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.s1;
             Text {
-                text: root.top.kind == "album" ? "Album" : "Track";
+                text: root.top.kind == "album" ? "Album" : root.top.kind == "playlist" ? "Playlist" : "Track";
                 color: Theme.muted;
                 font-size: Theme.font-small;
                 vertical-alignment: center;
@@ -314,12 +312,13 @@ component TopTile inherits Rectangle {
 }
 
 // The results' tabs (docs/design.md section 14): one Tab stop, Left and Right switch, a tab with
-// no results is disabled and skipped. Artists and Playlists come in milestone 5.
+// no results is disabled and skipped. Artists come with the artist page in milestone 5.
 component SearchTabs inherits Rectangle {
     in property <string> current;
     in property <int> track-count;
     in property <int> album-count;
-    out property <bool> has-focus: all.has-focus || tracks.has-focus || albums.has-focus;
+    in property <int> playlist-count;
+    out property <bool> has-focus: all.has-focus || tracks.has-focus || albums.has-focus || playlists.has-focus;
     callback switch(string);
     callback key(KeyEvent) -> EventResult;
 
@@ -333,13 +332,17 @@ component SearchTabs inherits Rectangle {
             tracks.focus-it();
         } else if root.current == "Albums" && root.album-count > 0 {
             albums.focus-it();
+        } else if root.current == "Playlists" && root.playlist-count > 0 {
+            playlists.focus-it();
         } else {
             all.focus-it();
         }
     }
 
-    function count-of(name: string) -> int {
-        name == "Tracks" ? root.track-count : name == "Albums" ? root.album-count : 1
+    property <[string]> names: ["All", "Tracks", "Albums", "Playlists"];
+
+    function usable(at: int) -> bool {
+        at == 0 || (at == 1 && root.track-count > 0) || (at == 2 && root.album-count > 0) || (at == 3 && root.playlist-count > 0)
     }
 
     function step(e: KeyEvent) -> EventResult {
@@ -347,15 +350,14 @@ component SearchTabs inherits Rectangle {
             return root.key(e);
         }
         if e.text == Key.RightArrow || e.text == Key.LeftArrow {
-            let names = ["All", "Tracks", "Albums"];
-            let at = root.current == "Tracks" ? 1 : root.current == "Albums" ? 2 : 0;
+            let at = root.current == "Tracks" ? 1 : root.current == "Albums" ? 2 : root.current == "Playlists" ? 3 : 0;
             let by = e.text == Key.RightArrow ? 1 : -1;
-            let near = at + by;
-            let far = at + 2 * by;
-            if near >= 0 && near <= 2 && root.count-of(names[near]) > 0 {
-                root.switch(names[near]);
-            } else if far >= 0 && far <= 2 && root.count-of(names[far]) > 0 {
-                root.switch(names[far]);
+            if root.usable(at + by) {
+                root.switch(root.names[at + by]);
+            } else if root.usable(at + 2 * by) {
+                root.switch(root.names[at + 2 * by]);
+            } else if root.usable(at + 3 * by) {
+                root.switch(root.names[at + 3 * by]);
             }
             return accept;
         }
@@ -386,6 +388,14 @@ component SearchTabs inherits Rectangle {
             clicked => { root.switch("Albums"); }
             key(e) => { root.step(e) }
         }
+        playlists := TabItem {
+            text: "Playlists " + root.playlist-count;
+            spoken: "Playlists, " + root.playlist-count + (root.playlist-count == 1 ? " result" : " results");
+            current: root.current == "Playlists";
+            enabled: root.playlist-count > 0;
+            clicked => { root.switch("Playlists"); }
+            key(e) => { root.step(e) }
+        }
     }
 }
 
@@ -400,7 +410,7 @@ component SectionHeading inherits Text {
 // The search results page (docs/design.md sections 5 and 14).
 export component SearchPage inherits Rectangle {
     in property <string> text;
-    // "All", "Tracks" or "Albums".
+    // "All", "Tracks", "Albums" or "Playlists".
     in property <string> tab: "All";
     in property <TopResult> top;
     in property <[SearchRow]> rows;
@@ -408,19 +418,24 @@ export component SearchPage inherits Rectangle {
     // The first row of album cards, for the All tab.
     in property <[Card]> first-cards;
     in property <int> album-count;
+    in property <[GridRow]> playlist-rows;
+    in property <[Card]> first-playlists;
+    in property <int> playlist-count;
     // Shown and holding the main area.
     in property <bool> active;
     // What had the page's focus last, for the history: -1 the tab bar; on All 0 the top result,
-    // 1 to 4 a track row, -3 "Show all tracks", 100 and up a card, -4 "Show all albums"; on Tracks
-    // a row; on Albums a card.
+    // 1 to 4 a track row, -3 "Show all tracks", 100 and up an album, -4 "Show all albums", 200 and
+    // up a playlist, -5 "Show all playlists"; on Tracks a row; on Albums and Playlists a card.
     out property <int> focus-item: root.tabs-last ? -1
         : root.tab == "Tracks" ? root.track-selected
         : root.tab == "Albums" ? grid.selected
+        : root.tab == "Playlists" ? playlist-grid.selected
         : root.all-item;
     out property <length> scroll: root.tab == "Tracks" ? -list.content-y
         : root.tab == "Albums" ? grid.scroll
+        : root.tab == "Playlists" ? playlist-grid.scroll
         : -all-flick.content-y;
-    out property <bool> menu-open: track-menu.is-open || card-menu.is-open || grid.menu-open;
+    out property <bool> menu-open: track-menu.is-open || card-menu.is-open || playlist-menu.is-open || grid.menu-open || playlist-grid.menu-open;
     callback switch-tab(string);
     // Up from the first result, or nothing left to hold focus: focus goes to the search field.
     callback to-field;
@@ -440,12 +455,20 @@ export component SearchPage inherits Rectangle {
     callback rows-shown(int, int);
     callback cards-shown(int, int);
     callback columns-changed(int);
+    // These name a playlist by its place in the results.
+    callback open-playlist(int);
+    callback play-playlist(int);
+    callback shuffle-playlist(int);
+    callback add-playlist(int);
+    callback move-playlist(int, length, length);
+    callback playlists-shown(int, int);
+    callback playlist-columns-changed(int);
 
     property <int> track-count: root.rows.length;
     property <bool> has-results: root.top.kind != "";
     // The chosen tab has nothing to show; it stays chosen while the text changes.
     property <bool> tab-empty: !root.has-results || (root.tab == "Tracks" && root.track-count == 0)
-        || (root.tab == "Albums" && root.album-count == 0);
+        || (root.tab == "Albums" && root.album-count == 0) || (root.tab == "Playlists" && root.playlist-count == 0);
     property <int> all-tracks: min(4, root.track-count);
     property <bool> tabs-last;
     property <int> all-item: 0;
@@ -463,7 +486,7 @@ export component SearchPage inherits Rectangle {
     // A result, not the tab bar, holds the main area's focus.
     property <bool> results-focused: root.active && !Input.modal && Input.region == Region.main && !root.tabs-last;
     property <string> heading: "Results for \"" + root.text + "\"";
-    property <int> total: root.track-count + root.album-count;
+    property <int> total: root.track-count + root.album-count + root.playlist-count;
 
     changed art-shown => {
         if root.tab == "Tracks" {
@@ -485,6 +508,11 @@ export component SearchPage inherits Rectangle {
             root.tabs-last = false;
             grid.show-start();
             grid.focus-start();
+        } else if root.tab == "Playlists" && root.playlist-count > 0 {
+            Input.region = Region.main;
+            root.tabs-last = false;
+            playlist-grid.show-start();
+            playlist-grid.focus-start();
         } else if root.tab == "All" {
             root.all-to(0);
         } else {
@@ -502,6 +530,8 @@ export component SearchPage inherits Rectangle {
             root.focus-row(root.track-selected);
         } else if root.tab == "Albums" {
             grid.focus-start();
+        } else if root.tab == "Playlists" {
+            playlist-grid.focus-start();
         } else {
             root.all-to(root.all-item);
         }
@@ -523,6 +553,8 @@ export component SearchPage inherits Rectangle {
             }
         } else if root.tab == "Albums" {
             grid.restore(max(item, 0), scroll, false);
+        } else if root.tab == "Playlists" {
+            playlist-grid.restore(max(item, 0), scroll, false);
         } else {
             all-flick.content-y = -clamp(scroll, 0, max(0, all-flick.content-height - all-flick.height));
             if item != -1 {
@@ -538,10 +570,16 @@ export component SearchPage inherits Rectangle {
         grid.rows-changed(new-width);
     }
 
+    public function playlist-rows-changed(new-width: bool) {
+        playlist-grid.rows-changed(new-width);
+    }
+
     public function close-menus() {
         track-menu.close();
         card-menu.close();
+        playlist-menu.close();
         grid.close-menus();
+        playlist-grid.close-menus();
     }
 
     // New results. `fresh`: for new text, which starts at the top with the first result
@@ -555,12 +593,14 @@ export component SearchPage inherits Rectangle {
             list.content-y = 0;
             all-flick.content-y = 0;
             grid.show-start();
+            playlist-grid.show-start();
         } else {
             root.all-item = root.valid-all(root.all-item);
             root.track-selected = clamp(root.track-selected, 0, max(0, root.track-count - 1));
             list.content-y = -clamp(-list.content-y, 0, max(0, root.track-count * Theme.row - list.visible-height));
         }
         grid.rows-changed(false);
+        playlist-grid.rows-changed(false);
         if !root.active || Input.modal || Input.region != Region.main {
             return;
         }
@@ -593,7 +633,11 @@ export component SearchPage inherits Rectangle {
     // The nearest All item that exists: the top result when its place went.
     function valid-all(item: int) -> int {
         let cards = root.first-cards.length;
-        if item >= 100 && cards > 0 {
+        let playlists = root.first-playlists.length;
+        if item >= 200 && playlists > 0 {
+            return 200 + min(item - 200, playlists - 1);
+        }
+        if item >= 100 && item < 200 && cards > 0 {
             return 100 + min(item - 100, cards - 1);
         }
         if item >= 1 && item < 100 && root.all-tracks > 0 {
@@ -604,6 +648,12 @@ export component SearchPage inherits Rectangle {
         }
         if item == -4 && root.album-count > cards {
             return -4;
+        }
+        if item == -5 && root.playlist-count > playlists {
+            return -5;
+        }
+        if item == -5 && playlists > 0 {
+            return 200 + playlists - 1;
         }
         if item == -3 && root.all-tracks > 0 {
             return root.all-tracks;
@@ -621,7 +671,10 @@ export component SearchPage inherits Rectangle {
         root.tabs-last = false;
         let to = root.valid-all(item);
         // The cards sit under the fold on a short window.
-        all-flick.content-y = to >= 100 || to == -4 ? -max(0, all-flick.content-height - all-flick.height) : 0;
+        let bottom = to >= 200 || to == -5 ? all-flick.content-height
+            : to >= 100 || to == -4 ? albums-part.y + albums-part.height + Theme.s4
+            : 0;
+        all-flick.content-y = -max(0, bottom - all-flick.height);
         if to == 0 {
             root.all-item = 0;
             top-tile.focus-it();
@@ -631,11 +684,27 @@ export component SearchPage inherits Rectangle {
         } else if to == -4 {
             root.all-item = -4;
             show-albums.focus-it();
+        } else if to == -5 {
+            root.all-item = -5;
+            show-playlists.focus-it();
         } else if to == root.all-item {
             root.all-request += 1;
         } else {
             root.all-item = to;
         }
+    }
+
+    // Down from the top result or the last track, and from the albums: the next cards, if any.
+    function below-tracks(from: int) {
+        if root.first-cards.length > 0 {
+            root.all-to(100);
+        } else {
+            root.below-albums(from);
+        }
+    }
+
+    function below-albums(from: int) {
+        root.all-to(root.first-playlists.length > 0 ? 200 : from);
     }
 
     function focus-row(i: int) {
@@ -671,6 +740,13 @@ export component SearchPage inherits Rectangle {
         root.menu-x = x;
         root.menu-y = y;
         card-menu.show();
+    }
+
+    function open-playlist-menu(pos: int, x: length, y: length) {
+        root.menu-card = pos;
+        root.menu-x = x;
+        root.menu-y = y;
+        playlist-menu.show();
     }
 
     // Keys shared by the track rows of both tabs; `up` is where Up from the first row goes.
@@ -720,6 +796,7 @@ export component SearchPage inherits Rectangle {
                     current: root.tab;
                     track-count: root.track-count;
                     album-count: root.album-count;
+                    playlist-count: root.playlist-count;
                     switch(name) => { root.switch-tab(name); }
                     changed has-focus => {
                         if self.has-focus {
@@ -761,7 +838,8 @@ export component SearchPage inherits Rectangle {
                     Text {
                         text: !root.has-results ? "Nothing found for '" + root.text + "'"
                             : root.tab == "Tracks" ? "No tracks for '" + root.text + "'"
-                            : "No albums for '" + root.text + "'";
+                            : root.tab == "Albums" ? "No albums for '" + root.text + "'"
+                            : "No playlists for '" + root.text + "'";
                         color: Theme.text;
                         font-size: Theme.font-subtitle;
                         font-weight: 700;
@@ -774,6 +852,8 @@ export component SearchPage inherits Rectangle {
 
                 all-flick := Flickable {
                     visible: root.tab == "All" && root.has-results;
+                    // Dragging takes a track to the sidebar; the wheel still scrolls.
+                    interactive: false;
                     content-height: all-content.preferred-height;
                     content-width: self.width;
                     all-content := VerticalLayout {
@@ -808,7 +888,11 @@ export component SearchPage inherits Rectangle {
                                             return accept;
                                         }
                                         if e.text == Key.DownArrow || e.text == Key.RightArrow {
-                                            root.all-to(root.all-tracks > 0 ? 1 : 100);
+                                            if root.all-tracks > 0 {
+                                                root.all-to(1);
+                                            } else {
+                                                root.below-tracks(0);
+                                            }
                                             return accept;
                                         }
                                         reject
@@ -832,6 +916,7 @@ export component SearchPage inherits Rectangle {
                                     VerticalLayout {
                                         for i in root.all-tracks: SearchTrackRow {
                                             track: root.rows[i];
+                                            index: i;
                                             selected: root.all-item == 1 + i;
                                             in-main: root.results-focused && root.tab == "All" && i < root.all-tracks;
                                             request: root.all-request;
@@ -853,8 +938,8 @@ export component SearchPage inherits Rectangle {
                                                     if e.text == Key.DownArrow {
                                                         if i + 1 < root.all-tracks {
                                                             root.all-to(2 + i);
-                                                        } else if root.first-cards.length > 0 {
-                                                            root.all-to(100);
+                                                        } else {
+                                                            root.below-tracks(1 + i);
                                                         }
                                                         return accept;
                                                     }
@@ -890,7 +975,7 @@ export component SearchPage inherits Rectangle {
                                                 return accept;
                                             }
                                             if e.text == Key.DownArrow {
-                                                root.all-to(root.first-cards.length > 0 ? 100 : -3);
+                                                root.below-tracks(-3);
                                                 return accept;
                                             }
                                             reject
@@ -899,7 +984,7 @@ export component SearchPage inherits Rectangle {
                                 }
                             }
                         }
-                        VerticalLayout {
+                        albums-part := VerticalLayout {
                             visible: root.album-count > 0;
                             height: self.visible ? self.preferred-height : 0;
                             spacing: Theme.s1;
@@ -951,6 +1036,7 @@ export component SearchPage inherits Rectangle {
                                                 return accept;
                                             }
                                             if e.text == Key.DownArrow {
+                                                root.below-albums(100 + i);
                                                 return accept;
                                             }
                                             reject
@@ -979,6 +1065,90 @@ export component SearchPage inherits Rectangle {
                                             return accept;
                                         }
                                         if e.text == Key.DownArrow {
+                                            root.below-albums(-4);
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            visible: root.playlist-count > 0;
+                            height: self.visible ? self.preferred-height : 0;
+                            spacing: Theme.s1;
+                            HorizontalLayout {
+                                height: Theme.button;
+                                SectionHeading { text: "Playlists"; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Rectangle {
+                                accessible-role: AccessibleRole.list;
+                                accessible-label: "Playlists";
+                                height: 256px;
+                                HorizontalLayout {
+                                    spacing: Theme.s3;
+                                    alignment: start;
+                                    for card[i] in root.first-playlists: AlbumCard {
+                                        card: card;
+                                        selected: root.all-item == 200 + i;
+                                        in-main: root.results-focused && root.tab == "All" && i < root.first-playlists.length;
+                                        request: root.all-request;
+                                        play => { root.entered(); root.play-playlist(card.pos); }
+                                        open => { root.entered(); root.open-playlist(card.pos); }
+                                        menu(x, y) => {
+                                            root.open-playlist-menu(card.pos, self.absolute-position.x - root.absolute-position.x + x, self.absolute-position.y - root.absolute-position.y + y);
+                                        }
+                                        focused => {
+                                            root.tabs-last = false;
+                                            root.all-item = 200 + i;
+                                            root.entered();
+                                        }
+                                        key(e) => {
+                                            if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                                                return reject;
+                                            }
+                                            if e.text == Key.RightArrow {
+                                                root.all-to(200 + min(i + 1, root.first-playlists.length - 1));
+                                                return accept;
+                                            }
+                                            if e.text == Key.LeftArrow {
+                                                root.all-to(200 + max(i - 1, 0));
+                                                return accept;
+                                            }
+                                            if e.text == Key.UpArrow {
+                                                root.all-to(root.first-cards.length > 0 ? 100 : root.all-tracks);
+                                                return accept;
+                                            }
+                                            if e.text == Key.DownArrow {
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                visible: root.playlist-count > root.first-playlists.length;
+                                height: self.visible ? Theme.button : 0;
+                                alignment: end;
+                                show-playlists := TextButton {
+                                    text: "Show all";
+                                    region: Region.main;
+                                    clicked => { root.switch-tab("Playlists"); }
+                                    focused => {
+                                        root.tabs-last = false;
+                                        root.all-item = -5;
+                                    }
+                                    key(e) => {
+                                        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+                                            return reject;
+                                        }
+                                        if e.text == Key.UpArrow {
+                                            root.all-to(200 + root.first-playlists.length - 1);
+                                            return accept;
+                                        }
+                                        if e.text == Key.DownArrow {
                                             return accept;
                                         }
                                         reject
@@ -1000,6 +1170,7 @@ export component SearchPage inherits Rectangle {
                                 x: Theme.s4;
                                 width: parent.width - 2 * Theme.s4;
                                 track: row;
+                                index: i;
                                 selected: i == root.track-selected;
                                 // A row past the end of a new, shorter list is about to go: it
                                 // must not take focus.
@@ -1070,6 +1241,23 @@ export component SearchPage inherits Rectangle {
                     emptied => { }
                     up-out => { root.to-field(); }
                 }
+                playlist-grid := AlbumGrid {
+                    visible: root.tab == "Playlists" && root.has-results;
+                    active: root.active && self.visible;
+                    header: false;
+                    playlists: true;
+                    rows: root.playlist-rows;
+                    count: root.playlist-count;
+                    open(pos) => { root.entered(); root.open-playlist(pos); }
+                    play(pos) => { root.entered(); root.play-playlist(pos); }
+                    shuffle(pos) => { root.entered(); root.shuffle-playlist(pos); }
+                    add-to-queue(pos) => { root.add-playlist(pos); }
+                    move-to-folder(pos, x, y) => { root.move-playlist(pos, x, y); }
+                    rows-shown(first, last) => { root.playlists-shown(first, last); }
+                    columns-changed(n) => { root.playlist-columns-changed(n); }
+                    emptied => { }
+                    up-out => { root.to-field(); }
+                }
             }
         }
     }
@@ -1095,7 +1283,17 @@ export component SearchPage inherits Rectangle {
                         root.add-row(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-info.focus-it(); }
+                    moved(step) => { if step > 0 { menu-playlist.focus-it(); } else { menu-info.focus-it(); } }
+                }
+                menu-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Adding.pick(Source.search-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-add.focus-it(); } }
                 }
                 menu-info := MenuItem {
                     text: "Track info";
@@ -1106,7 +1304,7 @@ export component SearchPage inherits Rectangle {
                         root.row-info(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { menu-add.focus-it(); }
+                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
             }
         }
@@ -1166,11 +1364,21 @@ export component SearchPage inherits Rectangle {
                     cancelled => { card-menu.close(); }
                     moved(step) => {
                         if step > 0 {
-                            card-info-item.focus-it();
+                            card-to-playlist.focus-it();
                         } else {
                             card-shuffle.focus-it();
                         }
                     }
+                }
+                card-to-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        card-menu.close();
+                        Adding.pick(Source.search-card, root.menu-card, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { card-menu.close(); }
+                    moved(step) => { if step > 0 { card-info-item.focus-it(); } else { card-add.focus-it(); } }
                 }
                 card-info-item := MenuItem {
                     text: "Album info";
@@ -1185,9 +1393,65 @@ export component SearchPage inherits Rectangle {
                         if step > 0 {
                             card-play.focus-it();
                         } else {
-                            card-add.focus-it();
+                            card-to-playlist.focus-it();
                         }
                     }
+                }
+            }
+        }
+    }
+
+    playlist-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 200px;
+        Rectangle {
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-small;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Playlist menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                list-play := MenuItem {
+                    text: "Play";
+                    activated => {
+                        playlist-menu.close();
+                        root.play-playlist(root.menu-card);
+                    }
+                    cancelled => { playlist-menu.close(); }
+                    moved(step) => { if step > 0 { list-shuffle.focus-it(); } else { list-move.focus-it(); } }
+                }
+                list-shuffle := MenuItem {
+                    text: "Shuffle";
+                    first: false;
+                    activated => {
+                        playlist-menu.close();
+                        root.shuffle-playlist(root.menu-card);
+                    }
+                    cancelled => { playlist-menu.close(); }
+                    moved(step) => { if step > 0 { list-add.focus-it(); } else { list-play.focus-it(); } }
+                }
+                list-add := MenuItem {
+                    text: "Add to queue";
+                    first: false;
+                    activated => {
+                        playlist-menu.close();
+                        root.add-playlist(root.menu-card);
+                    }
+                    cancelled => { playlist-menu.close(); }
+                    moved(step) => { if step > 0 { list-move.focus-it(); } else { list-shuffle.focus-it(); } }
+                }
+                list-move := MenuItem {
+                    text: "Move to folder";
+                    first: false;
+                    activated => {
+                        playlist-menu.close();
+                        root.move-playlist(root.menu-card, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { playlist-menu.close(); }
+                    moved(step) => { if step > 0 { list-play.focus-it(); } else { list-add.focus-it(); } }
                 }
             }
         }
