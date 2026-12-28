@@ -461,16 +461,19 @@ export component StatusStrip inherits Rectangle {
     in property <string> message;
     // A button after the message, such as "Undo"; empty for none.
     in property <string> action;
+    // The button after the failed-file count, while it shows.
+    in property <bool> can-show;
+    callback show-failed;
     callback close-message;
     callback do-action;
     callback hover(bool);
 
-    property <bool> hovered: hover.has-hover || close.hovered || action-button.hovered;
+    property <bool> hovered: hover.has-hover || close.hovered || action-button.hovered || show-button.hovered;
     changed hovered => { root.hover(self.hovered); }
     // Slint drops the focus of a hidden item, so focus moves to the part that stays. When both
     // go the whole strip hides, and the window moves focus on.
     changed message => {
-        if root.message == "" && root.text != "" && Input.region == Region.status && !left.has-focus {
+        if root.message == "" && root.text != "" && Input.region == Region.status && !left.has-focus && !show-button.has-focus {
             left.focus();
         }
     }
@@ -480,8 +483,14 @@ export component StatusStrip inherits Rectangle {
         }
     }
 
+    changed can-show => {
+        if !root.can-show && root.text != "" && Input.region == Region.status && !left.has-focus && !close.has-focus && !action-button.has-focus {
+            left.focus();
+        }
+    }
+
     changed action => {
-        if root.action == "" && root.message != "" && Input.region == Region.status && !left.has-focus {
+        if root.action == "" && root.message != "" && Input.region == Region.status && !left.has-focus && !show-button.has-focus {
             close.focus-it();
         }
     }
@@ -545,6 +554,16 @@ export component StatusStrip inherits Rectangle {
                 border-color: Theme.accent;
                 border-radius: Theme.radius-small;
             }
+        }
+
+        show-button := TextButton {
+            visible: root.can-show;
+            y: (parent.height - self.height) / 2;
+            height: 24px;
+            text: "Show";
+            name: "Show failed files";
+            region: Region.status;
+            clicked => { root.show-failed(); }
         }
 
         Rectangle { horizontal-stretch: 1; }

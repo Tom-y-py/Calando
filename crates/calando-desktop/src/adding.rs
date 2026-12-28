@@ -2,7 +2,7 @@
 //! playlists into folders (docs/design.md sections 8 and 14).
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use calando_core::control::{Command, CoreHandle};
@@ -23,6 +23,8 @@ pub const TOP_LEVEL: i32 = -2;
 enum Purpose {
     Add(Vec<PathBuf>),
     Move(i64),
+    /// A copy of a duplicate, to open its folder or to copy its path.
+    Copy(Vec<PathBuf>, fn(&AppWindow, &Path)),
 }
 
 thread_local! {
@@ -98,6 +100,11 @@ pub fn connect(app: &AppWindow, core: &Rc<CoreHandle>) {
                 let moved = with_playlists(|p| p.move_into(id, folder)).flatten();
                 send_move(&app, &c, moved);
             }
+            Some(Purpose::Copy(files, act)) => {
+                if let Some(file) = files.get(line.max(0) as usize) {
+                    act(&app, file);
+                }
+            }
             None => {}
         }
     });
@@ -108,6 +115,25 @@ pub fn connect(app: &AppWindow, core: &Rc<CoreHandle>) {
     });
 }
 
+/// Asks which copy of a duplicate is meant; `lines` are the files' paths as shown.
+pub fn pick_copy(
+    app: &AppWindow,
+    files: Vec<PathBuf>,
+    lines: Vec<String>,
+    at: (f32, f32),
+    act: fn(&AppWindow, &Path),
+) {
+    let rows = (lines.iter().zip(0..)).map(|(line, n)| PickRow {
+        id: n,
+        name: line.into(),
+        spoken: line.into(),
+        depth: 0,
+        place: n,
+    });
+    let rows = rows.collect();
+    show_picker(app, Purpose::Copy(files, act), "Which copy?", rows, at);
+}
+
 fn show_picker(
     app: &AppWindow,
     purpose: Purpose,
@@ -115,6 +141,11 @@ fn show_picker(
     rows: Vec<PickRow>,
     (x, y): (f32, f32),
 ) {
+    // Two copies often differ only at the end of a long path.
+    app.set_pick_width(match purpose {
+        Purpose::Copy(..) => 560.0,
+        _ => 260.0,
+    });
     PURPOSE.set(Some(purpose));
     app.set_pick_count(rows.iter().filter(|r| r.place >= 0).count() as i32);
     app.set_pick_heading(heading.into());

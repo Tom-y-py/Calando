@@ -17,6 +17,8 @@ pub(crate) struct PlaylistTest {
     made: Option<i64>,
     /// The tree before the last command, and each entry's date by playlist.
     before: Arc<Vec<Node>>,
+    /// How many Problems changed events came before the last command.
+    pub(crate) problems_seen: usize,
     dates: Vec<i64>,
     pub(crate) noted_ms: i64,
     last: Arc<Vec<Node>>,
@@ -46,6 +48,7 @@ impl Calando {
     /// Sends a command and waits until it is answered, by the changed playlists or an error.
     pub(crate) fn edit(&mut self, command: Command) {
         self.playlists.before = self.core().playlists.clone();
+        self.playlists.problems_seen = self.core().problems_seen.len();
         self.core().handle.send(command);
         // Commands are answered in order: what comes before this volume answers the edit.
         self.playlists.edits += 1;

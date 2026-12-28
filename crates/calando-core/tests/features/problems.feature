@@ -2,8 +2,7 @@ Feature: Library problems
 
   The core knows what is wrong in the library and tells the front-end with a
   Problems changed event, which carries the whole list, sorted by group, then
-  by path. The screen comes in milestone 5 (docs/design.md section 9). There
-  are four groups now:
+  by path (docs/design.md section 9). There are five groups:
 
   - Failed: a file with an audio name that cannot be read, or a folder that
     cannot be opened (a music folder or any folder in it). A folder is listed
@@ -14,15 +13,15 @@ Feature: Library problems
     album" groups are left out (rule 8).
   - Duplicates: the same track artist and title, case and end spaces ignored,
     with lengths within 2 s (rule 11). One problem lists every copy.
-
-  The Missing group (playlist entries whose file is gone) comes with playlists
-  in milestone 5.
+  - Missing: a file that a playlist holds and that is gone. One problem per
+    file and playlist, also when the playlist holds the file twice; the same
+    file in several playlists comes in the order of the sidebar.
 
   Ignore hides one problem for good. The list still carries it, marked as
   ignored, so the screen can offer "Show ignored". An ignored problem is
   matched on its group, what it is about (the file, the folder, the album's
-  title and artist, or the set of copies) and its reason, so a new reason or
-  a new copy shows again. Stop ignoring undoes it. Both are stored in the
+  title and artist, the set of copies, or the file and its playlist) and its
+  reason, so a new reason or a new copy shows again. Stop ignoring undoes it. Both are stored in the
   library database.
 
   Failed files, failed folders and old-encoding problems are stored with the
@@ -178,3 +177,109 @@ Feature: Library problems
       And the scan has finished
       When a cover image "cover.jpg" is added to the music folder
       Then within 2 s there is no Art problem of the album "Out of Order" by "Mira Sol"
+
+  Rule: A playlist's track whose file is gone is listed under Missing
+
+    Background:
+      Given Calando does not watch the music folders
+      And the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      And a playlist "Road" with "Neon Rain", "Loud" and "Loud"
+      And a playlist "Home" with "Loud"
+
+    Scenario: A deleted file is listed once for each playlist, after the other groups
+      When "03 LOUD.MP3" is moved out of the music folder
+      And the file "Misc/broken.mp3" from the messy library is copied in as "broken.mp3"
+      And I scan
+      Then the Missing problems are "Loud" in "Road" and "Loud" in "Home"
+      And the Missing problem of "Loud" in "Road" names the file "03 LOUD.MP3" and 2 entries
+      And the Missing problems are the last of the list
+
+    Scenario: It goes away when the file is back
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      When "03 LOUD.MP3" is moved back
+      And I scan
+      Then there are no Missing problems
+
+    Scenario: A renamed file is not missing, not even for a moment
+      When "03 LOUD.MP3" is renamed to "Elsewhere.mp3"
+      And I scan
+      Then no Missing problem was ever listed
+
+    Scenario: A music folder that is gone for a while keeps what was ignored
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      And I sent Ignore for the Missing problem of "Loud" in "Road"
+      When the music folder is renamed away
+      And I scan
+      Then the Missing problems are "Neon Rain" in "Road" and "Loud" in "Road" and "Loud" in "Home"
+      When the music folder is renamed back
+      And I scan
+      Then the Missing problems are "Loud" in "Road" and "Loud" in "Home"
+      And the latest list marks the Missing problem of "Loud" in "Road" as ignored
+      And no other problem is marked as ignored
+
+    Scenario: It follows the playlist without a scan
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      When I remove row 2 of "Road"
+      Then the Missing problem of "Loud" in "Road" names the file "03 LOUD.MP3" and 1 entry
+      When I remove row 2 of "Road"
+      Then the Missing problems are "Loud" in "Home"
+      When I undo the removal
+      Then the Missing problems are "Loud" in "Road" and "Loud" in "Home"
+      When I rename "Home" to "House"
+      Then the Missing problems are "Loud" in "Road" and "Loud" in "House"
+      When I delete "House"
+      Then the Missing problems are "Loud" in "Road"
+
+    Scenario: It is known at start, before any scan
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      When the core is restarted
+      Then a Problems changed event arrives within 1 s, before any Scan is sent
+      And it lists the same problems as before the restart
+
+    Scenario: Ignoring it is per playlist, and lasts through a restart and a new playlist name
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      When I send Ignore for the Missing problem of "Loud" in "Road"
+      Then the next Problems changed event marks the Missing problem of "Loud" in "Road" as ignored
+      And no other problem is marked as ignored
+      When the core is restarted
+      Then the next Problems changed event marks the Missing problem of "Loud" in "Road" as ignored
+      And no other problem is marked as ignored
+      When I rename "Road" to "Street"
+      Then the latest list marks the Missing problem of "Loud" in "Street" as ignored
+      And no other problem is marked as ignored
+
+    Scenario: A playlist edit that leaves the missing files alone sends no event
+      Given "03 LOUD.MP3" is moved out of the music folder
+      And I scan
+      When I move row 1 of "Road" to place 2
+      Then the edit sent no Problems changed event
+
+  Rule: Missing follows the files and imports by itself
+
+    Scenario: A file renamed while Calando watches is not missing, not even for a moment
+      Given Calando watches the music folders
+      And the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      And a playlist "Road" with "Loud"
+      When "03 LOUD.MP3" is renamed to "Elsewhere.mp3"
+      Then within 2 s the track list holds the file "Elsewhere.mp3"
+      And no Missing problem was ever listed
+      And the playlist "Road" holds "Loud"
+
+    Scenario: An imported entry whose file was never in the library
+      Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      When I import "Trip.m3u8" with the text:
+        """
+        #EXTM3U
+        #EXTINF:180,Somebody - Gone Song
+        /elsewhere/gone.mp3
+        MUSIC/01 Neon Rain.mp3
+        """
+      Then the Missing problems are "Gone Song" in "Trip"

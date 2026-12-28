@@ -1,0 +1,665 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Input, Region } from "theme.slint";
+import { FocusRing, MenuItem, Switch, TabItem, Tip } from "widgets.slint";
+
+export struct ProblemRow {
+    // The file, folder, album or track it is about.
+    name: string,
+    reason: string,
+    paths: [string],
+    spoken: string,
+    // Its place in the group's list.
+    y: length,
+    height: length,
+    failed: bool,
+    ignored: bool,
+    // A playlist's file that is gone.
+    missing: bool,
+}
+
+export struct ProblemGroup {
+    // "Failed to read (3)"
+    heading: string,
+    // "Failed to read, 3", for screen readers.
+    spoken: string,
+    // Its place on the page, and the height of its rows.
+    y: length,
+    height: length,
+    // The number of its first row among all rows shown.
+    start: int,
+    rows: [ProblemRow],
+}
+
+component ProblemItem inherits Rectangle {
+    in property <ProblemRow> problem;
+    in property <bool> selected;
+    // The rows hold the focus of the main area, so a selected row takes focus when selected.
+    in property <bool> holds;
+    // The page bumps this to move focus to its selected row.
+    in property <int> request;
+    callback menu(length, length);
+    callback focused;
+    callback key(KeyEvent) -> EventResult;
+
+    property <color> ink: root.problem.ignored ? Theme.faint : Theme.text;
+    property <color> quiet: root.problem.ignored ? Theme.faint : Theme.muted;
+    property <bool> cut: name.preferred-width > name.width || reason.preferred-width > reason.width;
+
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : root.selected ? Theme.selected : transparent;
+
+    changed request => {
+        if root.selected {
+            fs.focus();
+        }
+    }
+    changed selected => {
+        if root.selected && root.holds {
+            fs.focus();
+        }
+    }
+    init => {
+        if root.selected && root.holds {
+            fs.focus();
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { fs.focus(); }
+        double-clicked => { root.menu(self.mouse-x, self.mouse-y); }
+        pointer-event(e) => {
+            Input.pointer(e);
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                fs.focus();
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+
+    property <length> lead: root.problem.failed ? 16px : 0;
+    property <length> column: (root.width - 3 * Theme.s2) / 2;
+
+    if root.problem.failed: Text {
+        x: Theme.s2;
+        y: 6px;
+        height: 20px;
+        text: "!";
+        color: root.problem.ignored ? Theme.faint : Theme.error;
+        font-weight: 700;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    name := Text {
+        x: Theme.s2 + root.lead;
+        y: 6px;
+        width: root.column - root.lead;
+        height: 20px;
+        text: root.problem.name;
+        color: root.ink;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    reason := Text {
+        x: 2 * Theme.s2 + root.column;
+        y: 6px;
+        width: root.column - (root.problem.ignored ? 64px : 0);
+        height: 20px;
+        text: root.problem.reason;
+        color: root.problem.failed && !root.problem.ignored ? Theme.error : root.quiet;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.problem.ignored: Text {
+        x: root.width - self.width - Theme.s2;
+        y: 6px;
+        height: 20px;
+        text: "Ignored";
+        color: Theme.muted;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    for path[n] in root.problem.paths: Text {
+        x: Theme.s2;
+        y: 26px + n * 18px;
+        width: root.width - 2 * Theme.s2;
+        height: 18px;
+        text: path;
+        color: root.quiet;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.problem.spoken;
+        accessible-action-default => { root.menu(root.width / 2, root.problem.height / 2); }
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        focus-gained => {
+            Input.region = Region.main;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Return && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt)
+                || e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.menu(Theme.s4, 26px);
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
+    if root.cut: Tooltip {
+        Tip { text: root.problem.name + ", " + root.problem.reason; }
+    }
+}
+
+component ProblemTab inherits TabItem {
+    // The page bumps this to move focus to the current tab.
+    in property <int> request;
+    // The tabs hold the focus of the main area: one made anew takes it.
+    in property <bool> holds;
+    changed request => {
+        if self.current {
+            self.focus-it();
+        }
+    }
+    init => {
+        if self.current && self.holds {
+            self.focus-it();
+        }
+    }
+}
+
+// The library problems page (docs/design.md sections 9 and 14).
+export component ProblemsPage inherits Rectangle {
+    // 0 All, then Failed, Tags, Art, Duplicates and Missing.
+    in property <int> tab;
+    // Problems per tab, ignored ones only while they show.
+    in property <[int]> counts;
+    in property <[ProblemGroup]> groups;
+    in property <int> count;
+    in property <length> rows-height;
+    in property <bool> show-ignored;
+    // Under "No problems found".
+    in property <string> empty-text;
+    // Shown and holding the main area.
+    in property <bool> active;
+    // Rust bumps this when the rows are made again: places are asked for anew.
+    in property <int> revision;
+    in-out property <int> selected: 0;
+    // What had the page's focus last: -1 the tabs, -2 Show ignored, else `selected`.
+    out property <int> focus-item: 0;
+    out property <length> scroll: -sv.content-y;
+    out property <bool> menu-open: menu.is-open;
+    callback switch-tab(int);
+    callback set-show-ignored(bool);
+    callback open-folder(int, length, length);
+    callback copy-path(int, length, length);
+    callback go-to-playlist(int);
+    callback remove(int);
+    // Ignores a problem, or stops ignoring it.
+    callback ignore(int, bool);
+    // The first row of a group that ends below this height, counted in the group.
+    pure callback row-at(int, length, int) -> int;
+    // A row counted over all groups: itself while on screen, else the nearest that is.
+    pure callback on-screen(int, length, length) -> int;
+    pure callback row-of(int) -> ProblemRow;
+    // Where a row is on the page.
+    pure callback top-of(int) -> length;
+
+    property <int> request;
+    property <int> tab-request;
+    property <int> menu-row;
+    property <ProblemRow> menu-problem;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <bool> rows-focused: root.focus-item >= 0;
+    property <bool> in-main: root.active && !Input.modal && Input.region == Region.main;
+    property <bool> holds: root.in-main && root.rows-focused;
+    property <bool> tabs-hold: root.in-main && root.focus-item == -1;
+    property <[string]> names: ["All", "Failed", "Tags", "Art", "Duplicates", "Missing"];
+    property <bool> one-line: root.width >= 700px;
+    property <length> head-height: Theme.s4 + 32px + 36px + (root.one-line ? 1 : 2) * Theme.button + Theme.s2;
+
+    // Focus must not stay on a row scrolled off screen, whose place on it shows another.
+    changed scroll => {
+        if root.holds && root.count > 0 {
+            let to = root.on-screen(root.selected, root.scroll, sv.visible-height);
+            if to != root.selected {
+                root.select(to);
+            }
+        }
+    }
+
+    public function focus-start() {
+        root.focus-item = 0;
+        root.focus-row(0);
+    }
+
+    public function focus-last() {
+        if root.focus-item == -2 {
+            ignored-switch.focus-it();
+        } else if root.focus-item == -1 || root.count == 0 {
+            root.focus-tabs();
+        } else {
+            root.focus-row(root.selected);
+        }
+    }
+
+    public function close-menus() {
+        menu.close();
+    }
+
+    public function restore(item: int, scroll: length, take-focus: bool) {
+        root.close-menus();
+        root.focus-item = item < 0 ? item : clamp(item, 0, max(0, root.count - 1));
+        root.selected = max(0, root.focus-item);
+        root.scroll-to(scroll);
+        if take-focus {
+            root.focus-last();
+        }
+    }
+
+    // Rust made the rows again: `line` is where the selected row went, or the one after it;
+    // `shift` is how far the rows on screen moved.
+    public function rows-changed(line: int, shift: length) {
+        root.close-menus();
+        root.selected = clamp(line, 0, max(0, root.count - 1));
+        if root.rows-focused {
+            root.focus-item = root.selected;
+        }
+        root.scroll-to(root.scroll + shift);
+        if root.holds {
+            root.focus-row(root.selected);
+        } else if root.tabs-hold {
+            // The tab that had focus can have lost its last problem.
+            root.focus-tabs();
+        }
+    }
+
+    // Another tab was chosen: its first row, from the top.
+    public function tab-changed() {
+        root.close-menus();
+        root.selected = 0;
+        if root.rows-focused {
+            root.focus-item = 0;
+        }
+        sv.content-y = 0;
+        if root.holds {
+            root.focus-row(0);
+        } else if root.tabs-hold {
+            root.focus-tabs();
+        }
+    }
+
+    // To the next tab with problems, before (-1) or after (1) this one.
+    public function step-tab(by: int) {
+        let at = root.tab;
+        if root.usable(at + by) {
+            root.switch-tab(at + by);
+        } else if root.usable(at + 2 * by) {
+            root.switch-tab(at + 2 * by);
+        } else if root.usable(at + 3 * by) {
+            root.switch-tab(at + 3 * by);
+        } else if root.usable(at + 4 * by) {
+            root.switch-tab(at + 4 * by);
+        } else if root.usable(at + 5 * by) {
+            root.switch-tab(at + 5 * by);
+        }
+    }
+
+    pure function usable(tab: int) -> bool {
+        tab == 0 || (tab > 0 && tab < 6 && root.counts[tab] > 0)
+    }
+
+    function scroll-to(y: length) {
+        sv.content-y = -clamp(y, 0, max(0, root.rows-height + Theme.s4 - sv.visible-height));
+    }
+
+    function focus-tabs() {
+        root.focus-item = -1;
+        root.tab-request += 1;
+    }
+
+    function select(i: int) {
+        root.focus-item = i;
+        if i == root.selected {
+            root.request += 1;
+        } else {
+            root.selected = i;
+        }
+    }
+
+    function focus-row(i: int) {
+        if root.count == 0 {
+            root.focus-tabs();
+            return;
+        }
+        let to = clamp(i, 0, root.count - 1);
+        let top = root.top-of(to);
+        let bottom = top + root.row-of(to).height;
+        if top < root.scroll || bottom - top > sv.visible-height {
+            // With its heading, for the first.
+            root.scroll-to(to == 0 ? 0 : top);
+        } else if bottom > root.scroll + sv.visible-height {
+            root.scroll-to(bottom - sv.visible-height);
+        }
+        root.select(to);
+    }
+
+    function open-menu(i: int, x: length, y: length) {
+        root.menu-row = i;
+        root.menu-problem = root.row-of(i);
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+
+    function tab-key(e: KeyEvent) -> EventResult {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+            root.step-tab(e.text == Key.LeftArrow ? -1 : 1);
+            root.focus-tabs();
+            return accept;
+        }
+        root.header-key(e)
+    }
+
+    function header-key(e: KeyEvent) -> EventResult {
+        if e.text == Key.DownArrow && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && root.count > 0 {
+            root.focus-row(root.selected);
+            return accept;
+        }
+        reject
+    }
+
+    function row-key(i: int, e: KeyEvent) -> EventResult {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == Key.DownArrow {
+            root.focus-row(i + 1);
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            if i == 0 {
+                root.focus-tabs();
+            } else {
+                root.focus-row(i - 1);
+            }
+            return accept;
+        }
+        if e.text == Key.PageDown {
+            root.focus-row(max(i + 1, root.on-screen(-1, root.top-of(i) + sv.visible-height, 1px)));
+            return accept;
+        }
+        if e.text == Key.PageUp {
+            root.focus-row(min(i - 1, root.on-screen(-1, root.top-of(i) - sv.visible-height, 1px)));
+            return accept;
+        }
+        if e.text == Key.Home {
+            root.focus-row(0);
+            return accept;
+        }
+        if e.text == Key.End {
+            root.focus-row(root.count - 1);
+            return accept;
+        }
+        reject
+    }
+
+    // Under the page, so the mouse side buttons work on its empty parts too.
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    HorizontalLayout {
+        x: Theme.s4;
+        y: Theme.s4;
+        width: root.width - 2 * Theme.s4;
+        height: 32px;
+        spacing: Theme.s2;
+        Text {
+            horizontal-stretch: 1;
+            text: "Library problems";
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+        }
+        ignored-switch := Switch {
+            text: "Show ignored";
+            checked: root.show-ignored;
+            region: Region.main;
+            toggled => { root.set-show-ignored(!root.show-ignored); }
+            focused => { root.focus-item = -2; }
+            key(e) => { root.header-key(e) }
+        }
+    }
+    Text {
+        x: Theme.s4;
+        y: Theme.s4 + 32px;
+        width: root.width - 2 * Theme.s4;
+        height: 28px;
+        text: "Fix these in a tag editor such as Picard. This list updates by itself when files change.";
+        color: Theme.muted;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+    }
+    // One Tab stop, Left and Right switch, a tab with no problems is disabled and skipped. In
+    // a small window the tabs take two lines.
+    VerticalLayout {
+        x: Theme.s4;
+        y: Theme.s4 + 32px + 36px;
+        height: (root.one-line ? 1 : 2) * Theme.button;
+        accessible-role: tab-list;
+        accessible-label: "Problem tabs";
+        for line in root.one-line ? 1 : 2: HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s1;
+            for n in root.one-line ? 6 : 3: ProblemTab {
+                property <int> at: line * 3 + n;
+                text: root.names[self.at] + " " + root.counts[self.at];
+                spoken: root.names[self.at] + ", " + root.counts[self.at] + (root.counts[self.at] == 1 ? " problem" : " problems");
+                current: root.tab == self.at;
+                enabled: root.usable(self.at);
+                request: root.tab-request;
+                holds: root.tabs-hold;
+                clicked => { root.switch-tab(self.at); }
+                key(e) => { root.tab-key(e) }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.focus-item = -1;
+                    }
+                }
+            }
+        }
+    }
+
+    if root.count == 0: VerticalLayout {
+        x: Theme.s4;
+        y: root.head-height + Theme.s4;
+        width: root.width - 2 * Theme.s4;
+        alignment: start;
+        spacing: Theme.s1;
+        Text {
+            text: "No problems found";
+            color: Theme.text;
+            font-size: Theme.font-subtitle;
+            accessible-role: text;
+        }
+        Text {
+            text: root.empty-text;
+            color: Theme.muted;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+    }
+
+    sv := ScrollView {
+        y: root.head-height;
+        width: root.width;
+        height: root.height - root.head-height;
+        visible: root.count > 0;
+        content-width: self.visible-width;
+        content-height: root.rows-height + Theme.s4;
+
+        for group[g] in root.groups: Rectangle {
+            // Only the rows on screen are made, as on the playlist page; a row keeps its place
+            // among them while it is on screen, so moving through the list moves focus from one
+            // item to another, which screen readers follow.
+            property <int> slots: min(group.rows.length, ceil(sv.visible-height / 50px) + 1);
+            property <int> first: clamp(root.row-at(g, root.scroll - group.y - 44px, root.revision), 0, group.rows.length - self.slots);
+            property <int> base: self.slots == 0 ? 0 : self.slots * (floor(self.first / self.slots) + 1) - self.first;
+
+            x: Theme.s4;
+            y: group.y;
+            width: sv.visible-width - 2 * Theme.s4;
+            height: 44px + group.height;
+            Text {
+                visible: group.rows.length > 0;
+                x: Theme.s2;
+                y: Theme.s1;
+                height: 36px;
+                text: group.heading;
+                color: Theme.text;
+                font-size: Theme.font-subtitle;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            // Made only when it has rows, never hidden: hiding a list makes AccessKit forget the
+            // rows it had, also those whose ids other lists use by then, and screen readers
+            // lose them.
+            if group.rows.length > 0: Rectangle {
+                y: 44px;
+                height: group.height;
+                accessible-role: AccessibleRole.list;
+                accessible-label: group.spoken;
+                for k in slots: ProblemItem {
+                    property <int> i: first + mod(k + base, slots);
+                    x: 0;
+                    y: self.problem.y;
+                    width: parent.width;
+                    height: self.problem.height;
+                    problem: group.rows[self.i];
+                    // A slot past the end is about to go, and must not take focus with it.
+                    selected: k < slots && group.start + self.i == root.selected;
+                    holds: root.holds;
+                    request: root.request;
+                    menu(x, y) => {
+                        root.open-menu(group.start + self.i, self.absolute-position.x - root.absolute-position.x + x, self.absolute-position.y - root.absolute-position.y + y);
+                    }
+                    focused => {
+                        root.selected = group.start + self.i;
+                        root.focus-item = root.selected;
+                    }
+                    key(e) => { root.row-key(group.start + self.i, e) }
+                }
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 240px;
+        items := Rectangle {
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-small;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Problem menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                menu-open := MenuItem {
+                    text: "Open containing folder";
+                    activated => {
+                        menu.close();
+                        root.open-folder(root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => { if step > 0 { menu-copy.focus-it(); } else { menu-ignore.focus-it(); } }
+                }
+                menu-copy := MenuItem {
+                    text: "Copy path";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.copy-path(root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step < 0 {
+                            menu-open.focus-it();
+                        } else if root.menu-problem.missing {
+                            menu-go.focus-it();
+                        } else {
+                            menu-ignore.focus-it();
+                        }
+                    }
+                }
+                menu-go := MenuItem {
+                    visible: root.menu-problem.missing;
+                    text: "Go to playlist";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.go-to-playlist(root.menu-row);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => { if step > 0 { menu-remove.focus-it(); } else { menu-copy.focus-it(); } }
+                }
+                menu-remove := MenuItem {
+                    visible: root.menu-problem.missing;
+                    text: "Remove from playlist";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.remove(root.menu-row);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => { if step > 0 { menu-ignore.focus-it(); } else { menu-go.focus-it(); } }
+                }
+                menu-ignore := MenuItem {
+                    text: root.menu-problem.ignored ? "Stop ignoring" : "Ignore";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.ignore(root.menu-row, !root.menu-problem.ignored);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => {
+                        if step > 0 {
+                            menu-open.focus-it();
+                        } else if root.menu-problem.missing {
+                            menu-remove.focus-it();
+                        } else {
+                            menu-copy.focus-it();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -59,7 +59,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 
 **Top bar.** Back and forward, the search field, and a menu (`[=]`) for settings, the sleep timer and the keyboard shortcuts. Typing in the search field shows results in the main area; there is no separate Search page. The search field is one key away (`/` or Ctrl+L).
 
-**Sidebar.** Home, Library, Problems (with a count, hidden when there are none) and the playlist tree with folders that open and close.
+**Sidebar.** Home, Library, Problems (with a count; hidden when there are none, but not while there are ignored ones, so "Show ignored" stays in reach) and the playlist tree with folders that open and close.
 
 **Status strip.** A thin line above the bottom bar, only while a scan runs or when the last scan had failed files. It shows scan progress and the failed-file count; "show" opens those files in the Problems view. The problems count lives in the sidebar instead, because a messy library always has some problems and the strip would then never go away.
 
@@ -432,7 +432,7 @@ Opened from "Problems" in the sidebar, or "show" in the status strip. Read-only:
 |  ! empty.flac        File is empty                  |
 |    ~/Music/Rips/empty.flac                          |
 |                                                     |
-| Missing tags (5)                                    |
+| Tag problems (5)                                    |
 |    track01.mp3       No artist, no album            |
 |    ~/Music/Unsorted/track01.mp3                     |
 |  ...                                                |
@@ -452,7 +452,7 @@ Opened from "Problems" in the sidebar, or "show" in the status strip. Read-only:
 - **Row menu:** Open containing folder (in the file manager), Copy path, Ignore. No "Open in Picard" for now: the first two already reach the file, and a launcher would need to handle Picard being missing, a Flatpak or a Debian package. Easy to add later.
 - **Ignore** hides one problem for good. Why: a messy library has duplicates on purpose, most often the same song on its own album and on a compilation; without Ignore they would stay forever and the sidebar count would never reach zero. "Show ignored" brings them back.
 - **Fixing:** when a file changes, Calando notices through inotify and the row disappears. No rescan needed.
-- **Empty:** "No problems found", with the date of the last scan.
+- **Empty:** "No problems found", with the date and time of the last scan and how many problems are ignored.
 
 Noted for Phase 3, not design: what counts as a duplicate (same artist, title and length, or the same audio) is a scanner rule.
 
@@ -542,7 +542,7 @@ Starting values for the theme file. Easy to change later: the theme format (step
 **Sizes**
 
 - Art: 40 in lists, 56 in the bottom bar, 160 in grid cards, 220 in album headers, 280 in Now playing.
-- Rows: 56 with art (40 px art, 8 above and below), 36 without (playlist tree, problems, settings, shortcut list).
+- Rows: 56 with art (40 px art, 8 above and below), 36 without (playlist tree, settings, shortcut list). A problem row is 50, as it has two lines of text, and 18 more for each further copy of a duplicate.
 - Icons: 20 in buttons, 16 inline (`!` mark, speaker mark, sort triangle).
 - Buttons: Play 40 round, other bottom bar buttons 32.
 - Top bar 48 high, status strip 28, bottom bar 80.
@@ -969,7 +969,9 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 **Filter tabs**
 
 - Counts are read: "Failed, 3 problems". Tabs with no problems are disabled, as in search.
-- "show" in the status strip opens the view on the Failed tab.
+- "show" in the status strip opens the view on the Failed tab, with focus on its first row. The strip counts failed files that are not ignored, or it would never go away.
+- With "Show ignored" on, the tabs and headings count ignored problems too; the sidebar never does.
+- When a tab's last problem goes, the view shows All.
 
 **Rows**
 

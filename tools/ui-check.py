@@ -17,6 +17,7 @@ Step 4.5 checks: the album grid's names, keys, sort, card menu and playing mark.
 Step 4.6 checks: the album page (start focus, Tab order, row names, Enter, q, the
 playing mark), Album info and Track info, Back and Forward by keys and by mouse
 buttons 8 and 9 over each region, and a page opened from the sidebar.
+Step 5.7 checks: the Library problems page, in a library of its own (--only problems).
 Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
 counts, Enter and Down into the results without playing, one history entry per search, Back
 and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
@@ -3339,6 +3340,10 @@ def check_m3u(app, music):
     tree_has(app, "it is in the folder that had focus", "gym, folder, expanded, 1 playlist")
     report("the entry without a file stays as the first row",
            wait_for(lambda: find(app, prefix="1, gone, file missing"), 3) is not None, str(playlist_rows(app)))
+    focus_region(app, "Status")
+    focus_becomes(app, "the message has a button for the missing file", "Show missing files")
+    send(app, "Return")
+    focus_becomes(app, "it opens the Problems page on that file", "gone, file missing, In playlist trip")
     report("Calando is the active window after the import", active())
 
 
@@ -3387,6 +3392,341 @@ def run_playlists(home, env):
         if not seeded and not report("playlists written for the checks",
                                      seed_playlists(home / "calando" / "library.db")):
             return
+
+
+def write_flac(source, path, title, artist=None, album=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(source, path)
+    f = FLAC(path)
+    f.delete()
+    f["title"] = title
+    for key, value in (("artist", artist), ("album", album)):
+        if value:
+            f[key] = value
+    f.save()
+
+
+def make_problems(home, music):
+    """Two failed (a broken file and a locked folder), three files without an album, an album
+    without art and a duplicate. "Gone" is deleted once it is in the playlist."""
+    second = Path(home) / "second.flac"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "anullsrc=r=44100:cl=stereo", "-t", "1", str(second)], check=True)
+    shutil.copytree(FOLDER, music)
+    (music / "Broken").mkdir()
+    (music / "Broken" / "mid.flac").write_bytes(b"not audio " * 400)
+    (music / "Locked").mkdir()
+    (music / "Locked").chmod(0)
+    for name in ("a one", "b two", "c three"):
+        write_flac(second, music / "Loose" / f"{name}.flac", name, "Someone")
+    (music / "Copy of").mkdir()
+    shutil.copy(FOLDER / "04 Sweep part 4.flac", music / "Copy of" / "four.flac")
+    write_flac(second, music / "Loose" / "gone.flac", "Gone", "Someone", "Gone album")
+
+
+def seed_problems(database):
+    db = sqlite3.connect(database)
+    ids = dict(db.execute("SELECT title, id FROM tracks WHERE position IS NOT NULL"))
+    road = db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                      "VALUES ('playlist', 'Road', NULL, 0)").lastrowid
+    for place, title in enumerate(["Sweep part 1", "Gone", "Sweep part 2", "Gone"]):
+        db.execute("INSERT INTO playlist_entries (playlist, place, track_id, added_ms) "
+                   "VALUES (?, ?, ?, ?)", (road, place, ids[title], ADDED * 1000))
+    db.commit()
+    db.close()
+    return "Gone" in ids
+
+
+def problem_tabs(app):
+    main = landmark(app, "Main area")
+    return [a.get_name() for a in atspi.find_all(main, roles={"page tab"})] if main else []
+
+
+def tabs_become(app, step, *counts):
+    names = ("All", "Failed", "Tags", "Art", "Duplicates", "Missing")
+    want = [f"{name}, {n} problem{'' if n == 1 else 's'}" for name, n in zip(names, counts)]
+    return report(step, wait_for(lambda: problem_tabs(app) == want, 8), str(problem_tabs(app)))
+
+
+def menu_items(app):
+    menu = find(app, name="Problem menu")
+    return [a.get_name() for a in atspi.find_all(menu, roles={"list item"})] if menu else []
+
+
+def choose(app, item):
+    """Opens the focused row's menu and takes an item of it."""
+    send(app, "Return")
+    if keys_until(app, "Down", lambda n: n == item, 6):
+        send(app, "Return")
+    else:
+        report(f"the row's menu has {item}", False, repr(focus_name(app)))
+
+
+def check_problems_page(app, music):
+    focus_region(app, "Sidebar")
+    to_tree(app, "Problems")
+    focus_becomes(app, "the sidebar has Problems with its count", "Problems, 8")
+    send(app, "Return")
+    focus_becomes(app, "Enter opens the page, focus stays in the sidebar", "Problems, 8, current page")
+    tabs_become(app, "the tabs say how many problems each has", 8, 2, 3, 1, 1, 1)
+    # The last groups can be below the window's edge until the rows are walked through.
+    lists = lambda: [a.get_name() for a in atspi.find_all(landmark(app, "Main area"), roles={"list box"})]
+    groups = lists()
+    focus_region(app, "Main area")
+    focus_becomes(app, "F6 goes to the first problem", "mid.flac, ")
+    rows = []
+    for _ in range(9):
+        rows.append(focus_name(app))
+        send(app, "Down")
+    four = "Sweep part 4 by Calando Test, 2 copies, in "
+    want = [f"mid.flac, Not a valid audio file, in {music}/Broken",
+            f"Locked, No permission to open the folder, in {music}",
+            *(f"{name}.flac, No album, in {music}/Loose" for name in ("a one", "b two", "c three")),
+            f"{ALBUM} by {ARTIST}, No embedded art, no cover or folder image, in {music}",
+            f"{four}{music}/04 Sweep part 4.flac, {music}/Copy of/four.flac",
+            f"Gone, file missing, In playlist Road, in {music}/Loose/gone.flac"]
+    report("Down crosses the groups, and each row says what is wrong and where",
+           rows[:8] == want and rows[8] == want[7], str(rows))
+    groups += [n for n in lists() if n not in groups]
+    names = ["Failed to read, 2", "Tag problems, 3", "Missing art, 1", "Duplicates, 1", "Missing files, 1"]
+    report("each group is a list named after its heading", groups == names, str(groups))
+    send(app, "Home")
+    focus_becomes(app, "Home goes to the first row", "mid.flac, ")
+    send(app, "Up")
+    focus_becomes(app, "Up from it goes to the tabs", "All, 8 problems")
+    send(app, "Right")
+    focus_becomes(app, "Right goes to the next tab", "Failed, 2 problems")
+    send(app, "Down")
+    focus_becomes(app, "Down goes to its rows", "mid.flac, ")
+    send(app, "ctrl+Page_Down")
+    focus_becomes(app, "Ctrl+Page Down goes to the next tab from a row", "a one.flac, ")
+    send(app, "ctrl+Page_Up")
+    send(app, "ctrl+Page_Up")
+    focus_becomes(app, "Ctrl+Page Up goes back to All", "mid.flac, ")
+
+
+def check_problem_menu(app, music, opened):
+    send(app, "Return")
+    focus_becomes(app, "Enter opens the row's menu", "Open containing folder")
+    items = menu_items(app)
+    report("with Open containing folder, Copy path and Ignore",
+           items == ["Open containing folder", "Copy path", "Ignore"], str(items))
+    send(app, "Escape")
+    focus_becomes(app, "Escape returns to the row", "mid.flac, ")
+    report("and nothing was opened", not opened.exists())
+    choose(app, "Open containing folder")
+    lines = lambda: opened.read_text().splitlines() if opened.exists() else []
+    report("Open containing folder opens the file's folder",
+           wait_for(lambda: lines() == [f"{music}/Broken"], 3), str(lines()))
+    choose(app, "Copy path")
+    report("Copy path puts the full path on the clipboard",
+           wait_for(lambda: clipboard() == f"{music}/Broken/mid.flac", 3), repr(clipboard()))
+    focus_becomes(app, "focus is back on the row", "mid.flac, ")
+    keys_until(app, "Down", lambda n: n.startswith("Sweep part 4"))
+    choose(app, "Open containing folder")
+    focus_becomes(app, "a duplicate asks which copy", f"04 Sweep part 4.flac, in {music}")
+    send(app, "Down")
+    focus_becomes(app, "and lists the others", f"four.flac, in {music}/Copy of")
+    send(app, "Return")
+    report("the chosen copy's folder opens, also with a space in its name",
+           wait_for(lambda: lines()[1:] == [f"{music}/Copy of"], 3), str(lines()))
+    choose(app, "Copy path")
+    send(app, "Return")
+    report("Copy path copies the chosen copy's path",
+           wait_for(lambda: clipboard() == f"{music}/04 Sweep part 4.flac", 3), repr(clipboard()))
+    row = find(app, prefix="b two.flac, ")
+    if report("a row can be double-clicked", row is not None):
+        area = extents(row)
+        xtest.move_pointer(area.x + 40, area.y + 10)
+        xtest.click_button(1)
+        xtest.click_button(1)
+        focus_becomes(app, "which opens its menu", "Open containing folder")
+        send(app, "Escape")
+        xtest.move_pointer(0, 0)
+
+
+def check_ignore(app):
+    send(app, "Home")
+    keys_until(app, "Down", lambda n: n.startswith("b two"))
+    choose(app, "Ignore")
+    focus_becomes(app, "Ignore: the row goes and focus is on the next", "c three.flac, ")
+    tabs_become(app, "the counts go down by one", 7, 2, 2, 1, 1, 1)
+    report("so does the sidebar's", wait_for(lambda: find(app, prefix="Problems, 7"), 3) is not None)
+    send(app, "Home")
+    send(app, "Up")
+    send(app, "shift+Tab")
+    focus_becomes(app, "Show ignored is before the tabs", "Show ignored")
+    send(app, "space")
+    report("Space turns it on, focus stays",
+           wait_for(lambda: focus_name(app) == "Show ignored" and checked(focused(app)), 3))
+    tabs_become(app, "ignored problems are counted while they show", 8, 2, 3, 1, 1, 1)
+    send(app, "Down")
+    keys_until(app, "Down", lambda n: n.startswith("b two"))
+    report("the ignored row says so", (focus_name(app) or "").endswith(", ignored"), repr(focus_name(app)))
+    choose(app, "Stop ignoring")
+    report("Stop ignoring keeps the row and the focus",
+           wait_for(lambda: focus_starts(app, "b two") and not focus_name(app).endswith("ignored"), 3),
+           repr(focus_name(app)))
+    report("and the sidebar counts it again", wait_for(lambda: find(app, prefix="Problems, 8"), 3) is not None)
+
+
+def check_fixing(app, music):
+    fix = lambda name: FLAC(music / "Loose" / f"{name}.flac")
+    send(app, "Home")
+    keys_until(app, "Down", lambda n: n.startswith("c three"))
+    f = fix("a one")
+    f["album"] = "Gapless Sweep (flac)"
+    f["albumartist"] = ARTIST
+    f.save()
+    report("a fixed file's row goes by itself",
+           wait_for(lambda: find(app, prefix="a one.flac") is None, 8))
+    focus_becomes(app, "focus stays on the same row", "c three.flac, ")
+    keys_until(app, "Up", lambda n: n.startswith("b two"))
+    f = fix("b two")
+    f["album"] = "Gapless Sweep (flac)"
+    f["albumartist"] = ARTIST
+    f.save()
+    focus_becomes(app, "the focused row is fixed: focus goes to the next", "c three.flac, ", 8)
+    (music / "Broken" / "aaa.flac").write_bytes(b"not audio " * 400)
+    failed = lambda: [a.get_name().split(",")[0] for a in
+                      atspi.find_all(find(app, name="Failed to read, 3"), roles={"list item"})]
+    # Its path sorts first, so it must be put last on purpose.
+    report("a new problem comes last in its group",
+           wait_for(lambda: sorted(failed()) == ["Locked", "aaa.flac", "mid.flac"], 8)
+           and extents(find(app, prefix="aaa.flac")).y > extents(find(app, prefix="Locked,")).y, str(failed()))
+    focus_becomes(app, "focus stays where it was", "c three.flac, ")
+    send(app, "Home")
+    focus_becomes(app, "Home goes to the row above the new one", "mid.flac, ")
+    to_tree(app, "Library")
+    send(app, "Return")
+    focus_region(app, "Main area")
+    send(app, "alt+Left")
+    focus_becomes(app, "Back finds the same problem in the list sorted anew", "mid.flac, ")
+    (music / "Broken" / "aaa.flac").unlink()
+    wait_for(lambda: find(app, prefix="aaa.flac") is None, 8)
+
+
+def check_missing_problem(app):
+    send(app, "End")
+    focus_becomes(app, "End goes to the missing file", "Gone, file missing")
+    choose(app, "Go to playlist")
+    report("Go to playlist opens it", wait_for(lambda: playlist_page(app, "Road"), 3) is not None)
+    focus_becomes(app, "with the missing row focused", "2, Gone, file missing")
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the problem", "Gone, file missing, In playlist Road")
+    choose(app, "Remove from playlist")
+    report("Remove from playlist: the row goes", wait_for(lambda: find(app, prefix="Gone, ") is None, 3))
+    focus_becomes(app, "focus is on another row", "Sweep part 4")
+    report("the status strip says so",
+           wait_for(lambda: find(app, name="Removed Gone from Road"), 3) is not None)
+    focus_region(app, "Status")
+    focus_becomes(app, "with Undo", "Undo")
+    send(app, "Return")
+    report("Undo brings it back", wait_for(lambda: find(app, prefix="Gone, "), 3) is not None)
+    focus_region(app, "Main area")
+    send(app, "End")
+    choose(app, "Go to playlist")
+    rows = lambda: len(atspi.find_all(app, prefix="2, Gone") + atspi.find_all(app, prefix="4, Gone"))
+    report("with both its rows in the playlist", wait_for(lambda: rows() == 2, 3), str(rows()))
+
+
+def check_show_failed(app):
+    """From the playlist's page."""
+    focus_region(app, "Status")
+    focus_becomes(app, "the strip counts files, not folders", STATUS)
+    send(app, "Tab")
+    focus_becomes(app, "Tab goes to its button", "Show failed files")
+    send(app, "Return")
+    focus_becomes(app, "which opens the page on the first failed file", "mid.flac, ")
+    main = landmark(app, "Main area")
+    current = [a.get_name() for a in atspi.find_all(main, roles={"page tab"})
+               if has(a, Atspi.StateType.SELECTED)]
+    report("on the Failed tab", current == ["Failed, 2 problems"], str(current))
+
+
+def check_ignore_all(app):
+    """With Show ignored off."""
+    send(app, "Up")
+    send(app, "shift+Tab")
+    if focus_name(app) == "Show ignored" and checked(focused(app)):
+        send(app, "space")
+    send(app, "Down")
+    choose(app, "Ignore")
+    focus_becomes(app, "a failed file is ignored: focus on the folder", "Locked, ")
+    report("the status strip has no failed file left and goes",
+           wait_for(lambda: landmark(app, "Status") is None, 12))
+    choose(app, "Ignore")
+    focus_becomes(app, "a tab's last problem goes: the page shows All, on the next problem", "c three.flac, ")
+    for _ in range(4):
+        choose(app, "Ignore")
+        time.sleep(0.3)
+    report("with every problem ignored the page says 'No problems found'",
+           wait_for(lambda: find(app, name="No problems found"), 3) is not None)
+    text = find(app, prefix="Last scan: ")
+    report("with the time of the last scan and how many are ignored",
+           text is not None and re.fullmatch(r"Last scan: \d{4}-\d\d-\d\d \d\d:\d\d\n6 ignored", text.get_name()) is not None,
+           repr(text and text.get_name()))
+    focus_becomes(app, "focus is on the tabs", "All, 0 problems")
+    report("Problems stays in the sidebar, without a count",
+           wait_for(lambda: find(app, name="Problems, current page"), 3) is not None)
+    send(app, "shift+Tab")
+    send(app, "space")
+    tabs_become(app, "Show ignored brings them all back", 6, 2, 1, 1, 1, 1)
+
+
+def run_problems(home, env):
+    """A third Calando, with a library full of problems."""
+    home = Path(home) / "problems"
+    music = home / "music"
+    (home / "calando").mkdir(parents=True)
+    (home / "bin").mkdir()
+    # Stands in for the desktop's opener, and notes what it was asked to open.
+    opened = home / "opened"
+    opener = home / "bin" / "xdg-open"
+    opener.write_text(f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{opened}"\n')
+    opener.chmod(0o755)
+    make_problems(home, music)
+    (home / "calando" / "config.toml").write_text(f'music_folders = ["{music}"]\n')
+    env = dict(env, XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home),
+               PATH=f"{home / 'bin'}:{env['PATH']}")
+    try:
+        for seeded in (False, True):
+            proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
+            try:
+                app = wait_for(lambda: own_app(proc.pid), 10)
+                if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+                    report("Calando started for the problem checks", False)
+                    return
+                wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+                if seeded:
+                    wait_for(lambda: find(app, name="Problems, 8"), 8)
+                    check_problems_page(app, music)
+                    check_problem_menu(app, music, opened)
+                    check_ignore(app)
+                    check_fixing(app, music)
+                    check_missing_problem(app)
+                    check_show_failed(app)
+                    check_ignore_all(app)
+                else:
+                    wait_for(lambda: find(app, prefix="Problems, "), 8)
+                check_quit(app, proc)
+            except NotActive as e:
+                report(f"Calando's window lost focus before {e}; no key sent", False)
+                return
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=10)
+                elif proc.returncode != 0:
+                    report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                    keep_cores(home)
+            if not seeded:
+                if not report("the playlist was written for the problem checks",
+                              seed_problems(home / "calando" / "library.db")):
+                    return
+                (music / "Loose" / "gone.flac").unlink()
+    finally:
+        (music / "Locked").chmod(0o755)
 
 
 def add_albums(music, home):
@@ -3471,7 +3811,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
-    parser.add_argument("--only", choices=["queue", "playlists"], help="run only these checks (the full run is the real check)")
+    parser.add_argument("--only", choices=["queue", "playlists", "problems"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -3493,7 +3833,7 @@ def main():
         env = dict(os.environ, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
                    SLINT_BACKEND="winit-software", RUST_BACKTRACE="1")
         with VirtualOutputs((SINK,)), atspi.accessibility_enabled(), xtest.closed():
-            if args.only != "playlists":
+            if args.only in (None, "queue"):
                 proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
                 try:
                     app = wait_for(lambda: own_app(proc.pid), 10)
@@ -3512,8 +3852,10 @@ def main():
                     elif proc.returncode != 0:
                         report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
                         keep_cores(home)
-            if args.only != "queue":
+            if args.only in (None, "playlists"):
                 run_playlists(home, env)
+            if args.only in (None, "problems"):
+                run_problems(home, env)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)

@@ -121,6 +121,7 @@ export component Picker inherits Rectangle {
     in property <[PickRow]> rows;
     // How many lines can be chosen.
     in property <int> count;
+    in property <length> menu-width: 260px;
     in property <length> window-width;
     in property <length> window-height;
     out property <bool> is-open: menu.is-open;
@@ -145,7 +146,7 @@ export component Picker inherits Rectangle {
     menu := PopupWindow {
         x: clamp(root.at-x, 0, root.window-width - self.width);
         y: clamp(root.at-y, 0, root.window-height - self.height);
-        width: 260px;
+        width: min(root.menu-width, root.window-width);
         height: min(root.rows.length * Theme.row + Theme.button + 2 * Theme.s0, 400px);
         // Not on a click inside, which may be on the scroll bar or a folder.
         close-policy: close-on-click-outside;

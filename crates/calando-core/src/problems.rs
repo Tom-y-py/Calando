@@ -1,13 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::albums::{self, fold_case, trimmed};
 use crate::library::path_bytes;
+use crate::playlists::{Kind, Node};
 use crate::scan::{self, Failed, Track};
 
 /// Rule 11 of the scanner spec: copies of one song may differ this much in length.
 const SAME_LENGTH: Duration = Duration::from_secs(2);
+const FILE_MISSING: &str = "File missing";
 const NO_ART: &str = "No embedded art, no cover or folder image";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -16,6 +18,7 @@ pub enum Group {
     Tags,
     Art,
     Duplicates,
+    Missing,
 }
 
 impl Group {
@@ -25,13 +28,20 @@ impl Group {
             Group::Tags => "tags",
             Group::Art => "art",
             Group::Duplicates => "duplicates",
+            Group::Missing => "missing",
         }
     }
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        [Group::Failed, Group::Tags, Group::Art, Group::Duplicates]
-            .into_iter()
-            .find(|g| g.name() == name)
+        [
+            Group::Failed,
+            Group::Tags,
+            Group::Art,
+            Group::Duplicates,
+            Group::Missing,
+        ]
+        .into_iter()
+        .find(|g| g.name() == name)
     }
 }
 
@@ -52,6 +62,16 @@ pub enum Subject {
         artist: String,
         files: Vec<PathBuf>,
     },
+    /// A playlist's file that is gone, with what was last known of it.
+    Missing {
+        path: PathBuf,
+        title: String,
+        playlist: i64,
+        /// The playlist's name.
+        name: String,
+        /// The playlist's entries of this file; it can hold a file more than once.
+        entries: Vec<i64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,14 +86,15 @@ impl Problem {
     /// The path the list is sorted by.
     pub fn path(&self) -> &Path {
         match &self.subject {
-            Subject::File(path) | Subject::Folder(path) => path,
+            Subject::File(path) | Subject::Folder(path) | Subject::Missing { path, .. } => path,
             Subject::Album { folder, .. } => folder,
             Subject::Copies { files, .. } => &files[0],
         }
     }
 
     /// What an ignored problem is matched on: an album by its title and artist as grouping
-    /// compares them, not by how they are spelled or where its files are.
+    /// compares them, not by how they are spelled or where its files are, and a playlist by its id,
+    /// which stays when it is renamed.
     pub(crate) fn key(&self) -> Key {
         let mut subject = Vec::new();
         match &self.subject {
@@ -97,6 +118,10 @@ impl Problem {
                     subject.push(0);
                     subject.extend(path_bytes(file));
                 }
+            }
+            Subject::Missing { path, playlist, .. } => {
+                subject.extend(format!("missing\0{playlist}\0").as_bytes());
+                subject.extend(path_bytes(path));
             }
         }
         Key {
@@ -122,7 +147,7 @@ pub(crate) struct Found {
     pub encodings: Vec<scan::Problem>,
 }
 
-/// Every problem, sorted by group and then by path, none marked as ignored yet.
+/// The library's own problems, sorted by group and then by path, none marked as ignored yet.
 pub(crate) fn find(tracks: &[Track], found: &Found) -> Vec<Problem> {
     let mut problems = Vec::new();
     let mut add = |group, subject, reason: String| {
@@ -191,6 +216,36 @@ pub(crate) fn find(tracks: &[Track], found: &Found) -> Vec<Problem> {
         );
     }
     problems.sort_by(|a, b| (a.group, a.path()).cmp(&(b.group, b.path())));
+    problems
+}
+
+/// The files that playlists hold and that are gone, sorted by path: one problem for each file
+/// and playlist.
+pub(crate) fn missing(nodes: &[Node]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for node in nodes {
+        let Kind::Playlist(entries) = &node.kind else {
+            continue;
+        };
+        let mut gone: BTreeMap<&Path, (&str, Vec<i64>)> = BTreeMap::new();
+        for entry in entries.iter().filter(|e| e.missing) {
+            let (_, ids) = gone.entry(&entry.path).or_insert((&entry.title, vec![]));
+            ids.push(entry.id);
+        }
+        problems.extend(gone.into_iter().map(|(path, (title, entries))| Problem {
+            group: Group::Missing,
+            subject: Subject::Missing {
+                path: path.to_path_buf(),
+                title: title.to_string(),
+                playlist: node.id,
+                name: node.name.clone(),
+                entries,
+            },
+            reason: FILE_MISSING.to_string(),
+            ignored: false,
+        }));
+    }
+    problems.sort_by(|a, b| a.path().cmp(b.path()));
     problems
 }
 

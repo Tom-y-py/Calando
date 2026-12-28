@@ -605,6 +605,82 @@ export component TextButton inherits Rectangle {
     }
 }
 
+// An on/off setting: its name with a switch after it.
+export component Switch inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <Region> region;
+    callback toggled;
+    callback focused;
+    // Keys the switch does not take itself.
+    callback key(KeyEvent) -> EventResult;
+
+    height: Theme.button;
+    width: label.preferred-width + Theme.s1 + 36px + 2 * Theme.s1;
+    border-radius: Theme.radius-small;
+    background: ta.has-hover ? Theme.hover : transparent;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    label := Text {
+        x: Theme.s1;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: parent.width - self.width - Theme.s1;
+        width: 36px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.checked ? Theme.accent : transparent;
+        border-width: root.checked ? 0 : 1px;
+        border-color: Theme.control-edge;
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 3px : 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.checked ? Theme.on-accent : Theme.control-edge;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.toggled(); }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: AccessibleRole.switch;
+        accessible-label: root.text;
+        accessible-checkable: true;
+        accessible-checked: root.checked;
+        accessible-action-default => { root.toggled(); }
+        focus-on-click: false;
+        focus-gained => {
+            Input.region = root.region;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.toggled();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: root.border-radius;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
 export component TabItem inherits Rectangle {
     in property <string> text;
     // What a screen reader hears: "Tracks, 23 results".

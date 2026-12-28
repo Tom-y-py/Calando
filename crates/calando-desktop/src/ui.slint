@@ -9,11 +9,12 @@ import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.
 import { PlaylistPage, PlaylistRow } from "playlist.slint";
 import { PlaylistTree, TreeRow } from "sidebar.slint";
 import { FolderPage } from "folder.slint";
+import { ProblemsPage, ProblemRow, ProblemGroup } from "problems.slint";
 import { Picker, PickRow } from "picker.slint";
 import { SidePanel, QueueRow } from "queue.slint";
 import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow }
+export { Input, Region, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -23,7 +24,8 @@ export component AppWindow inherits Window {
     // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
     out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
-    // The page in the main area: "library", "album", "search", "playlist" or "folder".
+    // The page in the main area: "library", "album", "search", "playlist", "folder" or
+    // "problems".
     in-out property <string> page: "library";
     // The Library's tab: "Albums" or "Tracks".
     in-out property <string> library-tab: "Albums";
@@ -129,7 +131,23 @@ export component AppWindow inherits Window {
     in property <string> message;
     // The message's button, such as "Undo".
     in property <string> message-action;
+    // The problems that are not ignored.
     in property <int> problems;
+    // There are problems, ignored ones too: Show ignored must stay in reach.
+    in property <bool> has-problems;
+    in property <int> problems-tab;
+    in property <[int]> problems-counts;
+    in property <[ProblemGroup]> problems-groups;
+    in property <int> problems-count;
+    in property <length> problems-height;
+    in property <int> problems-revision;
+    in property <bool> problems-show-ignored;
+    in property <string> problems-empty;
+    out property <int> problems-selected: problems-page.selected;
+    out property <int> problems-focus: problems-page.focus-item;
+    out property <length> problems-scroll: problems-page.scroll;
+    in property <bool> can-show-failed;
+    in property <length> pick-width: 260px;
     in property <string> window-title: "Calando";
     in property <bool> can-back;
     in property <bool> can-forward;
@@ -198,6 +216,19 @@ export component AppWindow inherits Window {
     // The question was answered: 0 Escape, 1 the safe button, 2 the action.
     callback answered(int);
     callback quit;
+    callback open-problems;
+    callback show-failed;
+    callback problems-switch-tab(int);
+    callback problems-set-ignored(bool);
+    callback problem-open-folder(int, length, length);
+    callback problem-copy-path(int, length, length);
+    callback problem-go-to-playlist(int);
+    callback problem-remove(int);
+    callback problem-ignore(int, bool);
+    pure callback problem-row-at(int, length, int) -> int;
+    pure callback problem-on-screen(int, length, length) -> int;
+    pure callback problem-row(int) -> ProblemRow;
+    pure callback problem-top(int) -> length;
     // The search field's text was edited by the user.
     callback search-edited(string);
     // Escape on the results page or in its field: clear the search and go back.
@@ -273,8 +304,9 @@ export component AppWindow inherits Window {
             root.enter(Region.player);
         }
     }
-    changed problems => {
-        if root.problems == 0 && Input.region == Region.sidebar && root.side-item == 1 {
+    property <bool> problems-shown: root.has-problems || root.page == "problems";
+    changed problems-shown => {
+        if !root.problems-shown && Input.region == Region.sidebar && root.side-item == 1 {
             library.focus-it();
         }
     }
@@ -355,7 +387,7 @@ export component AppWindow inherits Window {
             tree.focus-last();
         } else if item >= 2 {
             root.focus-new();
-        } else if item == 1 && root.problems > 0 {
+        } else if item == 1 && root.problems-shown {
             problems.focus-it();
         } else {
             library.focus-it();
@@ -382,7 +414,7 @@ export component AppWindow inherits Window {
     }
 
     function side-above() {
-        if root.problems > 0 {
+        if root.problems-shown {
             problems.focus-it();
         } else {
             library.focus-it();
@@ -450,6 +482,12 @@ export component AppWindow inherits Window {
         root.answered(choice);
     }
 
+    // The page about to open takes focus, and the one it replaces does not: Slint gives a row
+    // focus a moment later, which would take it from the new page.
+    public function leave-for-page() {
+        Input.region = Region.main;
+    }
+
     public function focus-main() {
         root.focus-page();
     }
@@ -465,6 +503,8 @@ export component AppWindow inherits Window {
             playlist.focus-last();
         } else if root.page == "folder" {
             folder.focus-last();
+        } else if root.page == "problems" {
+            problems-page.focus-last();
         } else if root.library-tab == "Tracks" {
             tracks.focus-last();
         } else if root.album-count > 0 {
@@ -480,12 +520,12 @@ export component AppWindow inherits Window {
     // focus was in the main area, so a page opened from the sidebar leaves focus there. A new
     // album page starts on Play.
     // `page` is "library" (its Albums tab), "tracks" (its Tracks tab), "album", "search",
-    // "playlist" or "folder".
+    // "playlist", "folder" or "problems".
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
         // A menu of the page holds focus in the main area's place, and would give it back to the
         // page that goes.
         let in-menu = playlist.menu-open || folder.menu-open || grid.menu-open || album.menu-open
-            || tracks.menu-open || results.menu-open || (picker.is-open && !root.picker-in-tree);
+            || tracks.menu-open || results.menu-open || problems-page.menu-open || (picker.is-open && !root.picker-in-tree);
         let take = (Input.region == Region.main || in-menu) && !root.modal;
         playlist.finish-rename();
         folder.finish-rename();
@@ -497,6 +537,7 @@ export component AppWindow inherits Window {
         album.close-menus();
         tracks.close-menus();
         results.close-menus();
+        problems-page.close-menus();
         if take {
             Input.region = Region.main;
         }
@@ -521,6 +562,8 @@ export component AppWindow inherits Window {
             } else {
                 folder.restore(item, scroll, take);
             }
+        } else if page == "problems" {
+            problems-page.restore(item, scroll, take);
         } else if page == "tracks" {
             root.library-tab = "Tracks";
             tracks.restore(item, scroll, take);
@@ -540,6 +583,34 @@ export component AppWindow inherits Window {
                 keys.focus();
             }
         }
+    }
+
+    public function problem-rows-changed(line: int, shift: length) {
+        // The row whose menu or list of copies is open can be the one that went, so focus could
+        // not return to it.
+        let in-menu = problems-page.menu-open || (root.page == "problems" && picker.is-open && !root.picker-in-tree);
+        if in-menu {
+            picker.close();
+            problems-page.close-menus();
+            Input.region = Region.main;
+        }
+        problems-page.rows-changed(line, shift);
+    }
+
+    public function focus-problem() {
+        problems-page.focus-start();
+    }
+
+    public function problem-tab-changed() {
+        problems-page.tab-changed();
+    }
+
+    public function copy-text(text: string) {
+        // TextInput is Slint's way to the clipboard.
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
     }
 
     // Rust made the album page's rows again for the same album.
@@ -625,7 +696,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || folder.menu-open || picker.is-open || new-menu.is-open || tree.menu-open || tree-over.menu-open || root.modal {
+            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || folder.menu-open || problems-page.menu-open || picker.is-open || new-menu.is-open || tree.menu-open || tree-over.menu-open || root.modal {
                 return reject;
             }
             // In a narrow window the panel covers the page like a menu, so Escape in it closes it
@@ -745,6 +816,11 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && Input.region == Region.main && root.page == "problems"
+                && (e.text == Key.PageUp || e.text == Key.PageDown) {
+                problems-page.step-tab(e.text == Key.PageUp ? -1 : 1);
+                return accept;
+            }
             if e.text == Key.F10 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
                 menu.open();
                 return accept;
@@ -853,7 +929,7 @@ export component AppWindow inherits Window {
                             activated => { root.open-library(); }
                             narrow: root.narrow;
                             moved(step) => {
-                                if step > 0 && root.problems > 0 {
+                                if step > 0 && root.problems-shown {
                                     problems.focus-it();
                                 } else if step > 0 {
                                     root.side-below();
@@ -866,10 +942,12 @@ export component AppWindow inherits Window {
                             }
                         }
                         problems := SidebarItem {
-                            visible: root.problems > 0;
+                            visible: root.problems-shown;
                             height: self.visible ? Theme.row : 0;
                             text: "Problems";
-                            count: root.problems;
+                            count: root.problems == 0 ? "" : root.problems;
+                            current: root.page == "problems";
+                            activated => { root.open-problems(); }
                             icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/dialog-warning-symbolic.svg");
                             warning: true;
                             narrow: root.narrow;
@@ -1122,6 +1200,29 @@ export component AppWindow inherits Window {
                         rows-shown(first, last) => { root.cards-shown(false, first, last); }
                         columns-changed(n) => { root.card-columns-changed(false, n); }
                     }
+                    problems-page := ProblemsPage {
+                        visible: root.page == "problems";
+                        active: self.visible;
+                        tab: root.problems-tab;
+                        counts: root.problems-counts;
+                        groups: root.problems-groups;
+                        count: root.problems-count;
+                        rows-height: root.problems-height;
+                        revision: root.problems-revision;
+                        show-ignored: root.problems-show-ignored;
+                        empty-text: root.problems-empty;
+                        switch-tab(tab) => { root.problems-switch-tab(tab); }
+                        set-show-ignored(on) => { root.problems-set-ignored(on); }
+                        open-folder(i, x, y) => { root.problem-open-folder(i, x, y); }
+                        copy-path(i, x, y) => { root.problem-copy-path(i, x, y); }
+                        go-to-playlist(i) => { root.problem-go-to-playlist(i); }
+                        remove(i) => { root.problem-remove(i); }
+                        ignore(i, on) => { root.problem-ignore(i, on); }
+                        row-at(group, y, revision) => { root.problem-row-at(group, y, revision) }
+                        on-screen(i, y, height) => { root.problem-on-screen(i, y, height) }
+                        row-of(i) => { root.problem-row(i) }
+                        top-of(i) => { root.problem-top(i) }
+                    }
                     album := AlbumPage {
                         visible: root.page == "album";
                         active: self.visible;
@@ -1191,6 +1292,8 @@ export component AppWindow inherits Window {
                 progress: root.progress;
                 message: root.message;
                 action: root.message == "" ? "" : root.message-action;
+                can-show: root.can-show-failed;
+                show-failed => { root.show-failed(); }
                 do-action => { root.message-do(); }
                 close-message => { root.close-message(); }
                 hover(on) => { root.message-hover(on); }
@@ -1378,12 +1481,21 @@ export component AppWindow inherits Window {
             }
         }
 
+        clipboard := TextInput {
+            visible: false;
+            width: 0;
+            height: 0;
+            read-only: true;
+            accessible-role: none;
+        }
+
         picker := Picker {
             x: 0;
             y: 0;
             heading: root.pick-heading;
             rows: root.pick-rows;
             count: root.pick-count;
+            menu-width: root.pick-width;
             window-width: root.width;
             window-height: root.height;
             picked(id) => { root.picked(id); }

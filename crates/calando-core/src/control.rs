@@ -437,6 +437,9 @@ struct Core {
     tracks: Arc<Vec<Track>>,
     found: Found,
     ignored: HashSet<Key>,
+    /// The problems found in the track list and the last scan.
+    library_problems: Vec<Problem>,
+    /// All problems, as last sent.
     problems: Arc<Vec<Problem>>,
     /// Whether the database holds `tracks`; when it does not, the next scan saves even if
     /// nothing changed on disk.
@@ -531,6 +534,7 @@ impl Core {
             tracks: Arc::new(Vec::new()),
             found: Found::default(),
             ignored: HashSet::new(),
+            library_problems: Vec::new(),
             problems: Arc::new(Vec::new()),
             stored: true,
             hold,
@@ -640,14 +644,14 @@ impl Core {
                     self.send(Event::TrackListChanged(self.tracks.clone()));
                 }
                 self.ignored = stored.ignored;
-                let problems = problems::find(&self.tracks, &stored.found);
+                self.library_problems = problems::find(&self.tracks, &stored.found);
                 self.found = stored.found;
-                self.set_problems(problems);
                 self.history = stored.history;
                 self.restore_queue(stored.queue, stored.position);
                 self.restore_listening(stored.heard);
                 self.send_history();
                 self.set_playlists(stored.playlists);
+                self.send_problems();
                 if let Some((volume, muted)) = stored.volume {
                     (self.volume, self.muted) = (volume, muted);
                 }
@@ -1299,6 +1303,7 @@ impl Core {
         if nodes != *self.playlists {
             self.playlists = Arc::new(nodes);
             self.send(Event::PlaylistsChanged(self.playlists.clone()));
+            self.send_problems();
         }
     }
 
@@ -1342,12 +1347,14 @@ impl Core {
         } else {
             self.ignored.remove(&key);
         }
-        let problems = self.problems.to_vec();
-        self.set_problems(problems);
+        self.send_problems();
     }
 
-    /// Sends the problems, marked by what is ignored, when they differ from the last ones sent.
-    fn set_problems(&mut self, mut problems: Vec<Problem>) {
+    /// Sends the library's problems and the playlists' missing files, marked by what is ignored,
+    /// when they differ from the last ones sent.
+    fn send_problems(&mut self) {
+        let mut problems = self.library_problems.clone();
+        problems.extend(problems::missing(&self.playlists));
         problems::mark_ignored(&mut problems, &self.ignored);
         if problems != *self.problems {
             self.problems = Arc::new(problems);
@@ -1497,6 +1504,7 @@ impl Core {
             self.set_tracks(library.tracks, self.stored);
         }
         self.list_complete = true;
+        self.library_problems = problems;
         let nodes = match self.stored {
             true => self.database.playlists(),
             false => Ok(self.playlists.to_vec()),
@@ -1508,7 +1516,7 @@ impl Core {
                 self.set_playlists(self.playlists.to_vec());
             }
         }
-        self.set_problems(problems);
+        self.send_problems();
         if self.stored {
             self.store_plays();
             // A moved file has its plays under its new path now.

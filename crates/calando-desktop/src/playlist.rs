@@ -743,6 +743,20 @@ impl Playlists {
         Some((Command::RemoveFromPlaylist { playlist, entries }, text))
     }
 
+    /// Removes entries of a playlist whose page is not shown, so Undo moves no focus.
+    pub fn remove_unseen(&mut self, playlist: i64, entries: Vec<i64>) -> Command {
+        self.removed = None;
+        Command::RemoveFromPlaylist { playlist, entries }
+    }
+
+    /// The row of an entry on its playlist's page.
+    pub fn row_of(&self, playlist: i64, entry: i64) -> Option<usize> {
+        match &self.node(playlist)?.kind {
+            Kind::Playlist(entries) => entries.iter().position(|e| e.id == entry),
+            Kind::Folder => None,
+        }
+    }
+
     /// The next change puts the tracks removed last back, and focus goes to them.
     pub fn undo(&mut self) -> Command {
         self.undoing = true;
@@ -880,6 +894,15 @@ fn date(ms: i64) -> String {
     let seconds = ms.div_euclid(1000);
     let (year, month, day) = civil((seconds + utc_offset(seconds)).div_euclid(86_400));
     format!("{year}-{month:02}-{day:02}")
+}
+
+/// "2026-12-28 19:46", in the computer's own time zone.
+pub fn date_time(ms: i64) -> String {
+    let seconds = ms.div_euclid(1000);
+    let minutes = (seconds + utc_offset(seconds))
+        .div_euclid(60)
+        .rem_euclid(1440);
+    format!("{} {:02}:{:02}", date(ms), minutes / 60, minutes % 60)
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

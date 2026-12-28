@@ -20,17 +20,19 @@ fn group_named(name: &str) -> Group {
         "Tags" => Group::Tags,
         "Art" => Group::Art,
         "Duplicates" => Group::Duplicates,
+        "Missing" => Group::Missing,
         _ => panic!("no problem group {name:?}"),
     }
 }
 
-/// What a step names, as `the file "x"`, `the folder "x"`, `the album "t" by "a"` or
-/// `"t" by "a"` (a set of copies).
+/// What a step names, as `the file "x"`, `the folder "x"`, `the album "t" by "a"`,
+/// `"t" by "a"` (a set of copies) or `"t" in "p"` (a playlist's missing file).
 enum What {
     File(String),
     Folder(String),
     Album(String, String),
     Copies(String, String),
+    Missing(String, String),
 }
 
 fn what(text: &str) -> What {
@@ -42,6 +44,7 @@ fn what(text: &str) -> What {
             What::Album(title.to_string(), artist.to_string())
         }
         ["", title, " by ", artist, ""] => What::Copies(title.to_string(), artist.to_string()),
+        ["", title, " in ", playlist, ""] => What::Missing(title.to_string(), playlist.to_string()),
         _ => panic!("cannot tell what {text:?} names"),
     }
 }
@@ -64,6 +67,9 @@ impl Calando {
                 (Subject::Album { title, artist, .. }, What::Album(t, a))
                 | (Subject::Copies { title, artist, .. }, What::Copies(t, a)) => {
                     title == t && artist == a
+                }
+                (Subject::Missing { title, name, .. }, What::Missing(t, p)) => {
+                    title == t && name == p
                 }
                 _ => false,
             }
@@ -100,6 +106,7 @@ impl Calando {
                 let files: Vec<String> = files.iter().map(|f| self.relative(f)).collect();
                 format!("{title} by {artist}: {}", files.join(", "))
             }
+            Subject::Missing { title, name, .. } => format!("{title} in {name}"),
         };
         (group, what, problem.reason.clone())
     }
@@ -441,4 +448,86 @@ fn add_cover(world: &mut Calando, name: String) {
         world.in_music_folder(&name),
     )
     .expect("copy cover");
+}
+
+fn missing(problems: &[Problem]) -> Vec<(&str, &str)> {
+    let named = problems.iter().filter_map(|p| match &p.subject {
+        Subject::Missing { title, name, .. } => Some((title.as_str(), name.as_str())),
+        _ => None,
+    });
+    named.collect()
+}
+
+#[then(regex = r#"^the Missing problems are ("[^"]*" in "[^"]*"(?: and "[^"]*" in "[^"]*")*)$"#)]
+fn missing_problems_are(world: &mut Calando, wanted: String) {
+    let quoted: Vec<&str> = wanted.split('"').skip(1).step_by(2).collect();
+    let wanted: Vec<(&str, &str)> = quoted.chunks(2).map(|c| (c[0], c[1])).collect();
+    assert_eq!(missing(&world.core().problems()), wanted);
+}
+
+#[then("there are no Missing problems")]
+fn no_missing_problems(world: &mut Calando) {
+    let core = world.core();
+    let ever = core.problems_seen.iter().any(|p| !missing(p).is_empty());
+    assert!(ever, "there was one before");
+    assert_eq!(missing(&core.problems()), []);
+}
+
+#[then("no Missing problem was ever listed")]
+fn never_missing_problem(world: &mut Calando) {
+    for problems in &world.core().problems_seen {
+        assert_eq!(missing(problems), []);
+    }
+}
+
+#[then("the Missing problems are the last of the list")]
+fn missing_last(world: &mut Calando) {
+    let problems = world.core().problems();
+    let first = problems.iter().position(|p| p.group == Group::Missing);
+    let first = first.expect("a Missing problem");
+    assert!(first > 0, "other problems come before: {problems:?}");
+    assert!(problems[first..].iter().all(|p| p.group == Group::Missing));
+}
+
+#[then(regex = r#"^the Missing problem of (.+) names the file "([^"]*)" and (\d+) entr(?:y|ies)$"#)]
+fn missing_names(world: &mut Calando, named: String, file: String, count: usize) {
+    let problems = world.core().problems();
+    let problem = world.find_problem(&problems, "Missing", &named);
+    let problem = problem.unwrap_or_else(|| panic!("no Missing problem of {named}: {problems:?}"));
+    assert_eq!(problem.reason, "File missing");
+    match problem.subject {
+        Subject::Missing { path, entries, .. } => {
+            assert_eq!(path, world.in_music_folder(&file));
+            assert_eq!(entries.len(), count);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[then(regex = r#"^the latest list marks the (\w+) problem of (.+) as ignored$"#)]
+fn latest_marks_ignored(world: &mut Calando, group: String, named: String) {
+    let core = world.core();
+    core.problems_mark = core.problems_seen.len() - 1;
+    next_marks_ignored(world, group, named);
+}
+
+#[then("the edit sent no Problems changed event")]
+fn edit_sent_no_problems(world: &mut Calando) {
+    assert_eq!(
+        world.core().problems_seen.len(),
+        world.playlists.problems_seen
+    );
+}
+
+#[then(expr = "within {int} s the track list holds the file {string}")]
+fn within_file_listed(world: &mut Calando, secs: u64, file: String) {
+    let path = world.in_music_folder(&file);
+    let core = world.core();
+    // The problems of the scan that found the file come before its Scan finished.
+    let done = |c: &Core| {
+        c.tracks.iter().any(|t| t.path == path)
+            && matches!(c.seen.last(), Some(Event::ThumbnailsReady(_)))
+    };
+    wait_until(core, secs as f64, done);
+    assert!(done(core), "no {file:?} after a finished scan");
 }

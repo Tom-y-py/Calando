@@ -8,6 +8,7 @@ mod info;
 mod list;
 mod nowplaying;
 mod playlist;
+mod problems;
 mod queue;
 mod rows;
 mod search;
@@ -27,7 +28,7 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow } from "src/ui.slint";
+    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
@@ -36,6 +37,7 @@ use history::{History, Visit};
 use list::TrackList;
 use nowplaying::NowPlaying;
 use playlist::Playlists;
+use problems::Problems;
 use queue::QueuePanel;
 use search::{Opened, Search};
 
@@ -48,6 +50,9 @@ enum Page {
     Playlist(i64),
     /// The search results for this text, on this tab.
     Search(String, search::Tab),
+    /// The library problems, on this tab. In the history also the problem that had focus: the
+    /// list can be another one on the way back.
+    Problems(usize, Option<Box<calando_core::problems::Problem>>),
 }
 
 /// The Library's tabs; each keeps its own focus item and scroll position.
@@ -112,6 +117,7 @@ fn main() -> Result<(), slint::PlatformError> {
     SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
     QUEUE.with(|q| *q.borrow_mut() = Some(QueuePanel::new(&app)));
     PLAYLISTS.with(|p| *p.borrow_mut() = Some(Playlists::new(&app)));
+    PROBLEMS.with(|p| *p.borrow_mut() = Some(Problems::new(&app, env.home.clone())));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
     forward_events(events, app.as_weak());
@@ -120,6 +126,7 @@ fn main() -> Result<(), slint::PlatformError> {
     playlist_callbacks(&app, &core);
     files::callbacks(&app, &core);
     adding::connect(&app, &core);
+    problems::connect(&app, &core);
 
     let c = core.clone();
     app.on_play_album(move |pos| {
@@ -359,6 +366,7 @@ thread_local! {
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
     static PLAYLISTS: RefCell<Option<Playlists>> = const { RefCell::new(None) };
+    static PROBLEMS: RefCell<Option<Problems>> = const { RefCell::new(None) };
     static NOW: RefCell<NowPlaying> = RefCell::new(NowPlaying::default());
     static QUEUE_TIMES: RefCell<Vec<std::time::Duration>> = const { RefCell::new(Vec::new()) };
     static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
@@ -387,6 +395,10 @@ fn with_queue<R>(f: impl FnOnce(&mut QueuePanel) -> R) -> Option<R> {
 
 fn with_playlists<R>(f: impl FnOnce(&mut Playlists) -> R) -> Option<R> {
     PLAYLISTS.with(|p| p.borrow_mut().as_mut().map(f))
+}
+
+fn with_problems<R>(f: impl FnOnce(&mut Problems) -> R) -> Option<R> {
+    PROBLEMS.with(|p| p.borrow_mut().as_mut().map(f))
 }
 
 fn with_now<R>(f: impl FnOnce(&mut NowPlaying) -> R) -> R {
@@ -612,14 +624,17 @@ fn playlist_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
         if let Some((command, text)) = with_playlists(|p| p.remove(row as usize)).flatten() {
             c.send(command);
             let app = w.unwrap();
-            app.set_message_action("".into());
-            say(&app, text);
-            app.set_message_action("Undo".into());
+            say_undo(&app, text);
         }
     });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_message_do(move || {
         let app = w.unwrap();
+        if app.get_message_action() == SHOW_MISSING {
+            problems::open_tab(&app, problems::MISSING);
+            clear_message(&app);
+            return;
+        }
         // Focus first: the strip goes with its message, and would take focus with it.
         app.invoke_focus_main();
         clear_message(&app);
@@ -972,6 +987,14 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
             (app.get_folder_focus(), app.get_folder_scroll())
         }
         Page::Playlist(_) => (app.get_playlist_focus(), app.get_playlist_scroll()),
+        Page::Problems(..) => (app.get_problems_focus(), app.get_problems_scroll()),
+    };
+    let page = match page {
+        Page::Problems(tab, _) => {
+            let focused = with_problems(|p| p.problem(focus)).flatten();
+            Page::Problems(tab, focused.map(Box::new))
+        }
+        page => page,
     };
     Visit {
         page,
@@ -1000,7 +1023,7 @@ fn open(app: &AppWindow, page: Page) {
     let (focus, scroll) = match page {
         // The Library's tabs keep their own focus item and scroll position.
         Page::Library(tab) => tab_state(app, tab),
-        Page::Album(_) | Page::Search(..) | Page::Playlist(_) => (0, 0.0),
+        Page::Album(_) | Page::Search(..) | Page::Playlist(_) | Page::Problems(..) => (0, 0.0),
     };
     arrive(
         app,
@@ -1013,7 +1036,8 @@ fn open(app: &AppWindow, page: Page) {
     );
 }
 
-/// Shows the page of a visit. An album or playlist no longer in the library shows the Library instead.
+/// Shows the page of a visit. An album or playlist no longer in the library shows the Library
+/// instead.
 fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
     let mut to = to;
     if let Page::Album(key) = &to.page {
@@ -1031,7 +1055,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
     }
     // The field always matches the page: leaving the results clears it, coming back puts
     // their text in it (docs/design.md section 14).
-    let name = match &to.page {
+    let name = match &to.page.clone() {
         Page::Search(text, tab) => {
             if app.get_search_text().as_str() != text {
                 app.set_search_text(text.as_str().into());
@@ -1061,6 +1085,14 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                     "folder"
                 }
                 Page::Playlist(_) => "playlist",
+                Page::Problems(tab, focused) => {
+                    let shown = with_problems(|p| p.open(app, *tab)).unwrap_or_default();
+                    let row = (focused.as_ref())
+                        .and_then(|problem| with_problems(|p| p.row_of(problem)).flatten());
+                    to.focus = row.map_or(to.focus, |row| row as i32);
+                    to.page = Page::Problems(shown, None);
+                    "problems"
+                }
                 _ => "library",
             }
         }
@@ -1099,21 +1131,36 @@ fn play_shuffled(core: &control::CoreHandle, play: Option<Command>) {
 /// Shows a message in the status strip for a while. Undo is promised for its whole time, so a
 /// message that comes meanwhile waits for it.
 fn say(app: &AppWindow, message: String) {
-    if !app.get_message().is_empty() && !app.get_message_action().is_empty() {
-        LATER.set(Some(message));
+    say_with(app, message, "");
+}
+
+/// Shows a message with a button.
+fn say_with(app: &AppWindow, message: String, action: &'static str) {
+    if !app.get_message().is_empty() && app.get_message_action() == UNDO {
+        LATER.set(Some((message, action)));
         return;
     }
     app.set_message(message.into());
-    app.set_message_action("".into());
+    app.set_message_action(action.into());
     start_message_timer(app.as_weak());
 }
+
+/// Shows what was removed, with Undo, in place of an older Undo.
+fn say_undo(app: &AppWindow, message: String) {
+    app.set_message_action("".into());
+    say_with(app, message, UNDO);
+}
+
+/// The buttons a message can have.
+const UNDO: &str = "Undo";
+const SHOW_MISSING: &str = "Show missing files";
 
 fn clear_message(app: &AppWindow) {
     MESSAGE_TIMER.with(Timer::stop);
     app.set_message("".into());
     app.set_message_action("".into());
-    if let Some(message) = LATER.take() {
-        say(app, message);
+    if let Some((message, action)) = LATER.take() {
+        say_with(app, message, action);
     }
 }
 
@@ -1168,7 +1215,7 @@ const MESSAGE_TIME: Duration = Duration::from_secs(10);
 thread_local! {
     static MESSAGE_TIMER: Timer = Timer::default();
     /// The newest message waiting for Undo to go.
-    static LATER: Cell<Option<String>> = const { Cell::new(None) };
+    static LATER: Cell<Option<(String, &'static str)>> = const { Cell::new(None) };
     static STRIP_HOVERED: Cell<bool> = const { Cell::new(false) };
     /// Counts info dialog requests and page changes, so a late answer is known.
     static INFO_ASKED: Cell<u64> = const { Cell::new(0) };
@@ -1219,7 +1266,7 @@ fn prune_history(app: &AppWindow) {
             let mut n = n.borrow_mut();
             let current = n.page.clone();
             n.history.retain(&current, |p| match p {
-                Page::Library(_) | Page::Search(..) => true,
+                Page::Library(_) | Page::Search(..) | Page::Problems(..) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
                 Page::Playlist(id) => with_playlists(|p| p.has(*id)) == Some(true),
             });
@@ -1248,6 +1295,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         0 => String::new(),
                         n => format!("   {}", failed_text(n)),
                     };
+                    with_problems(|p| p.scanning(&app));
                     app.set_status(format!("Scanning {done} / {total}{failed}").into());
                     app.set_status_spoken(format!("Scanning, {done} of {total} files").into());
                     app.set_progress(match p.total {
@@ -1257,14 +1305,10 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 }),
                 // The status strip shows only while a scan runs or when the last one had failed
                 // files (docs/design.md section 1).
-                Event::ScanFinished { failed, .. } => Box::new(move |app| {
-                    let status = match failed {
-                        0 => String::new(),
-                        n => failed_text(n),
-                    };
-                    app.set_status(status.into());
+                Event::ScanFinished { .. } => Box::new(move |app| {
                     app.set_status_spoken("".into());
                     app.set_progress(-1.0);
+                    with_problems(|p| p.scanned(&app));
                 }),
                 Event::TrackListChanged(list) => {
                     tracks = list.clone();
@@ -1321,11 +1365,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_position(0.0);
                     })
                 }
-                // The problems view comes in milestone 5; the sidebar shows the count.
-                Event::ProblemsChanged(problems) => {
-                    let count = problems.iter().filter(|p| !p.ignored).count();
-                    Box::new(move |app| app.set_problems(count as i32))
-                }
+                Event::ProblemsChanged(list) => Box::new(move |app| problems::changed(&app, list)),
                 Event::QueueChanged(queue) => Box::new(move |app| {
                     show_queue(&app, &queue, stopped);
                     with_playlists(|p| p.set_playing_from(&app, &queue.next_from_name));
@@ -1362,7 +1402,9 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     for why in &failed {
                         eprintln!("calando: {why}");
                     }
-                    say(&app, files::imported_text(&made, &failed));
+                    let missing = made.iter().any(|i| i.missing > 0);
+                    let action = if missing { SHOW_MISSING } else { "" };
+                    say_with(&app, files::imported_text(&made, &failed), action);
                 }),
                 Event::PlaylistExported { name, tracks } => Box::new(move |app| {
                     say(&app, files::exported_text(&name, tracks));
