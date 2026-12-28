@@ -351,6 +351,73 @@ Feature: The queue
       Then a Queue changed event has next in queue "Loud" and "Neon Rain"
       And it has repeat One
 
+  Rule: Play on an album plays the album, then the library
+
+    Background:
+      # "Neon Rain" by Tape Hiss holds Neon Rain, Static Bloom and Loud; the library has more
+      Given the music folder is the messy test library
+      And the scan has finished
+
+    Scenario: The whole album plays in order, with nothing else in the queue
+      Given I send Shuffle on
+      And I send Add to queue for "Footnote"
+      When I play the album "Neon Rain"
+      Then a Queue changed event has next from "Neon Rain" with "Static Bloom" and "Loud"
+      And it has next in queue empty and shuffle off
+
+    Scenario: After the last track comes the whole library, shuffled
+      When I play the album "Neon Rain" from track 3
+      Then a Queue changed event has a track of another album next up
+      When I send Next
+      Then that track plays and the rest of the library follows from "All tracks", shuffled
+
+    Scenario: From a chosen track the album plays on in order and queued tracks stay
+      Given I send Shuffle on
+      And I send Add to queue for "Footnote"
+      When I play the album "Neon Rain" from track 2
+      Then a Queue changed event has next from "Neon Rain" with "Loud"
+      And it has next in queue "Footnote" and shuffle off
+
+    Scenario: Shuffle on an album turns shuffle on, and the library follows it too
+      Given I send Add to queue for "Footnote"
+      When I shuffle the album "Neon Rain"
+      Then a Queue changed event has 2 tracks next from "Neon Rain"
+      And it has next in queue "Footnote" and shuffle on
+      # Footnote plays first, then the two left
+      When I send Next
+      And I send Next
+      And I send Next
+      Then a Queue changed event has a track of another album next up
+
+    Scenario: With repeat All the album starts again and the library never comes
+      Given I send Repeat All
+      When I play the album "Neon Rain" from track 3
+      Then a Queue changed event has next up "Neon Rain"
+      When I send Next
+      Then a Queue changed event has next from "Neon Rain" with "Static Bloom" and "Loud"
+
+    Scenario: With repeat One the library never comes
+      Given I send Repeat One
+      When I play the album "Neon Rain" from track 3
+      Then a Queue changed event has next up nothing
+
+    Scenario: Playing from the track list ends with the list
+      When I play the last track of the track list
+      Then a Queue changed event has next up nothing
+
+    Scenario: The library still follows after a restart
+      Given I play the album "Neon Rain" from track 3
+      When the core is restarted
+      Then a Queue changed event has a track of another album next up
+
+  Rule: An album that is the whole library ends the queue
+
+    Scenario: Nothing follows it
+      Given the music folder is "Tape Hiss/Neon Rain" from the messy library
+      And the scan has finished
+      When I play the album "Neon Rain" from track 3
+      Then a Queue changed event has next up nothing
+
   @audio
   Rule: Playback follows the queue
 
@@ -400,3 +467,13 @@ Feature: The queue
       And a Queue changed event has next from "Tracks" with "Static Bloom" and "Loud"
       When I send Resume
       Then within 1.5 s a position event says between 2 and 4.5 s
+
+  @audio
+  Rule: The library follows an album without a stop
+
+    Scenario: The last track of the album ends and a library track plays
+      Given the music folder is the messy test library
+      And the scan has finished
+      When I shuffle the album "Neon Rain"
+      Then for the next 3 tracks, the track that was next up starts within 7 s
+      And a Queue changed event has shuffle on

@@ -142,6 +142,10 @@ pub const SCHEMA: &[&str] = &[
     );
     CREATE INDEX playlist_entries_in_order ON playlist_entries (playlist, place);
 ",
+    // An album or playlist is in the queue, with the library to follow it.
+    "
+    ALTER TABLE queue_state ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -566,7 +570,8 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
     }
     let state = db
         .query_row(
-            "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle
+            "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle,
+                    goes_on
              FROM queue_state",
             [],
             |row| {
@@ -578,11 +583,12 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
                     row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, bool>(6)?,
+                    row.get::<_, bool>(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((from_name, at, added, playing, position_ns, repeat, shuffle)) = state else {
+    let Some((from_name, at, added, playing, position_ns, repeat, shuffle, goes_on)) = state else {
         return Ok((queue, Duration::ZERO));
     };
     queue.from_name = from_name;
@@ -596,6 +602,7 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
     };
     queue.repeat = Repeat::from_name(&repeat).unwrap_or_default();
     queue.shuffle = shuffle;
+    queue.goes_on = goes_on;
     if !shuffle {
         queue.places.clear();
     } else {
@@ -633,8 +640,9 @@ fn write_queue(
     };
     t.execute(
         "INSERT OR REPLACE INTO queue_state
-         (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+         (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle,
+          goes_on)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             queue.from_name,
             queue.at.map(|at| at as i64),
@@ -643,6 +651,7 @@ fn write_queue(
             position.as_nanos().min(i64::MAX as u128) as i64,
             queue.repeat.name(),
             queue.shuffle,
+            queue.goes_on,
         ],
     )?;
     t.commit()

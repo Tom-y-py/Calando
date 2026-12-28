@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use calando_core::Track;
-use calando_core::control::{self, Album, Command};
+use calando_core::control::{self, Album, Command, Start};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::grid::Grid;
@@ -33,6 +33,7 @@ pub struct AlbumPage {
     missing: Vec<bool>,
     rows: Rc<VecModel<TrackRow>>,
     current: Option<usize>,
+    playing_from: String,
     /// The art the header shows, so a big image decoded late for another album is dropped.
     art_hash: Option<String>,
 }
@@ -248,9 +249,18 @@ impl AlbumPage {
         self.show_current(app);
     }
 
+    /// The name of the list the queue plays from. A track of the album that plays from another
+    /// list, such as the library, leaves Play to start the album.
+    pub fn set_playing_from(&mut self, app: &AppWindow, name: &str) {
+        if self.playing_from != name {
+            self.playing_from = name.to_string();
+            self.show_current(app);
+        }
+    }
+
     fn show_current(&self, app: &AppWindow) {
         let has = match (&self.album, self.current) {
-            (Some(album), Some(t)) => album.tracks.contains(&t),
+            (Some(album), Some(t)) => self.playing_from == album.title && album.tracks.contains(&t),
             _ => false,
         };
         app.set_album_has_current(has);
@@ -290,14 +300,14 @@ impl AlbumPage {
         let start = match row {
             Some(row) => {
                 let t = album.tracks[(*self.row_track.get(row)?)?];
-                Some(tracks.iter().position(|&x| x == t)?)
+                Start::At(tracks.iter().position(|&x| x == t)?)
             }
-            None => None,
+            None => Start::Whole,
         };
         if tracks.is_empty() {
             return None;
         }
-        Some(Command::PlayList {
+        Some(Command::PlayAlbum {
             name: album.title.clone(),
             tracks,
             start,

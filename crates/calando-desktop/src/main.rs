@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use calando_core::Track;
 use calando_core::config::{self, Env};
-use calando_core::control::{self, Command, Event, Node, QueueView, Repeat};
+use calando_core::control::{self, Command, Event, Node, QueueView, Repeat, Start};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
@@ -1079,9 +1079,12 @@ fn library_visit(app: &AppWindow) -> Visit<Page> {
 
 /// The Shuffle buttons turn shuffle on and leave it on (docs/design.md section 14).
 fn play_shuffled(core: &control::CoreHandle, play: Option<Command>) {
-    if let Some(play) = play {
-        core.send(Command::SetShuffle(true));
-        core.send(play);
+    if let Some(Command::PlayAlbum { name, tracks, .. }) = play {
+        core.send(Command::PlayAlbum {
+            name,
+            tracks,
+            start: Start::Shuffled,
+        });
     }
 }
 
@@ -1317,6 +1320,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 Event::QueueChanged(queue) => Box::new(move |app| {
                     show_queue(&app, &queue, stopped);
                     with_playlists(|p| p.set_playing_from(&app, &queue.next_from_name));
+                    with_album(|a| a.set_playing_from(&app, &queue.next_from_name));
                     show_queue_panel(&app, Some(queue), stopped);
                 }),
                 Event::VolumeChanged { volume, muted } => Box::new(move |app| {
@@ -1397,15 +1401,15 @@ fn window_title(track: &Track) -> String {
     }
 }
 
-/// Previous, Play and Next are disabled with an empty queue; Next also at the end of the queue,
-/// where the core does not go on unless repeat is All (docs/design.md section 14).
+/// Previous, Play and Next are disabled with an empty queue; Next also at the end of the queue
+/// (docs/design.md section 14).
 /// With nothing playing, Play and Next start the tracks waiting in the queue.
 fn show_queue(app: &AppWindow, queue: &QueueView, stopped: bool) {
     let has_current = !stopped && queue.playing.is_some();
     let more = !queue.next_in_queue.is_empty() || !queue.next_from.is_empty();
     app.set_can_play(has_current || more);
     app.set_can_previous(has_current);
-    app.set_can_next(more || (has_current && queue.repeat == Repeat::All));
+    app.set_can_next(more || (has_current && queue.next_up.is_some()));
     app.set_repeat(repeat_name(queue.repeat).into());
     app.set_shuffle(queue.shuffle);
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use calando_core::control::{Command, Event, QueuePart, QueueView, Repeat};
+use calando_core::control::{Command, Event, QueuePart, QueueView, Repeat, Start};
 use calando_core::queue::{Previous, Queue};
 use cucumber::{given, then, when};
 
@@ -766,4 +766,89 @@ fn nothing_starts(world: &mut Calando, secs: u64) {
         matches!(e, Event::TrackChanged(_) | Event::Playing)
     });
     assert_eq!(started, None);
+}
+
+fn play_album(world: &mut Calando, title: &str, start: Start) {
+    let album = world.album_named(title, None);
+    send(
+        world,
+        Command::PlayAlbum {
+            name: album.title,
+            tracks: album.tracks,
+            start,
+        },
+    );
+}
+
+#[when(regex = r#"^I play the album "([^"]*)"$"#)]
+fn play_the_album(world: &mut Calando, title: String) {
+    play_album(world, &title, Start::Whole);
+}
+
+#[given(regex = r#"^I play the album "([^"]*)" from track (\d+)$"#)]
+#[when(regex = r#"^I play the album "([^"]*)" from track (\d+)$"#)]
+fn play_the_album_from(world: &mut Calando, title: String, track: usize) {
+    play_album(world, &title, Start::At(track - 1));
+    let album = world.album_named(&title, None);
+    queue_event(world, "that track plays", |q| {
+        q.next_from_name == title && q.next_from.len() == album.tracks.len() - track
+    });
+}
+
+#[when(regex = r#"^I shuffle the album "([^"]*)"$"#)]
+fn shuffle_the_album(world: &mut Calando, title: String) {
+    play_album(world, &title, Start::Shuffled);
+}
+
+#[when("I play the last track of the track list")]
+fn play_last(world: &mut Calando) {
+    let last = world.core().tracks.len() - 1;
+    send(world, Command::Play(last));
+}
+
+#[then(regex = r"^it has next in queue (.+) and shuffle (on|off)$")]
+fn it_has_queue_and_shuffle(world: &mut Calando, tracks: String, shuffle: String) {
+    let want = match tracks.as_str() {
+        "empty" => Vec::new(),
+        tracks => titles(tracks),
+    };
+    let view = world.queue.view.clone().expect("matched");
+    let shown = Titled::of(&view, &world.core().tracks);
+    assert_eq!(shown.next_in_queue, want);
+    assert_eq!(shown.shuffle, shuffle == "on");
+}
+
+#[then(regex = r#"^a Queue changed event has (\d+) tracks next from "([^"]*)"$"#)]
+fn event_count_from(world: &mut Calando, count: usize, name: String) {
+    queue_event(world, &format!("{count} next from {name:?}"), |q| {
+        q.next_from_name == name && q.next_from.len() == count
+    });
+}
+
+#[then("a Queue changed event has a track of another album next up")]
+fn event_other_album(world: &mut Calando) {
+    queue_event(world, "a track next up after the last", |q| {
+        q.next_from.is_empty() && q.next_in_queue.is_empty() && q.next_up.is_some()
+    });
+    let view = world.queue.view.clone().expect("matched");
+    let playing = view.playing.expect("a playing track");
+    let next = view.next_up.expect("matched");
+    let tracks = &world.core().tracks;
+    assert_ne!(tracks[next].album, tracks[playing].album);
+}
+
+#[then("that track plays and the rest of the library follows from \"All tracks\", shuffled")]
+fn library_follows(world: &mut Calando) {
+    let named = world.queue.view.clone().expect("matched").next_up;
+    queue_event(world, "the library", |q| q.next_from_name == "All tracks");
+    let view = world.queue.view.clone().expect("matched");
+    assert_eq!(view.playing, named);
+    assert!(view.shuffle);
+    let in_order: Vec<usize> = (0..world.core().tracks.len())
+        .filter(|n| Some(*n) != view.playing)
+        .collect();
+    assert_ne!(view.next_from, in_order);
+    let mut all = view.next_from.clone();
+    all.sort();
+    assert_eq!(all, in_order);
 }

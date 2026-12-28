@@ -54,6 +54,13 @@ pub enum Command {
         tracks: Vec<usize>,
         start: Option<usize>,
     },
+    /// Plays an album or playlist. After its last track the whole library follows, shuffled,
+    /// unless repeat is on.
+    PlayAlbum {
+        name: String,
+        tracks: Vec<usize>,
+        start: Start,
+    },
     Pause,
     /// Goes on with a paused track; with nothing playing, starts the tracks waiting in the queue.
     Resume,
@@ -238,6 +245,19 @@ pub fn read_thumbnail(art_cache: &Path, hash: &str) -> Option<(u32, u32, Vec<u8>
 
 /// The name of "Next from" when a track is played from the whole track list.
 pub const ALL_TRACKS: &str = "Tracks";
+/// The name "Next from" gets for the library that follows an album.
+pub const ALBUM_END: &str = "All tracks";
+
+/// How an album or playlist starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Start {
+    /// From its first track, in order, with nothing else queued: "Next in queue" is emptied.
+    Whole,
+    /// From any track, with shuffle turned on.
+    Shuffled,
+    /// From this track of it (from 0) on, in order.
+    At(usize),
+}
 
 /// Starts the core on its own thread. Commands go in through the handle; events come out of
 /// the receiver. Dropping the handle stops the core. The track list stored in `database` is
@@ -627,8 +647,35 @@ impl Core {
         self.queue.current().and_then(|p| self.number_of(p))
     }
 
+    /// The files of these tracks, or an error event when `first` is not among them.
+    fn list(&self, name: &str, tracks: &[usize], first: usize) -> Option<Vec<PathBuf>> {
+        let list: Option<Vec<PathBuf>> = tracks
+            .iter()
+            .map(|&n| self.tracks.get(n).map(|t| t.path.clone()))
+            .collect();
+        let list = list.filter(|list| first < list.len());
+        if list.is_none() {
+            self.send(Event::Error(format!("There is no track {first} in {name}")));
+        }
+        list
+    }
+
+    /// Moves the queue on. Where the library follows an album, all of it goes into the queue.
+    fn advance(&mut self, ended: bool) -> Option<PathBuf> {
+        let in_album = self.queue.goes_on;
+        let next = self.queue.advance(ended)?;
+        if in_album && !self.queue.goes_on {
+            let library = self.tracks.iter().map(|t| t.path.clone()).collect();
+            let first = self.number_of(&next);
+            self.queue.start(ALBUM_END.to_string(), library, first);
+        }
+        Some(next)
+    }
+
     /// Sends the queue, and tells the player what to go on with at the end of the track.
     fn send_queue(&mut self) {
+        let library = self.tracks.iter().map(|t| t.path.as_path());
+        self.queue.choose_after(library);
         self.player
             .set_next(self.queue.peek().map(Path::to_path_buf));
         let shown = |paths: &[PathBuf]| -> (Vec<usize>, Vec<usize>) {
@@ -723,16 +770,24 @@ impl Core {
                 tracks,
                 start,
             } => {
-                let list: Option<Vec<PathBuf>> = tracks
-                    .iter()
-                    .map(|&n| self.tracks.get(n).map(|t| t.path.clone()))
-                    .collect();
-                let first = start.unwrap_or(0);
-                let Some(list) = list.filter(|list| first < list.len()) else {
-                    self.send(Event::Error(format!("There is no track {first} in {name}")));
-                    return;
+                if let Some(list) = self.list(&name, &tracks, start.unwrap_or(0))
+                    && let Some(path) = self.queue.start(name, list, start)
+                {
+                    self.play(&path);
+                }
+            }
+            Command::PlayAlbum {
+                name,
+                tracks,
+                start,
+            } => {
+                let first = match start {
+                    Start::At(first) => first,
+                    Start::Whole | Start::Shuffled => 0,
                 };
-                if let Some(path) = self.queue.start(name, list, start) {
+                if let Some(list) = self.list(&name, &tracks, first)
+                    && let Some(path) = self.queue.start_album(name, list, start)
+                {
                     self.play(&path);
                 }
             }
@@ -755,13 +810,13 @@ impl Core {
                     }
                 } else if self.state == State::Stopped
                     && !self.starting
-                    && let Some(path) = self.queue.advance(false)
+                    && let Some(path) = self.advance(false)
                 {
                     self.play(&path);
                 }
             }
             Command::Next => {
-                if let Some(path) = self.queue.advance(false) {
+                if let Some(path) = self.advance(false) {
                     self.play(&path);
                 }
             }
@@ -1276,7 +1331,7 @@ impl Core {
             }
             PlayerEvent::Advanced(path) => {
                 self.skipped.clear();
-                match self.queue.advance(true) {
+                match self.advance(true) {
                     Some(next) if next == path => {
                         if let Some(number) = self.number_of(&path) {
                             self.send(Event::TrackChanged(number));
@@ -1290,7 +1345,7 @@ impl Core {
                 }
             }
             PlayerEvent::Finished => {
-                let mut next = self.queue.advance(true);
+                let mut next = self.advance(true);
                 while let Some(path) = &next
                     && self.skipped.contains(path)
                 {
@@ -1301,7 +1356,7 @@ impl Core {
                         ));
                         return;
                     }
-                    next = self.queue.advance(true);
+                    next = self.advance(true);
                 }
                 match next {
                     Some(path) => self.play(&path),

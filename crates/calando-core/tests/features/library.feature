@@ -53,7 +53,7 @@ Feature: Library database
       Then no event but Volume changed arrives within 1 s
       When I send Scan
       Then the library database exists
-      And the library database records schema version 11
+      And the library database records schema version 12
 
     Scenario: A new scan replaces the stored list
       Given the music folder is a copy of "Tape Hiss/Neon Rain" from the messy library
@@ -69,9 +69,9 @@ Feature: Library database
     Scenario: An older database is upgraded without losing data
       Given the music folder is the messy test library
       And the scan has finished
-      When the core is restarted with a test schema version 12 that adds a column
+      When the core is restarted with a test schema version 13 that adds a column
       Then a Track list changed event lists 71 tracks
-      And the library database records schema version 12
+      And the library database records schema version 13
       And the list equals the one from before the restart, every field and the order
 
   Rule: A damaged database is set aside, and one from a newer Calando is left alone
@@ -90,7 +90,7 @@ Feature: Library database
     Scenario: A database made by a newer Calando
       Given the library database records schema version 99
       And the music folder is the messy test library
-      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 11)"
+      Then an error event starts with "The library database was made by a newer Calando (schema version 99; this one knows 12)"
       And the whole error ends with "it was left as it is, and this Calando saves nothing"
       When I send Scan
       Then the list has 71 tracks

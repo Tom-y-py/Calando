@@ -1012,15 +1012,20 @@ def check_end_of_queue(app):
     if not report("Sweep part 4 (last) started", play_track(app, 4)):
         return
     next_button = lambda: button(app, "Next")  # noqa: E731
-    report("Next disabled at the end of the queue, repeat off",
-           wait_for(lambda: not enabled(next_button()), 2))
+    report("Next enabled at the end of the album: the library follows",
+           wait_for(lambda: enabled(next_button()), 2))
     focus_region(app, "Main area")
     send(app, "ctrl+r")
     report("Next enabled with repeat all", wait_for(lambda: enabled(next_button()), 2))
     send(app, "ctrl+r")
-    report("Next disabled again with repeat one", wait_for(lambda: not enabled(next_button()), 2))
+    report("Next disabled with repeat one", wait_for(lambda: not enabled(next_button()), 2))
     send(app, "ctrl+r")
     wait_for(lambda: button(app, "Repeat: off") is not None, 2)
+    atspi.do_action(next_button(), *atspi.OPERATE_ACTIONS)
+    report("Next after the last track plays another album's track, with shuffle on",
+           wait_for(lambda: button(app, "Shuffle, on") is not None
+                    and not (playing_title(app) or "Sweep").startswith("Sweep"), 3),
+           repr(playing_title(app)))
 
 
 def check_seek_keys(app):
@@ -1922,6 +1927,16 @@ def check_album_page(app):
             if title_becomes(app, f"Sweep part {n}"):
                 played.append(n)
         report("Add to queue queued the whole album in order", played == [1, 2, 3, 4], str(played))
+        atspi.do_action(add, *atspi.OPERATE_ACTIONS)
+        send(app, "alt+Left")
+        wait_for(lambda: focus_starts(app, ALBUM + ","), 3)
+        send(app, "shift+Return")
+        report("Play on the card plays the album from its first track", title_becomes(app, "Sweep part 1"))
+        atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
+        report("with nothing else in the queue: Next goes to its second track",
+               title_becomes(app, "Sweep part 2"), repr(playing_title(app)))
+        send(app, "alt+Right")
+        wait_for(lambda: album_page(app, ALBUM) is not None, 3)
     shuffle = main_button(app, "Shuffle")
     if report("the album page's Shuffle button", shuffle is not None):
         # The album plays already: only a new start puts the position back.
@@ -2245,14 +2260,9 @@ def check_now_playing_tab(app):
            repr(np_group(app)))
     report("focus lands on 'Go to album Zinc Hours'",
            wait_for(lambda: focus_name(app) == "Go to album Zinc Hours", 2), repr(focus_name(app)))
-    nothing_next = find(side_panel(app), name="Nothing next") is not None and np_next(app) is None
-    seen = np_next(app)
-    if not nothing_next:
-        send(app, "ctrl+Page_Up")
-        wait_for(lambda: panel_tab_selected(app, "Queue"), 2)
-        seen = f"{seen!r}; queue {added_rows(app)!r} / {from_heading(app)!r} {from_rows(app)[:2]!r}"
-        send(app, "ctrl+Page_Down")
-    report("nothing after a one-track album: 'Nothing next', no Next up item", nothing_next, seen)
+    report("after a one-track album Next up names a track of the library",
+           (np_next(app) or "").startswith("Next up: ") and "Zinc Hours" not in np_next(app),
+           repr(np_next(app)))
 
     # Tab order: tab bar, close, album link, Next up, Show queue, then out of the panel.
     focus_region(app, "Main area")
@@ -2355,14 +2365,21 @@ def check_now_playing_tab(app):
            np_group(app) == f"Now playing: Sweep part 1 by {ARTIST}, from {ALBUM}", repr(np_group(app)))
 
     # Playback stops with focus on the album link: focus moves to Show queue.
+    # From a search with one track: only a list that is no album or playlist still ends.
     # A 30 s track, paused, then sought to its end with Shift+Right, which leaves focus alone.
-    started = album_action(app, "Copper Sky", "Play")
+    started = False
+    if search_for(app, "copper sky"):
+        row = wait_for(lambda: find(app, roles={"list item"}, prefix="Copper Sky track, "), 3)
+        started = row is not None and atspi.do_action(row, *atspi.OPERATE_ACTIONS)
     titled = started and title_becomes(app, "Copper Sky track")
     # The title can change a moment before Play turns into Pause.
     running = titled and wait_for(lambda: player_button(app, "Pause"), 3) is not None
     playing = running and pause_now(app)
     back_to_library(app)
     open_now_tab(app)
+    report("nothing after a search with one track: 'Nothing next', no Next up item",
+           find(side_panel(app), name="Nothing next") is not None and np_next(app) is None,
+           repr(np_next(app)))
     on_link = keys_until(app, "shift+Tab", lambda n: n == "Go to album Copper Sky", 4)
     stopped = False
     if playing and on_link:

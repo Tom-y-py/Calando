@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::control::{QueuePart, Repeat};
+use crate::control::{ALBUM_END, QueuePart, Repeat, Start};
 
 /// Before this much of a track has played, Previous goes back a track; after it, Previous
 /// starts the track again.
@@ -27,6 +27,10 @@ pub struct Queue {
     /// The random seed of repeat All's next shuffled round. Fixed ahead, so the track named
     /// as next, and made ready by the player, is the one that plays.
     pub next_round: u64,
+    /// An album or playlist was started: after it the whole library plays, shuffled.
+    pub goes_on: bool,
+    /// The library track that starts it. Chosen ahead, for the reason `next_round` is.
+    pub after: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +79,8 @@ impl Queue {
         }
         self.from_name = name;
         self.from = list;
+        self.goes_on = false;
+        self.after = None;
         self.places.clear();
         self.at = Some(index.unwrap_or(0));
         self.playing = Some(Playing::FromList);
@@ -90,6 +96,45 @@ impl Queue {
             self.next_round = fastrand::u64(..);
         }
         self.current().map(Path::to_path_buf)
+    }
+
+    /// Plays an album or playlist, with the library to follow it.
+    pub fn start_album(
+        &mut self,
+        name: String,
+        list: Vec<PathBuf>,
+        start: Start,
+    ) -> Option<PathBuf> {
+        let index = match start {
+            Start::At(index) => Some(index),
+            Start::Whole | Start::Shuffled => None,
+        };
+        if index.unwrap_or(0) >= list.len() {
+            return None;
+        }
+        self.shuffle = start == Start::Shuffled;
+        if start == Start::Whole {
+            self.added.clear();
+        }
+        let first = self.start(name, list, index);
+        self.goes_on = true;
+        first
+    }
+
+    /// Chooses the library track that plays after the album, unless one is chosen that is still
+    /// there. Not one of the album's own: with no other the album is the end.
+    pub fn choose_after<'a>(&mut self, library: impl Iterator<Item = &'a Path> + Clone) {
+        if !self.goes_on {
+            return;
+        }
+        if let Some(after) = &self.after
+            && library.clone().any(|p| p == after)
+        {
+            return;
+        }
+        let album: HashSet<&Path> = self.from.iter().map(PathBuf::as_path).collect();
+        let others: Vec<&Path> = library.filter(|p| !album.contains(p)).collect();
+        self.after = fastrand::choice(others).map(Path::to_path_buf);
     }
 
     /// On shuffles the list tracks still to come; off goes on after the last list track in the
@@ -156,6 +201,12 @@ impl Queue {
             }
             self.at = Some(0);
             self.playing = Some(Playing::FromList);
+        } else if self.repeat == Repeat::Off
+            && let Some(after) = self.after.take()
+        {
+            // The core puts the rest of the library behind it.
+            self.shuffle = true;
+            return self.start(ALBUM_END.to_string(), vec![after], 0);
         } else {
             if ended {
                 self.playing = None;
@@ -186,6 +237,7 @@ impl Queue {
                 true => self.round().first().map(|&i| self.from[i].as_path()),
                 false => first(&self.from),
             })
+            .or(self.after.as_deref().filter(|_| self.repeat == Repeat::Off))
     }
 
     /// Whether playing on by itself reaches a track not in `skipped`. Meeting a skipped track
@@ -194,6 +246,7 @@ impl Queue {
         let list = match self.repeat {
             Repeat::One => return false,
             Repeat::All => &self.from[..],
+            Repeat::Off if self.after.is_some() => return true,
             Repeat::Off => self.upcoming(),
         };
         (self.added.iter().chain(list)).any(|p| !skipped.contains(p))
@@ -338,6 +391,21 @@ mod tests {
 
     fn paths(names: &str) -> Vec<PathBuf> {
         names.split(", ").map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn peek_names_the_library_track_after_an_album() {
+        let library = paths("A, B, C, D, E");
+        let mut q = Queue::default();
+        q.start_album("L".into(), paths("A, B"), Start::Whole);
+        q.choose_after(library.iter().map(PathBuf::as_path));
+        q.advance(true);
+        let peeked = q
+            .peek()
+            .map(Path::to_path_buf)
+            .expect("the library follows");
+        assert!(library[2..].contains(&peeked));
+        assert_eq!(q.advance(true), Some(peeked));
     }
 
     #[test]

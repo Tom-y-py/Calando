@@ -316,6 +316,8 @@ A tab in the right side panel.
 ```
 
 - **Two parts, as in Spotify:** "Next in queue" holds tracks added by hand (`q` or the menu); they play first, and what was added last plays next, before what was added earlier; an album added at once keeps its order (owner's choice, 2026-12-28). "Next from" holds the rest of what was started: the album, artist, playlist or search results.
+- **Play on an album, playlist or folder** plays it whole and nothing else: "Next in queue" is emptied, shuffle goes off, and it starts at track 1. Its Shuffle button plays it shuffled and keeps the queued tracks. Starting one of its tracks plays on from there to its end, in order, and also keeps them (owner's choice, 2026-12-28).
+- **After its last track** the whole library follows, shuffled, as "Next from: All tracks", with Shuffle on in the bottom bar. With repeat on, the album or track repeats instead. The first library track is never one of the album's own; an album that is the whole library just ends. Lists started from the Tracks tab or search results still end where they end.
 - **History:** hidden by default, so scrolling up by mistake never lands in it. A small "History" button at the top of the panel shows the last 50 played tracks above Now playing; only then can you scroll up into them. Clicking it again, or closing the panel, hides them.
 - **Editing:** drag to reorder, or Alt+Up and Alt+Down. Delete removes a track. "Clear" empties only the hand-added part.
 - **Shuffle and repeat** stay in the bottom bar. With shuffle on, "Next from" shows the shuffled order, so you see what is really coming.
@@ -778,7 +780,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Album page**
 
-- **Play** starts at track 1, or at any track with shuffle on. While this album is playing it turns into Pause, and its name changes with it.
+- **Play** starts at track 1 and plays the whole album in order, then the library (section 6). While this album is playing it turns into Pause, and its name changes with it. A track of it that plays from another list, such as the library, does not count: Play then starts the album.
 - **Shuffle** turns shuffle on and starts playing. Spotify's model, known to people switching.
 - **Add to queue** adds the whole album to the start of "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
 - **Track rows:** on hover the number turns into a play icon. One click selects, double-click or Enter plays. Artist names in rows link to the artist page; "Various artists" is plain text.

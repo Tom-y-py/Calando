@@ -325,9 +325,10 @@ fn restart_from_version_10(world: &mut Calando) {
         let db = rusqlite::Connection::open(&path).expect("open the database");
         db.execute_batch(
             "DROP TABLE playlist_entries; DROP TABLE playlist_nodes; 
-             ALTER TABLE tracks DROP COLUMN unscanned; PRAGMA user_version = 10;",
+             ALTER TABLE tracks DROP COLUMN unscanned;
+             ALTER TABLE queue_state DROP COLUMN goes_on; PRAGMA user_version = 10;",
         )
-        .expect("take schema step 11 back");
+        .expect("take schema steps 11 and 12 back");
     });
 }
 

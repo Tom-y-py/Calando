@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calando_core::Track;
-use calando_core::control::{self, Command, Entry, Kind, Node};
+use calando_core::control::{self, Command, Entry, Kind, Node, Start};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::adding::{NEW_PLAYLIST, TOP_LEVEL};
@@ -695,9 +695,9 @@ impl Playlists {
         let start = match row {
             Some(row) => {
                 entries.get(row)?.track?;
-                Some(entries[..row].iter().filter(|e| e.track.is_some()).count())
+                Start::At(entries[..row].iter().filter(|e| e.track.is_some()).count())
             }
-            None => None,
+            None => Start::Whole,
         };
         let tracks: Vec<usize> = entries.iter().filter_map(|e| e.track).collect();
         if tracks.is_empty() {
@@ -708,7 +708,7 @@ impl Playlists {
         if self.playing_from == name {
             self.playing = Some(id);
         }
-        Some(Command::PlayList {
+        Some(Command::PlayAlbum {
             name,
             tracks,
             start,

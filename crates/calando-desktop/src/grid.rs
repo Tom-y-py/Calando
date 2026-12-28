@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use calando_core::Track;
-use calando_core::control::{self, Album, Command, Sort};
+use calando_core::control::{self, Album, Command, Sort, Start};
 use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::art::{Cache, Loaded, Loader};
@@ -484,9 +484,9 @@ impl Grid {
 }
 
 pub fn play_album(album: &Album) -> Option<Command> {
-    Some(Command::PlayList {
+    Some(Command::PlayAlbum {
         name: album.title.clone(),
         tracks: album.tracks.clone(),
-        start: None,
+        start: Start::Whole,
     })
 }
