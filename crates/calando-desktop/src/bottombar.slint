@@ -154,6 +154,8 @@ component SeekBar inherits HorizontalLayout {
         if bar.hovered && !bar.dragging: Tip {
             x: clamp(bar.pointer-x - self.width / 2, 0, bar.width - self.width);
             y: -self.height - Theme.s0;
+            width: self.preferred-width;
+            height: self.preferred-height;
             text: Format.time(bar.pointer-x / max(bar.width, 1px) * root.length);
         }
     }
