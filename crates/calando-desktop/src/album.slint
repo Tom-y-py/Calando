@@ -95,6 +95,8 @@ component TrackRowItem inherits Rectangle {
         }
         Text {
             horizontal-stretch: 2;
+            min-width: 0;
+            preferred-width: 0;
             text: root.track.title;
             color: root.ink;
             font-weight: root.track.playing ? 700 : 400;
@@ -104,6 +106,8 @@ component TrackRowItem inherits Rectangle {
         }
         if root.show-artist: Text {
             horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
             text: root.track.artist;
             color: root.track.missing ? Theme.faint : Theme.muted;
             vertical-alignment: center;
@@ -111,7 +115,7 @@ component TrackRowItem inherits Rectangle {
             accessible-role: none;
         }
         Text {
-            min-width: 64px;
+            width: 80px;
             text: root.track.missing ? "file missing" : root.track.time;
             color: root.track.missing ? Theme.faint : Theme.muted;
             font-size: root.track.missing ? Theme.font-small : Theme.font-body;
@@ -503,6 +507,8 @@ export component AlbumPage inherits Rectangle {
                     }
                     Text {
                         horizontal-stretch: 2;
+                        min-width: 0;
+                        preferred-width: 0;
                         text: "Title";
                         color: Theme.muted;
                         font-size: Theme.font-small;
@@ -511,6 +517,8 @@ export component AlbumPage inherits Rectangle {
                     }
                     if root.show-artist: Text {
                         horizontal-stretch: 1;
+                        min-width: 0;
+                        preferred-width: 0;
                         text: "Artist";
                         color: Theme.muted;
                         font-size: Theme.font-small;
@@ -518,7 +526,7 @@ export component AlbumPage inherits Rectangle {
                         accessible-role: none;
                     }
                     Text {
-                        min-width: 64px;
+                        width: 80px;
                         text: "Time";
                         color: Theme.muted;
                         font-size: Theme.font-small;
