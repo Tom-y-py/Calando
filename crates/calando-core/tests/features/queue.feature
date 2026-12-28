@@ -50,9 +50,11 @@ Feature: The queue
       When the track ends
       Then the queue plays X
 
-    Scenario: Adding more puts them after the ones already added
-      When I add Z to the queue
-      Then next in queue is X, Y, Z
+    Scenario: Adding more puts them before the ones already added, in their own order
+      When I add Z, W to the queue
+      Then next in queue is Z, W, X, Y
+      When I press Next
+      Then the queue plays Z
 
   Rule: The queue can be edited
 

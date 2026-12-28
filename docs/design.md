@@ -315,7 +315,7 @@ A tab in the right side panel.
 +------------------------+
 ```
 
-- **Two parts, as in Spotify:** "Next in queue" holds tracks added by hand (`q` or the menu); they play first. "Next from" holds the rest of what was started: the album, artist, playlist or search results.
+- **Two parts, as in Spotify:** "Next in queue" holds tracks added by hand (`q` or the menu); they play first, and what was added last plays next, before what was added earlier; an album added at once keeps its order (owner's choice, 2026-12-28). "Next from" holds the rest of what was started: the album, artist, playlist or search results.
 - **History:** hidden by default, so scrolling up by mistake never lands in it. A small "History" button at the top of the panel shows the last 50 played tracks above Now playing; only then can you scroll up into them. Clicking it again, or closing the panel, hides them.
 - **Editing:** drag to reorder, or Alt+Up and Alt+Down. Delete removes a track. "Clear" empties only the hand-added part.
 - **Shuffle and repeat** stay in the bottom bar. With shuffle on, "Next from" shows the shuffled order, so you see what is really coming.
@@ -583,7 +583,7 @@ Pass 2, decided 2026-12-24. This is the list `?` shows. Key bindings live in `[k
 | `go_home` | Alt+Home | Home page |
 | `focus_search` | `/`, Ctrl+L, Ctrl+F | Jump to the search field |
 | `toggle_side_panel` | F9 | Open or close the side panel |
-| `add_to_queue` | `q` | Add the focused track or album to the queue |
+| `add_to_queue` | `q` | Add the focused track or album to the queue, to play next |
 | `info` | Ctrl+I | Album info or Track info for the focused item |
 | `remove` | Delete | Remove from the queue or a playlist |
 | `move_up` | Alt+Up | Move up in the queue or a playlist |
@@ -779,7 +779,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 - **Play** starts at track 1, following the shuffle setting. While this album is playing it turns into Pause, and its name changes with it.
 - **Shuffle** turns shuffle on and starts playing. Spotify's model, known to people switching.
-- **Add to queue** adds the whole album to "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
+- **Add to queue** adds the whole album to the start of "Next in queue"; the status strip confirms "Added 32 tracks to queue" (10-second message).
 - **Track rows:** on hover the number turns into a play icon. One click selects, double-click or Enter plays. Artist names in rows link to the artist page; "Various artists" is plain text.
 - **Missing file:** the row is in muted text, marked "file missing" and cannot be played, as in playlists.
 - **Screen reader, track row:** "2, Don't You (Forget About Me), Simple Minds, 4 minutes 23, playing".

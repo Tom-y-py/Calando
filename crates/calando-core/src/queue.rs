@@ -67,8 +67,9 @@ impl Queue {
         self.current().map(Path::to_path_buf)
     }
 
+    /// Added tracks play next, before the ones added earlier, in the order given.
     pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        self.added.extend(paths);
+        self.added.splice(0..0, paths);
     }
 
     /// The track after this one, or none at the end of the queue. `ended` is true when the

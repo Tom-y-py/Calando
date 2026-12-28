@@ -1262,7 +1262,7 @@ def queue_set_up(app):
         send(app, "Tab")
     if not wait_for(lambda: focus_starts(app, "1, Sweep part 1,"), 2):
         return False
-    for key in ("Down", "q", "Down", "q", "Down", "q", "Home", "q"):
+    for key in ("q", "End", "q", "Up", "q", "Up", "q"):
         send(app, key)
     if not wait_for(lambda: [title_of(n) for n in added_rows(app)]
                     == ["Sweep part 2", "Sweep part 3", "Sweep part 4", "Sweep part 1"], 3):
@@ -1524,9 +1524,9 @@ def check_queue(app):
            f"{focus_name(app)!r}, {from_count(app)}")
 
     # The track moving on keeps focus on the same hand-added track.
-    if album_row(app, 3):
+    if album_row(app, 4):
         send(app, "q")
-        send(app, "Down")
+        send(app, "Up")
         send(app, "q")
     added = wait_for(lambda: [title_of(n) for n in added_rows(app)] == ["Sweep part 3", "Sweep part 4"], 3)
     focus_panel_start(app)
@@ -2202,8 +2202,8 @@ def check_now_playing_tab(app):
 
     # Tab order: tab bar, close, album link, Next up, Show queue, then out of the panel.
     focus_region(app, "Main area")
-    album_action(app, "Amber Road", "Add to queue")
     album_action(app, "Quiet Field", "Add to queue")
+    album_action(app, "Amber Road", "Add to queue")
     back_to_library(app)
     report("Next up names the first hand-added track",
            wait_for(lambda: np_next(app) == "Next up: Amber Road track, Echo Birch", 3), repr(np_next(app)))
