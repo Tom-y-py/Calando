@@ -29,7 +29,7 @@ Order and reasons: `docs/exploration.md`, "Phase 2 order".
 ## Phase 3: First version (desktop)
 Steps and order: `docs/build-plan.md`.
 - [x] Milestone 0: groundwork (2026-12-25)
-- [x] Milestone 1: thin version (2026-12-25). Pending: the owner's hand check on real music (done on the messy test library; no music on this machine yet)
+- [x] Milestone 1: thin version (2026-12-25). The owner's check on real music passed (2026-12-28)
 - [x] Core: library from watched folders, tags, database (milestone 2, 2026-12-25)
 - [x] Playback: lossless and compressed files, gapless (milestone 3, 2026-12-26)
 - [x] Album view, search, queue, now playing (milestone 4, 2026-12-28)
