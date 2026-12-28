@@ -10,6 +10,7 @@ import ctypes
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -54,9 +55,14 @@ class VirtualOutputs:
         return self
 
     def __exit__(self, *exc):
-        pactl("set-default-sink", self.default)
-        for module in self.modules:
-            pactl("unload-module", module)
+        # The old default can be gone by now: an HDMI output leaves when the screen sleeps.
+        try:
+            pactl("set-default-sink", self.default)
+        except subprocess.CalledProcessError:
+            print(f"NOTE  the default sound output {self.default} is gone, so it was not set back", file=sys.stderr)
+        finally:
+            for module in self.modules:
+                pactl("unload-module", module)
 
 
 class Recorder:
