@@ -1,6 +1,7 @@
 mod adding;
 mod album;
 mod art;
+mod files;
 mod grid;
 mod history;
 mod info;
@@ -117,6 +118,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     queue_callbacks(&app, &core);
     playlist_callbacks(&app, &core);
+    files::callbacks(&app, &core);
     adding::connect(&app, &core);
 
     let c = core.clone();
@@ -1336,6 +1338,21 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     if !app.get_dialog_open() && !app.get_confirm_open() {
                         rename_playlist(&app, id);
                     }
+                }),
+                Event::PlaylistsImported { made, failed } => Box::new(move |app| {
+                    if let Some(last) = made.last()
+                        && !app.get_dialog_open()
+                        && !app.get_confirm_open()
+                    {
+                        open(&app, Page::Playlist(last.id));
+                    }
+                    for why in &failed {
+                        eprintln!("calando: {why}");
+                    }
+                    say(&app, files::imported_text(&made, &failed));
+                }),
+                Event::PlaylistExported { name, tracks } => Box::new(move |app| {
+                    say(&app, files::exported_text(&name, tracks));
                 }),
                 Event::RecentSearches(list) => Box::new(move |app| {
                     let items: Vec<slint::SharedString> =

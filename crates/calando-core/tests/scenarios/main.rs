@@ -9,6 +9,7 @@ mod config;
 mod errors;
 mod grouping;
 mod library;
+mod m3u;
 mod playback;
 mod playlists;
 mod problems;

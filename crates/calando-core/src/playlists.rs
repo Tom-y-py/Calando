@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::library::{now_ms, path_bytes, path_from_bytes};
+use crate::m3u::{ByName, Listed};
 use crate::scan::Track;
 
 /// A playlist or a folder of the sidebar's tree, as in `docs/design.md` section 8.
@@ -221,17 +222,94 @@ pub(crate) fn move_node(t: &Transaction, node: i64, to: Option<i64>, place: usiz
 /// Adds tracks to the end of a playlist.
 pub(crate) fn add(t: &Transaction, playlist: i64, tracks: &Chosen) -> Edit<()> {
     check_playlist(t, playlist)?;
+    let rows: Vec<i64> = (tracks.paths.iter())
+        .map(|path| track_id(t, path, tracks))
+        .collect::<Edit<_>>()?;
+    Ok(add_rows(t, playlist, &rows)?)
+}
+
+/// Puts rows of `tracks` at the end of a playlist.
+fn add_rows(t: &Transaction, playlist: i64, rows: &[i64]) -> rusqlite::Result<()> {
     let end = entry_ids(t, playlist)?.len();
     let now = now_ms();
-    for (place, track) in (end..).zip(tracks.paths) {
-        let id = track_id(t, track, tracks)?;
-        t.execute(
-            "INSERT INTO playlist_entries (playlist, place, track_id, added_ms)
-             VALUES (?, ?, ?, ?)",
-            params![playlist, place as i64, id, now],
-        )?;
+    let mut add = t.prepare(
+        "INSERT INTO playlist_entries (playlist, place, track_id, added_ms) VALUES (?, ?, ?, ?)",
+    )?;
+    for (place, id) in (end..).zip(rows) {
+        add.execute(params![playlist, place as i64, id, now])?;
     }
     Ok(())
+}
+
+/// Makes a playlist of what a file lists. An entry stands for the library track at its path;
+/// or for the missing file that was there; or for the only track with its file name; or else it
+/// stays as a missing file. Gives the playlist's id, its name ("Mix (2)" when there is a "Mix"
+/// already) and how many entries are library tracks.
+pub(crate) fn import(
+    t: &Transaction,
+    name: &str,
+    folder: Option<i64>,
+    entries: &[Listed],
+    list: &[Track],
+    numbers: &HashMap<PathBuf, usize>,
+) -> Edit<(i64, String, usize)> {
+    let name = named(name)?;
+    let taken: HashSet<String> = t
+        .prepare("SELECT name FROM playlist_nodes")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let numbered = (2..).map(|n| format!("{name} ({n})"));
+    let free = std::iter::once(name.to_string())
+        .chain(numbered)
+        .find(|name| !taken.contains(name))
+        .unwrap_or_default();
+    let none = Chosen {
+        paths: &[],
+        list: &[],
+        numbers: &HashMap::new(),
+    };
+    let id = create(t, false, &free, folder, &none)?;
+    let by_name = ByName::new(list);
+    let mut found = 0;
+    let mut rows = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut track = entry.at_path(|path| numbers.get(path).copied());
+        if track.is_none() {
+            let mut gone = None;
+            for path in entry.paths() {
+                gone = gone.or(scanned_row(t, path)?);
+            }
+            if let Some(row) = gone {
+                rows.push(row);
+                continue;
+            }
+            track = by_name.track(entry);
+        }
+        rows.push(match track.and_then(|n| list.get(n)) {
+            Some(track) => {
+                found += 1;
+                let seen = Some(now_ms());
+                track_row(
+                    t,
+                    &track.path,
+                    &track.title,
+                    &track.artists,
+                    track.length,
+                    seen,
+                )?
+            }
+            None => track_row(
+                t,
+                entry.best_path(),
+                &entry.title,
+                entry.artist.as_slice(),
+                entry.length,
+                None,
+            )?,
+        });
+    }
+    add_rows(t, id, &rows)?;
+    Ok((id, free, found))
 }
 
 /// Removes entries by id. None if the playlist holds none of them.
@@ -343,39 +421,67 @@ fn set_entries(t: &Transaction, ids: &[i64]) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The track's row. A scan that could not open every music folder stores nothing, so there may
-/// be none yet: then it gets one marked `unscanned`, which the next stored scan fills in or, for
-/// a moved file, replaces with the row the file had.
+/// The row of a file that a scan has seen, also when it is gone now.
+fn scanned_row(t: &Transaction, path: &Path) -> rusqlite::Result<Option<i64>> {
+    t.prepare_cached("SELECT id FROM tracks WHERE path = ? AND NOT unscanned")?
+        .query_row([path_bytes(path)], |row| row.get(0))
+        .optional()
+}
+
+fn known_row(t: &Transaction, path: &Path) -> rusqlite::Result<Option<i64>> {
+    t.prepare_cached("SELECT id FROM tracks WHERE path = ?")?
+        .query_row([path_bytes(path)], |row| row.get(0))
+        .optional()
+}
+
 fn track_id(t: &Transaction, path: &Path, chosen: &Chosen) -> Edit<i64> {
-    let known = t
-        .query_row(
-            "SELECT id FROM tracks WHERE path = ?",
-            [path_bytes(path)],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = known {
+    if let Some(id) = known_row(t, path)? {
         return Ok(id);
     }
     let Some(track) = chosen.numbers.get(path).and_then(|&n| chosen.list.get(n)) else {
         return Err(Refused::Because("That track is no longer in the library"));
     };
-    let id = t.query_row(
+    Ok(track_row(
+        t,
+        path,
+        &track.title,
+        &track.artists,
+        track.length,
+        Some(now_ms()),
+    )?)
+}
+
+/// The track's row. A scan that could not open every music folder stores nothing, and an
+/// imported playlist can name any file, so there may be none yet: then it gets one marked
+/// `unscanned`, which the next stored scan that finds the file fills in or, for a moved file,
+/// replaces with the row the file had. `first_seen` is none for a file that was never seen.
+fn track_row(
+    t: &Transaction,
+    path: &Path,
+    title: &str,
+    artists: &[String],
+    length: Duration,
+    first_seen: Option<i64>,
+) -> rusqlite::Result<i64> {
+    if let Some(id) = known_row(t, path)? {
+        return Ok(id);
+    }
+    let mut add = t.prepare_cached(
         "INSERT INTO tracks (path, title, length_ns, first_seen_ms, unscanned)
          VALUES (?, ?, ?, ?, 1) RETURNING id",
+    )?;
+    let id = add.query_row(
         params![
             path_bytes(path),
-            track.title,
-            track.length.as_nanos() as i64,
-            now_ms(),
+            title,
+            length.as_nanos() as i64,
+            first_seen
         ],
         |row| row.get(0),
     )?;
-    for (position, name) in track.artists.iter().enumerate() {
-        t.execute(
-            "INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)",
-            params![id, position as i64, name],
-        )?;
+    for (position, name) in artists.iter().enumerate() {
+        t.prepare_cached("INSERT INTO track_artists (track_id, position, name) VALUES (?, ?, ?)")?
+            .execute(params![id, position as i64, name])?;
     }
     Ok(id)
 }

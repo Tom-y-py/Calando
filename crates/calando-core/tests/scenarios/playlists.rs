@@ -18,6 +18,7 @@ pub(crate) struct PlaylistTest {
     /// The tree before the last command, and each entry's date by playlist.
     before: Arc<Vec<Node>>,
     dates: Vec<i64>,
+    pub(crate) noted_ms: i64,
     last: Arc<Vec<Node>>,
     /// The error the last command got instead of a change.
     refused: Option<String>,
@@ -34,7 +35,7 @@ fn titles(text: &str) -> Vec<String> {
     parts.map(str::to_string).collect()
 }
 
-fn entries(node: &Node) -> &[Entry] {
+pub(crate) fn entries(node: &Node) -> &[Entry] {
     match &node.kind {
         Kind::Playlist(entries) => entries,
         Kind::Folder => panic!("{} is a folder", node.name),
@@ -43,7 +44,7 @@ fn entries(node: &Node) -> &[Entry] {
 
 impl Calando {
     /// Sends a command and waits until it is answered, by the changed playlists or an error.
-    fn edit(&mut self, command: Command) {
+    pub(crate) fn edit(&mut self, command: Command) {
         self.playlists.before = self.core().playlists.clone();
         self.core().handle.send(command);
         // Commands are answered in order: what comes before this volume answers the edit.
@@ -75,11 +76,11 @@ impl Calando {
         self.playlists.made = made;
     }
 
-    fn id(&self, name: &str) -> i64 {
+    pub(crate) fn id(&self, name: &str) -> i64 {
         self.playlists.ids[name]
     }
 
-    fn node(&mut self, name: &str) -> Node {
+    pub(crate) fn node(&mut self, name: &str) -> Node {
         let nodes = self.core().playlists.clone();
         let mut found = nodes.iter().filter(|n| n.name == name);
         let node = found

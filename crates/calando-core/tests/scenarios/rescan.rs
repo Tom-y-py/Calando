@@ -265,7 +265,7 @@ fn hold_before_thumbnails(world: &mut Calando) {
 }
 
 #[given(expr = "the scan will be held after {int} files")]
-fn hold_scan(world: &mut Calando, after: usize) {
+pub(crate) fn hold_scan(world: &mut Calando, after: usize) {
     let hold = ScanHold {
         after,
         held: Arc::new(AtomicBool::new(false)),
@@ -366,7 +366,7 @@ fn add_folder_copy(world: &mut Calando, sub: String, name: String) {
 }
 
 #[when("the scan is held")]
-fn scan_is_held(world: &mut Calando) {
+pub(crate) fn scan_is_held(world: &mut Calando) {
     let held = world.hold.clone().expect("a hold was set").held;
     let until = Instant::now() + Duration::from_secs(30);
     while !held.load(Ordering::Relaxed) {

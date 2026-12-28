@@ -3177,6 +3177,97 @@ def check_folders(app):
            wait_for(lambda: "Work" not in order(), 3) and "picked" in order(), str(order()))
 
 
+def file_window(title):
+    """The desktop's own file window; it belongs to another program, the desktop portal."""
+    desktop = Atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        program = desktop.get_child_at_index(i)
+        for n in range(program.get_child_count() if program else 0):
+            window = program.get_child_at_index(n)
+            if window and (window.get_name() or "") == title and atspi.showing(window):
+                return window
+    return None
+
+
+def file_window_opens(step, title):
+    active = lambda: has(file_window(title), Atspi.StateType.ACTIVE) if file_window(title) else False
+    return report(step, wait_for(active, 10))
+
+
+def file_window_key(title, key):
+    """Sends a key to the file window only while it is the active window."""
+    window = file_window(title)
+    if window is None or not has(window, Atspi.StateType.ACTIVE):
+        raise NotActive(f"{key} in the file window")
+    xtest.key(key)
+    time.sleep(0.05)
+
+
+def choose_file(title, path):
+    """Types a full path into the file window, which its name field or "/" takes, and Enter."""
+    names = {"/": "slash", ".": "period", "-": "minus", "_": "underscore"}
+    for ch in str(path):
+        file_window_key(title, names.get(ch, ch))
+    time.sleep(0.5)
+    file_window_key(title, "Return")
+
+
+def check_m3u(app, music):
+    """Export and import through the desktop's file window (docs/design.md section 8)."""
+    says = lambda text: wait_for(lambda: find(app, name=text), 5) is not None
+    active = lambda: wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+    file = music / "trip.m3u8"
+    to_tree(app, "picked, playlist")
+    send(app, "Menu")
+    keys_until(app, "Down", lambda n: n == "Export as .m3u", 6)
+    focus_becomes(app, "the playlist's menu has Export as .m3u", "Export as .m3u")
+    send(app, "Return")
+    if not file_window_opens("it opens the desktop's file window", "Export picked"):
+        return
+    names = [atspi.label_text(a) for a in atspi.find_all(file_window("Export picked"), roles={"text"})]
+    report("which offers the playlist's name", "picked.m3u8" in names, str(names))
+    file_window_key("Export picked", "Escape")
+    report("Escape closes it", wait_for(lambda: file_window("Export picked") is None, 5))
+    report("and Calando is the active window again", active())
+    to_tree(app, "picked, playlist")
+    send(app, "Return")
+    wait_for(lambda: playlist_page(app, "picked"), 3)
+    atspi.do_action(find(landmark(app, "Main area"), roles=BUTTON, name="Playlist menu"), *atspi.OPERATE_ACTIONS)
+    keys_until(app, "Down", lambda n: n == "Export as .m3u", 6)
+    send(app, "Return")
+    if not file_window_opens("the page's own menu opens it too", "Export picked"):
+        return
+    # The window selects the name without its ".m3u8": all of it goes.
+    file_window_key("Export picked", "ctrl+a")
+    choose_file("Export picked", file)
+    report("the status strip says 'Exported picked, 4 tracks'", says("Exported picked, 4 tracks"))
+    lines = file.read_text().splitlines() if file.exists() else []
+    paths = [line for line in lines if not line.startswith("#")]
+    report("the file lists its 4 tracks by paths inside the music folder",
+           len(paths) == 4 and all((music / line).is_file() for line in paths),
+           f"{lines[:4]}, files {[f.name for f in music.glob('*.m3u*')]}")
+
+    file.write_text("\n".join(["/elsewhere/gone.mp3", *paths, "http://radio.example/stream"]))
+    active()
+    to_tree(app, "gym, folder")
+    atspi.do_action(button(app, "New playlist or folder"), *atspi.OPERATE_ACTIONS)
+    focus_becomes(app, "[+] opens for the import", "New playlist")
+    send(app, "Up")
+    focus_becomes(app, "Import .m3u... is its last item", "Import .m3u...")
+    send(app, "Return")
+    if not file_window_opens("it opens the file window", "Import .m3u"):
+        return
+    choose_file("Import .m3u", file)
+    text = "Imported trip: 4 of 5 tracks found, 1 missing, 1 web address skipped"
+    report(f"the status strip says '{text}'", says(text),
+           repr([a.get_name() for a in atspi.find_all(app, prefix="Imported ")]))
+    report("and the new playlist's page is open", wait_for(lambda: playlist_page(app, "trip"), 3) is not None)
+    tree_has(app, "it is in the folder that had focus", "gym, folder, expanded, 1 playlist")
+    report("the entry without a file stays as the first row",
+           wait_for(lambda: find(app, prefix="1, gone, file missing"), 3) is not None, str(playlist_rows(app)))
+    report("Calando is the active window after the import", active())
+
+
 def run_playlists(home, env):
     """A second Calando, with playlists in its database."""
     home = Path(home) / "playlists"
@@ -3207,6 +3298,7 @@ def run_playlists(home, env):
                     check_narrow_tree(app, window)
                 check_adding(app)
                 check_folders(app)
+                check_m3u(app, music)
             check_quit(app, proc)
         except NotActive as e:
             report(f"Calando's window lost focus before {e}; no key sent", False)

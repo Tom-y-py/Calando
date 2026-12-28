@@ -13,6 +13,7 @@ use crate::art;
 use crate::config::Config;
 use crate::gain;
 use crate::library::{Database, Stored};
+use crate::m3u;
 use crate::player::{FileProblem, Player, PlayerEvent};
 use crate::playlists::{self, Chosen, Refused, Removed};
 use crate::problems::{self, Found, Key, Problem};
@@ -138,6 +139,16 @@ pub enum Command {
         entry: i64,
         to: usize,
     },
+    /// Makes a playlist of each .m3u file, at the end of a folder or of the top level.
+    ImportPlaylists {
+        files: Vec<PathBuf>,
+        folder: Option<i64>,
+    },
+    /// Writes a playlist to an .m3u file, over one that is there.
+    ExportPlaylist {
+        playlist: i64,
+        file: PathBuf,
+    },
     /// Acts as if no audio output were left (`false`) or one had come back.
     #[cfg(feature = "test-internals")]
     PretendOutput(bool),
@@ -176,6 +187,16 @@ pub enum Event {
     PlaylistsChanged(Arc<Vec<Node>>),
     /// The id of the playlist or folder just made; its Playlists changed came before.
     PlaylistMade(i64),
+    /// The .m3u files that became playlists, whose Playlists changed came before, and what went
+    /// wrong with the others. When none did, each gives an Error instead.
+    PlaylistsImported {
+        made: Vec<Imported>,
+        failed: Vec<String>,
+    },
+    PlaylistExported {
+        name: String,
+        tracks: usize,
+    },
     Error(String),
 }
 
@@ -247,6 +268,19 @@ pub fn read_thumbnail(art_cache: &Path, hash: &str) -> Option<(u32, u32, Vec<u8>
 pub const ALL_TRACKS: &str = "Tracks";
 /// The name "Next from" gets for the library that follows an album.
 pub const ALBUM_END: &str = "All tracks";
+
+/// What came of an .m3u file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    pub id: i64,
+    pub name: String,
+    /// Entries that are library tracks.
+    pub found: usize,
+    /// Entries kept as missing files.
+    pub missing: usize,
+    /// Web addresses, which were skipped.
+    pub addresses: usize,
+}
 
 /// How an album or playlist starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -955,6 +989,23 @@ impl Core {
             } => {
                 self.edit_playlists(|t| playlists::move_entry(t, playlist, entry, to));
             }
+            Command::ImportPlaylists { files, folder } => {
+                let (mut made, mut failed) = (Vec::new(), Vec::new());
+                for file in &files {
+                    match self.import_playlist(file, folder) {
+                        Ok(imported) => made.push(imported),
+                        Err(why) => failed.push(why),
+                    }
+                }
+                if made.is_empty() {
+                    for why in failed {
+                        self.send(Event::Error(why));
+                    }
+                } else {
+                    self.send(Event::PlaylistsImported { made, failed });
+                }
+            }
+            Command::ExportPlaylist { playlist, file } => self.export_playlist(playlist, &file),
         }
     }
 
@@ -971,21 +1022,68 @@ impl Core {
         }
     }
 
+    fn import_playlist(&mut self, file: &Path, folder: Option<i64>) -> Result<Imported, String> {
+        let shown = file.file_name().unwrap_or(file.as_os_str());
+        let failed = |why| format!("Could not import {}: {why}", shown.to_string_lossy());
+        // A list that lacks tracks would match the wrong ones by file name, or none.
+        if !self.list_complete || (self.scanning && self.tracks.is_empty()) {
+            return Err(failed("wait until the library is scanned".to_string()));
+        }
+        let list = m3u::read(file).map_err(failed)?;
+        let (tracks, numbers) = (self.tracks.clone(), self.numbers.clone());
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        let (id, name, found) = self
+            .try_edit_playlists(|t| {
+                playlists::import(t, &name, folder, &list.entries, &tracks, &numbers)
+            })
+            .map_err(failed)?;
+        Ok(Imported {
+            id,
+            name,
+            found,
+            missing: list.entries.len() - found,
+            addresses: list.addresses,
+        })
+    }
+
+    fn export_playlist(&mut self, playlist: i64, file: &Path) {
+        let node = self.playlists.iter().find(|n| n.id == playlist);
+        let Some((name, Kind::Playlist(entries))) = node.map(|n| (n.name.clone(), &n.kind)) else {
+            self.send(Event::Error("That playlist no longer exists".to_string()));
+            return;
+        };
+        let tracks = entries.len();
+        let text = m3u::text(entries, file, &self.music_folders);
+        self.send(match std::fs::write(file, text) {
+            Ok(()) => Event::PlaylistExported { name, tracks },
+            Err(e) => Event::Error(format!(
+                "Could not export {name} to {}: {e}",
+                file.display()
+            )),
+        });
+    }
+
     /// Shown only once stored, as ignored problems are.
     fn edit_playlists<T>(
         &mut self,
         edit: impl FnOnce(&Transaction) -> Result<T, Refused>,
     ) -> Option<T> {
-        match self.database.edit_playlists(edit) {
-            Ok((nodes, given)) => {
-                self.set_playlists(nodes);
-                Some(given)
-            }
+        match self.try_edit_playlists(edit) {
+            Ok(given) => Some(given),
             Err(message) => {
                 self.send(Event::Error(message));
                 None
             }
         }
+    }
+
+    fn try_edit_playlists<T>(
+        &mut self,
+        edit: impl FnOnce(&Transaction) -> Result<T, Refused>,
+    ) -> Result<T, String> {
+        let (nodes, given) = self.database.edit_playlists(edit)?;
+        self.set_playlists(nodes);
+        Ok(given)
     }
 
     /// Sends the playlists when they differ from the last ones sent.

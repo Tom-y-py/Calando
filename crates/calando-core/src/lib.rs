@@ -23,6 +23,7 @@ mod gain;
 pub mod library;
 #[cfg(not(feature = "test-internals"))]
 mod library;
+mod m3u;
 #[cfg(feature = "test-internals")]
 pub mod player;
 #[cfg(not(feature = "test-internals"))]

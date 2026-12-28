@@ -835,7 +835,12 @@ fn write_tracks(
                 let mut row = values(track, i);
                 row.push(Value::Integer(id));
                 ids[i] = Some(take_over.query_row(params_from_iter(row), row_id)?);
-                t.execute("UPDATE tracks SET unscanned = 0 WHERE id = ?", [id])?;
+                // An imported playlist names files that no scan has seen, so without a date.
+                t.execute(
+                    "UPDATE tracks SET unscanned = 0, first_seen_ms = coalesce(first_seen_ms, ?)
+                     WHERE id = ?",
+                    [now, id],
+                )?;
             }
         }
 

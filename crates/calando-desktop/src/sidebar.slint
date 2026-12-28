@@ -183,6 +183,7 @@ export component PlaylistTree inherits Rectangle {
     callback delete(int);
     // The playlist or folder, and where in the window to ask for the folder.
     callback move-to-folder(int, length, length);
+    callback export(int);
     // It was dropped at a line: 0 before it, 1 into it, 2 after it. A line past the last is the
     // end of the top level.
     callback move-node(int, int, int);
@@ -455,7 +456,26 @@ export component PlaylistTree inherits Rectangle {
                         root.move-to-folder(root.rows[root.menu-row].id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
                     }
                     cancelled => { menu.close(); }
-                    moved(step) => { if step > 0 { item-delete.focus-it(); } else { item-rename.focus-it(); } }
+                    moved(step) => {
+                        if step < 0 {
+                            item-rename.focus-it();
+                        } else if root.rows[root.menu-row].folder {
+                            item-delete.focus-it();
+                        } else {
+                            item-export.focus-it();
+                        }
+                    }
+                }
+                item-export := MenuItem {
+                    visible: !root.rows[root.menu-row].folder;
+                    text: "Export as .m3u";
+                    first: false;
+                    activated => {
+                        menu.close();
+                        root.export(root.rows[root.menu-row].id);
+                    }
+                    cancelled => { menu.close(); }
+                    moved(step) => { if step > 0 { item-delete.focus-it(); } else { item-move.focus-it(); } }
                 }
                 item-delete := MenuItem {
                     text: root.rows[root.menu-row].folder ? "Delete folder" : "Delete playlist";
@@ -469,8 +489,10 @@ export component PlaylistTree inherits Rectangle {
                     moved(step) => {
                         if step > 0 {
                             item-play.focus-it();
-                        } else {
+                        } else if root.rows[root.menu-row].folder {
                             item-move.focus-it();
+                        } else {
+                            item-export.focus-it();
                         }
                     }
                 }

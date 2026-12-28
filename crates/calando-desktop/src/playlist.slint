@@ -254,6 +254,7 @@ export component PlaylistPage inherits Rectangle {
     callback delete;
     // At this place in the window.
     callback move-to-folder(length, length);
+    callback export;
     callback play-track(int);
     callback add-track(int);
     callback track-info(int);
@@ -853,7 +854,17 @@ export component PlaylistPage inherits Rectangle {
                         root.move-to-folder(more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
                     }
                     cancelled => { page-menu.close(); }
-                    moved(step) => { if step > 0 { page-delete.focus-it(); } else { page-rename.focus-it(); } }
+                    moved(step) => { if step > 0 { page-export.focus-it(); } else { page-rename.focus-it(); } }
+                }
+                page-export := MenuItem {
+                    text: "Export as .m3u";
+                    first: false;
+                    activated => {
+                        page-menu.close();
+                        root.export();
+                    }
+                    cancelled => { page-menu.close(); }
+                    moved(step) => { if step > 0 { page-delete.focus-it(); } else { page-move.focus-it(); } }
                 }
                 page-delete := MenuItem {
                     text: "Delete playlist";
@@ -867,7 +878,7 @@ export component PlaylistPage inherits Rectangle {
                         if step > 0 {
                             page-add.focus-it();
                         } else {
-                            page-move.focus-it();
+                            page-export.focus-it();
                         }
                     }
                 }

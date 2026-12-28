@@ -166,6 +166,8 @@ export component AppWindow inherits Window {
     callback message-do;
     callback new-playlist;
     callback new-folder;
+    callback import-playlists;
+    callback export-playlist(int);
     callback shuffle-playlist(int);
     // Where in the window to ask for the folder.
     callback move-to-folder(int, length, length);
@@ -986,7 +988,8 @@ export component AppWindow inherits Window {
                     root.move-to-folder(id, x, y);
                     root.tree-asked = false;
                 }
-                            move-node(id, line, part) => { root.move-node(id, line, part); }
+                            export(id) => { root.export-playlist(id); }
+                move-node(id, line, part) => { root.move-node(id, line, part); }
                             focused => { root.side-item = 3; }
                             leave-up => { root.side-above(); }
                         }
@@ -1082,6 +1085,7 @@ export component AppWindow inherits Window {
                         rename(id, name) => { root.playlist-renamed(id, name); }
                         delete => { root.delete-playlist(root.playlist-id); }
                         move-to-folder(x, y) => { root.move-to-folder(root.playlist-id, x, y); }
+                        export => { root.export-playlist(root.playlist-id); }
                         play-track(i) => { root.playlist-play-track(i); }
                         add-track(i) => { root.playlist-add-track(i); }
                         track-info(i) => { root.playlist-track-info(i); }
@@ -1296,6 +1300,7 @@ export component AppWindow inherits Window {
                     root.move-to-folder(id, x, y);
                     root.tree-asked = false;
                 }
+                export(id) => { root.export-playlist(id); }
                 move-node(id, line, part) => { root.move-node(id, line, part); }
                 delete(id) => {
                     root.close-tree();
@@ -1339,7 +1344,7 @@ export component AppWindow inherits Window {
                                 root.new-playlist();
                             }
                             cancelled => { new-popup.close(); }
-                            moved(step) => { new-dir.focus-it(); }
+                            moved(step) => { if step > 0 { new-dir.focus-it(); } else { new-import.focus-it(); } }
                         }
                         new-dir := MenuItem {
                             text: "New folder";
@@ -1350,7 +1355,17 @@ export component AppWindow inherits Window {
                                 root.new-folder();
                             }
                             cancelled => { new-popup.close(); }
-                            moved(step) => { new-list.focus-it(); }
+                            moved(step) => { if step > 0 { new-import.focus-it(); } else { new-list.focus-it(); } }
+                        }
+                        new-import := MenuItem {
+                            text: "Import .m3u...";
+                            first: false;
+                            activated => {
+                                new-popup.close();
+                                root.import-playlists();
+                            }
+                            cancelled => { new-popup.close(); }
+                            moved(step) => { if step > 0 { new-list.focus-it(); } else { new-dir.focus-it(); } }
                         }
                     }
                 }
