@@ -306,6 +306,16 @@ export component BottomBar inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: Theme.s2;
+                shuffle-button := IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-shuffle-symbolic.svg");
+                    name: root.shuffle ? "Shuffle, on" : "Shuffle, off";
+                    tip: self.name + " (Ctrl+S)";
+                    active: root.shuffle;
+                    dot: root.shuffle;
+                    region: Region.player;
+                    clicked => { root.toggle-shuffle(); }
+                }
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-backward-symbolic.svg");
@@ -338,16 +348,6 @@ export component BottomBar inherits Rectangle {
                     enabled: root.can-next;
                     region: Region.player;
                     clicked => { root.next(); }
-                }
-                shuffle-button := IconButton {
-                    y: (parent.height - self.height) / 2;
-                    icon: @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-shuffle-symbolic.svg");
-                    name: root.shuffle ? "Shuffle, on" : "Shuffle, off";
-                    tip: self.name + " (Ctrl+S)";
-                    active: root.shuffle;
-                    dot: root.shuffle;
-                    region: Region.player;
-                    clicked => { root.toggle-shuffle(); }
                 }
                 IconButton {
                     y: (parent.height - self.height) / 2;

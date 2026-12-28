@@ -52,7 +52,7 @@ Settings, the EQ and the sleep timer waited for pass 2 (section 13): settings ar
 +-------------------+-----------------------------------------------------+------------------+
 | Scanning 4,210 / 20,000  [##########..........]   3 files failed (show)                    |
 +--------------------------------------------------------------------------------------------+
-| [art]  Track title that may be long...   |<   ||   >|   shuffle  repeat   playing queue EQ  |
+| [art]  Track title that may be long...   shuffle  |<   ||   >|  repeat    playing queue EQ  |
 |        Artist - Album                    1:23 [=========o-----------] 4:56   vol [====o-]  |
 +--------------------------------------------------------------------------------------------+
 ```
@@ -738,6 +738,7 @@ Pass 2, item 4, one screen at a time in pass 1 order. Started 2026-12-24.
 **Bottom bar**
 
 - **Track info:** the art and album name open the album, the artist opens the artist page. A cut-off title shows the full text in a tooltip. Screen reader: one group, "Now playing: Take On Me by a-ha, from Best of the 80s", holding the links "Go to album Best of the 80s" and "Go to artist a-ha". With nothing playing: "Nothing playing" in muted text.
+- **Order:** Shuffle, Previous, Play/Pause, Next, Repeat, so Play stands in the middle over the seek bar (owner's choice, 2026-12-28).
 - **Previous, Play/Pause, Next:** the play icon turns into pause and its name changes with it. All three are disabled with an empty queue. With nothing playing but tracks waiting in the queue, Play starts them (owner's choice, 2026-12-28). Next is disabled at the end of the queue with repeat off.
 - **Shuffle:** on shows the accent colour and a small dot underneath; "Shuffle, on".
 - **Repeat:** a click cycles Off, All, One; One adds a "1" badge to the icon. A button rather than a toggle because it has three states: "Repeat: all".
