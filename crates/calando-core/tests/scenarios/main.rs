@@ -8,6 +8,7 @@ mod commands;
 mod config;
 mod errors;
 mod grouping;
+mod history;
 mod library;
 mod m3u;
 mod playback;
@@ -23,6 +24,9 @@ mod watch;
 mod world;
 
 fn main() {
+    // Months begin at local midnight: the history scenarios need one that is not UTC's. No other
+    // thread runs yet.
+    unsafe { std::env::set_var("TZ", "EST5") };
     let features = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/features");
     // Scenarios that play sound need PipeWire, which the sandbox blocks: tools/audio-check.py
     // runs them, one at a time so they do not disturb each other's timing.

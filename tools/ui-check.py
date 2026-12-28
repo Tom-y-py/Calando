@@ -1302,7 +1302,7 @@ def focus_panel_start(app):
         name = focus_name(app) or ""
         if name.endswith(", now playing"):
             return True
-        send(app, "Tab" if name in ("Queue", "Now playing", "Close side panel") else "shift+Tab")
+        send(app, "Tab" if name in ("Queue", "Now playing", "Close side panel", "Show history") else "shift+Tab")
     return (focus_name(app) or "").endswith(", now playing")
 
 
@@ -1324,6 +1324,78 @@ def keys_until(app, key, want, tries=40):
             return True
         send(app, key)
     return want(focus_name(app) or "")
+
+
+def played_rows(app):
+    return part_rows(app, "played")
+
+
+def history_button(app):
+    return find(side_panel(app), roles=BUTTON | {"toggle button"}, name="Show history")
+
+
+def check_play_history(app):
+    """The History button and the played tracks above Now playing (docs/design.md section 6).
+    A 1 s filler track was the last to play to its end; two tracks wait hand-added. Longer tracks
+    can be in the history too: how far they played depends on the checks before."""
+    button_shown = history_button(app)
+    report("the history is hidden at first, behind a History toggle that is off",
+           button_shown is not None and not checked(button_shown) and played_rows(app) == [], repr(played_rows(app)))
+    waiting = [title_of(n) for n in added_rows(app)]
+    focus_panel_start(app)
+    now = focus_name(app)
+    send(app, "shift+Tab")
+    report("Shift+Tab from the Now playing row reaches it", focus_name(app) == "Show history", repr(focus_name(app)))
+    send(app, "Return")
+    rows = wait_for(lambda: played_rows(app), 2) or []
+    report("Enter shows the played tracks, each once: 'Filler ..., played, 5 of 5', focus stays",
+           rows != [] and checked(history_button(app)) and focus_name(app) == "Show history"
+           and rows[-1].startswith("Filler")
+           and len({title_of(n) for n in rows}) == len(rows)
+           and rows[-1].endswith(f", played, {rows[-1].rsplit(' of ', 1)[1]} of {rows[-1].rsplit(' of ', 1)[1]}"),
+           f"{rows!r}, {focus_name(app)!r}")
+    items = part_items(app, "played")
+    row = now_row(app)
+    report("the newest sits right above the 'Now playing' heading",
+           items != [] and row is not None
+           and 0 <= extents(row).y - extents(items[-1]).y - extents(items[-1]).height <= extents(items[-1]).height,
+           f"{items and extents(items[-1]).y}, now {row and extents(row).y}")
+    send(app, "Tab")
+    on_now = focus_name(app) == now
+    send(app, "Tab")
+    report("Tab from Now playing goes to the queue, not to the played tracks",
+           on_now and focus_name(app) in added_rows(app), repr(focus_name(app)))
+    focus_panel_start(app)
+    send(app, "Up")
+    report("Tab goes on to Now playing, Up from there to the newest played track",
+           on_now and rows != [] and wait_for(lambda: focus_name(app) == rows[-1], 2), repr(focus_name(app)))
+    queue = (added_rows(app), from_rows(app))
+    send(app, "Delete")
+    send(app, "alt+Up")
+    time.sleep(0.3)
+    report("Delete and Alt+Up do nothing to a played track, nor to the queue",
+           rows != [] and focus_name(app) == rows[-1] and played_rows(app) == rows
+           and (added_rows(app), from_rows(app)) == queue, repr(focus_name(app)))
+    send(app, "Down")
+    report("Down goes back to Now playing", wait_for(lambda: focus_name(app) == now, 2), repr(focus_name(app)))
+    send(app, "Up")
+    chosen = title_of(focus_name(app))
+    send(app, "Return")
+    report("Enter plays it now", title_becomes(app, chosen, 3), repr(playing_title(app)))
+    # The 1 s filler ends.
+    carried_on = waiting != [] and title_becomes(app, waiting[0], 6)
+    pause_now(app)
+    report("then the queue carries on where it was: the first hand-added plays, the others wait",
+           carried_on and [title_of(n) for n in added_rows(app)] == waiting[1:],
+           f"{playing_title(app)!r}, waiting {added_rows(app)!r}")
+    report("focus is on the Now playing row", wait_for(lambda: (focus_name(app) or "").endswith(", now playing"), 2),
+           repr(focus_name(app)))
+    send(app, "F9")
+    wait_for(lambda: side_panel(app) is None, 2)
+    send(app, "F9")
+    report("closing the panel hides the history",
+           wait_for(lambda: history_button(app) is not None, 2) and not checked(history_button(app))
+           and played_rows(app) == [], repr(played_rows(app)))
 
 
 def check_queue(app):
@@ -1371,15 +1443,15 @@ def check_queue(app):
     focus_region(app, "Side panel")
     report("F6 into the panel first lands on the Now playing row",
            wait_for(lambda: (focus_name(app) or "").endswith(", now playing"), 2), repr(focus_name(app)))
-    send(app, "shift+Tab")
-    send(app, "shift+Tab")
+    for _ in range(3):
+        send(app, "shift+Tab")
     start = focus_name(app)
     seen = []
-    for _ in range(4):
+    for _ in range(5):
         send(app, "Tab")
         seen.append(focus_name(app))
-    expected = ["Close side panel", f"Sweep part 2, {ARTIST}, now playing", added[0], "Clear Next in queue"]
-    report("Tab order: tab bar, close, Now playing row, the queue (one stop), Clear",
+    expected = ["Close side panel", "Show history", f"Sweep part 2, {ARTIST}, now playing", added[0], "Clear Next in queue"]
+    report("Tab order: tab bar, close, History, Now playing row, the queue (one stop), Clear",
            start == "Queue" and seen == expected, f"{start!r} then {seen!r}")
     send(app, "Tab")
     report("the next Tab leaves the panel", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
@@ -1578,6 +1650,8 @@ def check_queue(app):
     report("dragging it onto Next in queue makes it hand-added, before the track it is dropped on",
            wait_for(lambda: [title_of(n) for n in added_rows(app)] == [title_of(names[0]), "Sweep part 4"], 2)
            and from_count(app) == count - 1, f"{added_rows(app)!r}, {from_count(app)}")
+
+    check_play_history(app)
 
     # The close button.
     focus_region(app, "Side panel")

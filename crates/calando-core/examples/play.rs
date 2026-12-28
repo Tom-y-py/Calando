@@ -100,6 +100,7 @@ fn main() {
             PlayerEvent::Finished => return,
             PlayerEvent::Error(_) => std::process::exit(1),
             PlayerEvent::Position(_)
+            | PlayerEvent::Heard(_)
             | PlayerEvent::Unplayable { .. }
             | PlayerEvent::OutputLost
             | PlayerEvent::OutputBack => {}

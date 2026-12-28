@@ -523,6 +523,9 @@ export component TextButton inherits Rectangle {
     in property <string> name: self.text;
     in property <image> icon;
     in property <bool> primary;
+    // A toggle that shows pressed while on.
+    in property <bool> checkable;
+    in property <bool> checked;
     in property <Region> region;
     out property <bool> has-focus: fs.has-focus;
     out property <bool> hovered: ta.has-hover;
@@ -539,7 +542,7 @@ export component TextButton inherits Rectangle {
     border-radius: Theme.button / 2;
     background: root.primary
         ? (ta.pressed ? Theme.text : Theme.accent)
-        : (ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent);
+        : (ta.pressed || root.checked ? Theme.selected : ta.has-hover ? Theme.hover : transparent);
     border-width: root.primary ? 0 : 1px;
     border-color: Theme.control-edge;
 
@@ -578,6 +581,8 @@ export component TextButton inherits Rectangle {
     fs := FocusScope {
         accessible-role: button;
         accessible-label: root.name;
+        accessible-checkable: root.checkable;
+        accessible-checked: root.checked;
         accessible-action-default => { root.clicked(); }
         focus-on-click: false;
         focus-gained => {

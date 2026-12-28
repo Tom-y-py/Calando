@@ -45,6 +45,8 @@ pub(crate) struct Core {
     pub(crate) volumes_seen: Vec<(u8, bool)>,
     pub(crate) volume_mark: usize,
     pub(crate) playlists: Arc<Vec<Node>>,
+    /// The last History changed, newest first.
+    pub(crate) history: Arc<Vec<usize>>,
 }
 
 impl std::fmt::Debug for Core {
@@ -104,6 +106,7 @@ impl Core {
             volumes_seen: Vec::new(),
             volume_mark: 0,
             playlists: Arc::default(),
+            history: Arc::default(),
         }
     }
 
@@ -111,6 +114,7 @@ impl Core {
         match event {
             Event::TrackListChanged(tracks) => self.tracks = tracks.clone(),
             Event::ProblemsChanged(problems) => self.problems_seen.push(problems.clone()),
+            Event::HistoryChanged(history) => self.history = history.clone(),
             Event::PlaylistsChanged(nodes) => self.playlists = nodes.clone(),
             Event::QueueChanged(queue) => self.queues_seen.push(queue.clone()),
             Event::VolumeChanged { volume, muted } => self.volumes_seen.push((*volume, *muted)),

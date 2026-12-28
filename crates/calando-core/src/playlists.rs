@@ -428,7 +428,7 @@ fn scanned_row(t: &Transaction, path: &Path) -> rusqlite::Result<Option<i64>> {
         .optional()
 }
 
-fn known_row(t: &Transaction, path: &Path) -> rusqlite::Result<Option<i64>> {
+pub(crate) fn known_row(t: &Transaction, path: &Path) -> rusqlite::Result<Option<i64>> {
     t.prepare_cached("SELECT id FROM tracks WHERE path = ?")?
         .query_row([path_bytes(path)], |row| row.get(0))
         .optional()
@@ -455,7 +455,7 @@ fn track_id(t: &Transaction, path: &Path, chosen: &Chosen) -> Edit<i64> {
 /// imported playlist can name any file, so there may be none yet: then it gets one marked
 /// `unscanned`, which the next stored scan that finds the file fills in or, for a moved file,
 /// replaces with the row the file had. `first_seen` is none for a file that was never seen.
-fn track_row(
+pub(crate) fn track_row(
     t: &Transaction,
     path: &Path,
     title: &str,

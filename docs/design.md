@@ -318,7 +318,7 @@ A tab in the right side panel.
 - **Two parts, as in Spotify:** "Next in queue" holds tracks added by hand (`q` or the menu); they play first, and what was added last plays next, before what was added earlier; an album added at once keeps its order (owner's choice, 2026-12-28). "Next from" holds the rest of what was started: the album, artist, playlist or search results.
 - **Play on an album, playlist or folder** plays it whole and nothing else: "Next in queue" is emptied, shuffle goes off, and it starts at track 1. Its Shuffle button plays it shuffled and keeps the queued tracks. Starting one of its tracks plays on from there to its end, in order, and also keeps them (owner's choice, 2026-12-28).
 - **After its last track** the whole library follows, shuffled, as "Next from: All tracks", with Shuffle on in the bottom bar. With repeat on, the album or track repeats instead. The first library track is never one of the album's own; an album that is the whole library just ends. Lists started from the Tracks tab or search results still end where they end.
-- **History:** hidden by default, so scrolling up by mistake never lands in it. A small "History" button at the top of the panel shows the last 50 played tracks above Now playing; only then can you scroll up into them. Clicking it again, or closing the panel, hides them.
+- **History:** hidden by default, so scrolling up by mistake never lands in it. A small "History" button at the top of the panel shows the last 50 played tracks above Now playing, each once, at its last play (owner's choice, 2026-12-28; every play still counts in Most played); only then can you scroll up into them. Clicking it again, or closing the panel, hides them.
 - **Editing:** drag to reorder, or Alt+Up and Alt+Down. Delete removes a track. "Clear" empties only the hand-added part.
 - **Shuffle and repeat** stay in the bottom bar. With shuffle on, "Next from" shows the shuffled order, so you see what is really coming.
 - Double-click or Enter jumps to that track.
@@ -910,7 +910,10 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **History**
 
-- The History button is a toggle: "Show history, off".
+- The History button is a toggle: "Show history, off". It is there once something has played.
+- A track joins the history once it is over, so the one playing is never in both places. Skipped tracks (less than half and less than 4 minutes heard) do not join.
+- Showing it brings the last three played tracks into view, newest just above Now playing; the older ones are above them. All of it is the one scrolling column; Now playing stays at the top once scrolled past.
+- Up and Down go from the played tracks over the Now playing row into the queue. A row reads "So What, Miles Davis, played, 50 of 50". Delete and Alt+Up/Down do nothing there.
 - History rows are muted. Enter plays that track now; the queue then carries on where it was.
 
 **Live updates**

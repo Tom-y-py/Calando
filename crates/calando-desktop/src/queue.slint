@@ -5,8 +5,9 @@ import { Art } from "search.slint";
 import { NowPlayingView, NowPlayingInfo } from "nowplaying.slint";
 
 // One line of the queue's scrolling column: a heading or a track. `kind` is 1 for a track of
-// "Next in queue", 3 for one of "Next from", -1 and -3 for their headings; `position` is a
-// track's place in its part. A "Next from" heading holds its count in `artist`.
+// "Next in queue", 3 for one of "Next from", -1 and -3 for their headings, 5 for a played track
+// of the history and -5 for the two lines left free for Now playing; `position` is a track's
+// place in its part. A "Next from" heading holds its count in `artist`.
 export struct QueueRow {
     kind: int,
     position: int,
@@ -17,7 +18,8 @@ export struct QueueRow {
 }
 
 // What has the panel's focus, as `focus-item` counts it: -2 the close button, -1 the tab bar,
-// 0 the Now playing row, 1 a track of the column (the selected line), 2 the Clear button;
+// 0 the Now playing row, 1 a track of the column (the selected line), 2 the Clear button, 4 the
+// History button;
 // on the Now playing tab 10 the album link, 11 Next up, 12 Show queue.
 
 component QueueTrack inherits Rectangle {
@@ -41,6 +43,7 @@ component QueueTrack inherits Rectangle {
     property <bool> hovered: ta.has-hover || x-area.has-hover;
     property <length> press-y;
     property <bool> dragging;
+    property <bool> played: root.track.kind == 5;
 
     height: 48px;
     border-radius: Theme.radius-small;
@@ -70,7 +73,7 @@ component QueueTrack inherits Rectangle {
         }
         double-clicked => { root.jump(); }
         moved => {
-            if !self.pressed {
+            if !self.pressed || root.played {
                 return;
             }
             if !root.dragging && abs(self.mouse-y - root.press-y) > 6px {
@@ -109,7 +112,7 @@ component QueueTrack inherits Rectangle {
             alignment: center;
             Text {
                 text: root.track.title;
-                color: Theme.text;
+                color: root.played ? Theme.muted : Theme.text;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -126,7 +129,7 @@ component QueueTrack inherits Rectangle {
     }
 
     // Shown on hover; a click must not take focus, as the track it sits on goes.
-    if root.hovered: Rectangle {
+    if root.hovered && !root.played: Rectangle {
         x: parent.width - Theme.button - Theme.s0;
         y: (parent.height - Theme.button) / 2;
         width: Theme.button;
@@ -149,7 +152,7 @@ component QueueTrack inherits Rectangle {
         y: (parent.height - Theme.button) / 2;
         width: Theme.button;
         height: Theme.button;
-        enabled: root.hovered;
+        enabled: root.hovered && !root.played;
         clicked => { root.remove(); }
         pointer-event(e) => { Input.pointer(e); }
     }
@@ -158,7 +161,7 @@ component QueueTrack inherits Rectangle {
     fs := FocusScope {
         accessible-role: list-item;
         accessible-label: root.track.title + (root.track.artist == "" ? "" : ", " + root.track.artist)
-            + (root.track.kind == 1 ? ", next in queue, " : ", next from, ") + (root.track.position + 1) + " of " + root.count;
+            + (root.played ? ", played, " : root.track.kind == 1 ? ", next in queue, " : ", next from, ") + (root.track.position + 1) + " of " + root.count;
         accessible-action-default => { root.jump(); }
         focus-on-click: false;
         focus-on-tab-navigation: false;
@@ -195,6 +198,9 @@ export component SidePanel inherits Rectangle {
     in property <[QueueRow]> rows;
     in property <int> added-count;
     in property <int> from-count;
+    // There are played tracks; how many are in the column, oldest first, while the history shows.
+    in property <bool> has-history;
+    in property <int> history-count;
     in property <NowPlayingInfo> now-playing;
     // What had the panel's focus last, and the column's selected line.
     out property <int> focus-item: 0;
@@ -214,6 +220,8 @@ export component SidePanel inherits Rectangle {
     // From "Next from" to a place in "Next in queue".
     callback move-to-queue(int, int);
     callback clear;
+    // Shows or hides the history; the column is made again before it returns.
+    callback show-history(bool);
     // First and last line on screen; -1 while the Queue tab is not shown.
     callback rows-shown(int, int);
     callback open-album;
@@ -221,8 +229,16 @@ export component SidePanel inherits Rectangle {
 
     property <bool> has-added: root.added-count > 0;
     property <bool> has-from: root.from-count > 0;
+    property <bool> has-queue: root.has-added || root.has-from;
+    property <bool> history-on;
+    // With the history the column fills the tab, and Now playing lies over two free lines
+    // between the played tracks and the queue. It stays at the top when they scroll past, so
+    // there is one column and one scroll (owner's choice, 2026-12-27).
+    property <bool> now-in-column: root.history-count > 0 && root.has-now;
+    // The queue's first line: the heading of its first part.
+    property <int> queue-line: root.history-count + (root.now-in-column ? 2 : 0);
     // Lines of the column: the "Next from" heading's, and its first track's.
-    property <int> from-heading: root.has-added ? root.added-count + 1 : 0;
+    property <int> from-heading: root.queue-line + (root.has-added ? root.added-count + 1 : 0);
     property <int> first-from: root.from-heading + 1;
     property <bool> holds: root.active && root.tab == "queue" && !Input.modal && Input.region == Region.side-panel;
     property <int> request;
@@ -249,13 +265,19 @@ export component SidePanel inherits Rectangle {
     property <int> drop-part: root.drag-part == 1 || !root.has-from || root.drop-gap <= root.from-heading ? 1 : 3;
     property <int> drop-place: root.drop-part == 3 ? root.drop-gap - root.first-from
         : root.drag-part == 1 && root.drop-gap > root.from-heading ? root.added-count
-        : clamp(root.drop-gap - 1, 0, root.added-count);
+        : clamp(root.drop-gap - root.queue-line - 1, 0, root.added-count);
     // The gap the line shows at: the end of "Next in queue" sits just above the other heading.
     property <int> line-gap: root.drop-part == 3 ? root.first-from + root.drop-place
-        : !root.has-added ? 0 : 1 + root.drop-place;
+        : root.queue-line + (!root.has-added ? 0 : 1 + root.drop-place);
 
     property <length> header-height: Theme.button + 2 * Theme.s2;
-    property <length> now-height: root.has-now ? 32px + 56px : 0;
+    property <length> now-height: !root.has-now ? 0 : root.now-in-column ? 2 * root.line : 32px + 56px;
+    property <length> history-bar: root.has-history ? Theme.button + Theme.s1 : 0;
+    property <length> history-height: root.history-count * root.line;
+    // How far the column can scroll.
+    property <length> scroll-end: max(0, root.rows.length * root.line - list.visible-height);
+    // How much of the column's top Now playing covers.
+    property <length> covered: root.now-in-column && -list.content-y > root.history-height ? root.now-height : 0;
     property <int> first-line: max(0, floor(-list.content-y / root.line));
     property <int> last-line: floor((-list.content-y + list.visible-height) / root.line);
     property <bool> lines-on-screen: root.active && root.tab == "queue";
@@ -272,7 +294,7 @@ export component SidePanel inherits Rectangle {
     }
     // ListView destroys a line scrolled off screen, and with it the focus it held, which
     // leaves every key dead: focus moves to a line still on screen.
-    property <int> first-full: ceil(-list.content-y / root.line);
+    property <int> first-full: ceil((-list.content-y + root.covered) / root.line);
     property <int> last-full: floor((-list.content-y + list.visible-height) / root.line) - 1;
     changed first-line => { root.keep-focus-on-screen(); }
     changed last-line => { root.keep-focus-on-screen(); }
@@ -280,7 +302,11 @@ export component SidePanel inherits Rectangle {
         if !root.active || Input.region != Region.side-panel || root.rows.length == 0 {
             return;
         }
-        if root.focus-item == 2 && root.first-line > 0 {
+        if root.focus-item == 0 && root.now-in-column && root.last-line <= root.history-count {
+            root.focus-line(root.track-line(root.last-full, -1));
+        } else if root.focus-item == 2 && root.last-line < root.queue-line {
+            root.focus-line(root.track-line(root.last-full, -1));
+        } else if root.focus-item == 2 && root.first-line > root.queue-line {
             root.focus-line(root.track-line(root.first-full, 1));
         } else if root.focus-item == 1 && root.selected < root.first-line {
             root.focus-line(root.track-line(root.first-full, 1));
@@ -333,11 +359,13 @@ export component SidePanel inherits Rectangle {
         if root.tab != "queue" {
             now-view.focus-last();
         } else if root.queue-item == 0 && root.has-now {
-            now-row.focus();
+            root.focus-now();
         } else if root.queue-item == 1 && root.rows.length > 0 {
             root.focus-line(root.selected);
         } else if root.queue-item == 2 && root.has-added {
             root.focus-clear();
+        } else if root.queue-item == 4 && root.has-history {
+            history-button.focus-it();
         } else {
             root.focus-start();
         }
@@ -345,14 +373,51 @@ export component SidePanel inherits Rectangle {
 
     function focus-start() {
         if root.has-now {
-            root.focus-item = 0;
-            now-row.focus();
+            root.focus-now();
         } else if root.rows.length > 0 {
-            root.focus-line(root.track-line(0, 1));
+            root.focus-line(root.track-line(root.queue-line, 1));
         } else {
             root.focus-tabs();
         }
     }
+
+    function focus-now() {
+        root.focus-item = 0;
+        // It may be below the played tracks on screen, where Slint gives it no focus.
+        if root.now-in-column && root.history-height + root.now-height > -list.content-y + list.visible-height {
+            list.content-y = -(root.history-height + root.now-height - list.visible-height);
+        }
+        now-row.focus();
+    }
+
+    function toggle-history() {
+        root.history-on = !root.history-on;
+        root.show-history(root.history-on);
+        list.content-y = root.rest-y();
+        root.keep-focus-on-screen();
+    }
+    // Closing the panel hides the history (docs/design.md section 6).
+    changed active => {
+        if !root.active && root.history-on {
+            root.toggle-history();
+        }
+    }
+
+    // Where the column stands by itself: at its top, or with the last three played tracks above
+    // Now playing.
+    pure function rest-y() -> length {
+        -clamp((root.history-count - 3) * root.line, 0, root.scroll-end)
+    }
+    // The status strip takes room from the column, which must not hide Now playing.
+    changed scroll-end => {
+        if root.history-on && Input.region != Region.side-panel && !root.hovered {
+            list.content-y = root.rest-y();
+        } else if root.now-in-column && now-row.has-focus {
+            root.focus-now();
+        }
+    }
+    // Played tracks in the column when the queue last changed.
+    property <int> history-before;
 
     // The queue changed: focus goes to `item` (with the column's selected line), taking it
     // only while the panel holds focus. The column keeps its place while focus or the pointer
@@ -361,10 +426,13 @@ export component SidePanel inherits Rectangle {
         root.dragging = false;
         root.selected = root.track-line(clamp(line, 0, max(0, root.rows.length - 1)), 1);
         if Input.region == Region.side-panel || root.hovered {
-            list.content-y = -clamp(-list.content-y, 0, max(0, root.rows.length * root.line - list.visible-height));
+            // The column keeps its place also when played tracks join above it.
+            let joined = root.history-before > 0 && root.history-count > 0 ? root.history-count - root.history-before : 0;
+            list.content-y = -clamp(-list.content-y + joined * root.line, 0, root.scroll-end);
         } else {
-            list.content-y = 0;
+            list.content-y = root.rest-y();
         }
+        root.history-before = root.history-count;
         if root.focus-item < 0 && root.focus-item == item {
             return;
         }
@@ -394,15 +462,15 @@ export component SidePanel inherits Rectangle {
         if root.rows[j].kind > 0 {
             return j;
         }
-        let k = j + step;
-        if k >= 0 && k < root.rows.length && root.rows[k].kind > 0 {
-            return k;
+        // The free lines and the queue's first heading come together; the other heading has a
+        // track on either side.
+        let first = j <= root.queue-line;
+        let below = first ? (root.has-queue ? root.queue-line + 1 : -1) : j + 1;
+        let above = first ? root.history-count - 1 : j - 1;
+        if step > 0 {
+            return below >= 0 ? below : above;
         }
-        let back = j - step;
-        if back >= 0 && back < root.rows.length && root.rows[back].kind > 0 {
-            return back;
-        }
-        -1
+        above >= 0 ? above : below
     }
 
     // As in the Tracks tab, a new selected track takes focus through its own `selected`
@@ -423,21 +491,22 @@ export component SidePanel inherits Rectangle {
     // The heading with Clear may be scrolled off screen, where ListView has not made it.
     function focus-clear() {
         root.focus-item = 2;
-        root.show(0);
+        root.show(root.queue-line);
         root.clear-request += 1;
     }
 
     function show(i: int) {
         let top = i * root.line;
-        if top < -list.content-y {
-            list.content-y = -top;
+        let cover = root.now-in-column && i >= root.queue-line ? root.now-height : 0;
+        if top - cover < -list.content-y {
+            list.content-y = -(top - cover);
         } else if top + root.line > -list.content-y + list.visible-height {
             list.content-y = -(top + root.line - list.visible-height);
         }
     }
 
     function count-of(kind: int) -> int {
-        kind == 1 ? root.added-count : root.from-count
+        kind == 1 ? root.added-count : kind == 5 ? root.history-count : root.from-count
     }
 
     function line-key(i: int, e: KeyEvent) -> EventResult {
@@ -446,8 +515,9 @@ export component SidePanel inherits Rectangle {
         if e.text == Key.Tab && !e.modifiers.control && !e.modifiers.alt {
             if e.modifiers.shift {
                 if root.has-now {
-                    root.focus-item = 0;
-                    now-row.focus();
+                    root.focus-now();
+                } else if root.has-history {
+                    history-button.focus-it();
                 } else {
                     close-button.focus-it();
                 }
@@ -456,6 +526,10 @@ export component SidePanel inherits Rectangle {
             } else {
                 root.tab-out();
             }
+            return accept;
+        }
+        // What has played cannot be moved or removed.
+        if kind == 5 && (e.text == Key.Delete || (e.modifiers.alt && (e.text == Key.UpArrow || e.text == Key.DownArrow))) {
             return accept;
         }
         if e.modifiers.alt && !e.modifiers.control && !e.modifiers.shift {
@@ -482,8 +556,13 @@ export component SidePanel inherits Rectangle {
             root.remove(kind, place);
             return accept;
         }
-        // Up and Down step over the headings; Up from the first track goes to Now playing.
+        // Up and Down step over the headings, and stop at Now playing between the played tracks
+        // and the queue.
         if e.text == Key.DownArrow {
+            if root.has-now && i == root.history-count - 1 {
+                root.focus-now();
+                return accept;
+            }
             let to = root.track-line(i + 1, 1);
             if to > i {
                 root.focus-line(to);
@@ -492,11 +571,10 @@ export component SidePanel inherits Rectangle {
         }
         if e.text == Key.UpArrow {
             let to = i > 0 ? root.track-line(i - 1, -1) : -1;
-            if to >= 0 && to < i {
+            if root.has-now && i == root.queue-line + 1 {
+                root.focus-now();
+            } else if to >= 0 && to < i {
                 root.focus-line(to);
-            } else if root.has-now {
-                root.focus-item = 0;
-                now-row.focus();
             }
             return accept;
         }
@@ -577,6 +655,10 @@ export component SidePanel inherits Rectangle {
                 now-view.focus-first();
                 return accept;
             }
+            if root.has-history {
+                history-button.focus-it();
+                return accept;
+            }
             if root.has-now {
                 return reject;
             }
@@ -601,10 +683,39 @@ export component SidePanel inherits Rectangle {
         }
     }
 
-    Rectangle {
+    history-button := TextButton {
+        x: root.width - self.width - Theme.s2;
         y: root.header-height;
-        height: root.height - root.header-height;
+        visible: root.tab == "queue" && root.has-history;
+        text: "History";
+        name: "Show history";
+        checkable: true;
+        checked: root.history-on;
+        region: Region.side-panel;
+        clicked => { root.toggle-history(); }
+        focused => { root.focus-item = 4; }
+        key(e) => {
+            if e.text != Key.Tab || e.modifiers.control || e.modifiers.alt {
+                return reject;
+            }
+            if e.modifiers.shift {
+                close-button.focus-it();
+            } else if root.has-now {
+                root.focus-now();
+            } else if root.rows.length > 0 {
+                root.focus-line(root.track-line(root.selected, 1));
+            } else {
+                root.tab-out();
+            }
+            accept
+        }
+    }
+
+    Rectangle {
+        y: root.header-height + root.history-bar;
+        height: root.height - self.y;
         visible: root.tab == "queue";
+        clip: true;
 
         if !root.has-now && root.rows.length == 0: Text {
             x: Theme.s3;
@@ -616,111 +727,138 @@ export component SidePanel inherits Rectangle {
         }
 
         // Stays at the top while the parts below it scroll (docs/design.md section 14).
-        Text {
-            x: Theme.s3;
-            y: 0;
-            height: 32px;
+        now-block := Rectangle {
+            z: 1;
+            y: root.now-in-column ? max(0px, root.history-height + list.content-y) : 0;
+            height: root.now-height;
             visible: root.has-now;
-            text: "Now playing";
-            color: Theme.text;
-            font-size: Theme.font-subtitle;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
-        now-row := FocusScope {
-            x: Theme.s1;
-            y: 32px;
-            width: parent.width - 2 * Theme.s1;
-            height: 56px;
-            visible: root.has-now;
-            focus-on-click: false;
-            accessible-role: button;
-            accessible-label: root.now.title + (root.now.artist == "" ? "" : ", " + root.now.artist) + ", now playing";
-            accessible-action-default => { root.open-now(); }
-            focus-gained => {
-                Input.region = Region.side-panel;
-                root.focus-item = 0;
-            }
-            key-pressed(e) => {
-                if e.modifiers.control || e.modifiers.alt {
-                    return reject;
-                }
-                // The selected track may be scrolled off screen, where ListView has not made
-                // it, so Tab would skip the column.
-                if e.text == Key.Tab && !e.modifiers.shift {
-                    if root.rows.length > 0 {
-                        root.focus-line(root.track-line(root.selected, 1));
-                    } else {
-                        root.tab-out();
-                    }
-                    return accept;
-                }
-                if e.modifiers.shift {
-                    return reject;
-                }
-                if e.text == Key.Return || e.text == " " {
-                    root.open-now();
-                    return accept;
-                }
-                if e.text == Key.DownArrow {
-                    root.focus-line(root.track-line(0, 1));
-                    return accept;
-                }
-                reject
-            }
-            Rectangle {
-                border-radius: Theme.radius-small;
-                background: now-area.has-hover ? Theme.hover : transparent;
-            }
-            now-area := TouchArea {
-                clicked => { root.open-now(); }
+            background: Theme.raised-bg;
+            TouchArea {
                 pointer-event(e) => { Input.pointer(e); }
-            }
-            HorizontalLayout {
-                padding-left: Theme.s1;
-                padding-right: Theme.s1;
-                spacing: Theme.s2;
-                Art {
-                    y: (parent.height - self.height) / 2;
-                    source: root.now.art;
-                    state: root.now.art-state;
-                    size: 40px;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text {
-                        text: root.now.title;
-                        color: Theme.accent;
-                        font-weight: 700;
-                        overflow: elide;
-                        accessible-role: none;
+                scroll-event(e) => {
+                    if !root.now-in-column {
+                        return reject;
                     }
-                    Text {
-                        text: root.now.artist;
-                        color: Theme.muted;
-                        font-size: Theme.font-small;
-                        overflow: elide;
-                        accessible-role: none;
-                    }
+                    list.content-y = -clamp(-list.content-y - e.delta-y, 0, root.scroll-end);
+                    accept
                 }
             }
-            if now-row.has-focus && Input.keyboard: FocusRing {
-                radius: Theme.radius-small;
-                target-width: now-row.width;
-                target-height: now-row.height;
+            Text {
+                x: Theme.s3;
+                y: 0;
+                height: 32px;
+                visible: root.has-now;
+                text: "Now playing";
+                color: Theme.text;
+                font-size: Theme.font-subtitle;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            now-row := FocusScope {
+                x: Theme.s1;
+                y: 32px;
+                width: parent.width - 2 * Theme.s1;
+                height: 56px;
+                visible: root.has-now;
+                focus-on-click: false;
+                accessible-role: button;
+                accessible-label: root.now.title + (root.now.artist == "" ? "" : ", " + root.now.artist) + ", now playing";
+                accessible-action-default => { root.open-now(); }
+                focus-gained => {
+                    Input.region = Region.side-panel;
+                    root.focus-item = 0;
+                }
+                key-pressed(e) => {
+                    if e.modifiers.control || e.modifiers.alt {
+                        return reject;
+                    }
+                    // The selected track may be scrolled off screen, where ListView has not made
+                    // it, so Tab would skip the column.
+                    if e.text == Key.Tab && e.modifiers.shift && root.has-history {
+                        history-button.focus-it();
+                        return accept;
+                    }
+                    if e.text == Key.Tab && !e.modifiers.shift {
+                        if root.rows.length > 0 {
+                            root.focus-line(root.track-line(root.selected, 1));
+                        } else {
+                            root.tab-out();
+                        }
+                        return accept;
+                    }
+                    if e.modifiers.shift {
+                        return reject;
+                    }
+                    if e.text == Key.Return || e.text == " " {
+                        root.open-now();
+                        return accept;
+                    }
+                    if e.text == Key.DownArrow {
+                        if root.has-queue {
+                            root.focus-line(root.queue-line + 1);
+                        }
+                        return accept;
+                    }
+                    if e.text == Key.UpArrow && root.history-count > 0 {
+                        root.focus-line(root.history-count - 1);
+                        return accept;
+                    }
+                    reject
+                }
+                Rectangle {
+                    border-radius: Theme.radius-small;
+                    background: now-area.has-hover ? Theme.hover : transparent;
+                }
+                now-area := TouchArea {
+                    clicked => { root.open-now(); }
+                    pointer-event(e) => { Input.pointer(e); }
+                }
+                HorizontalLayout {
+                    padding-left: Theme.s1;
+                    padding-right: Theme.s1;
+                    spacing: Theme.s2;
+                    Art {
+                        y: (parent.height - self.height) / 2;
+                        source: root.now.art;
+                        state: root.now.art-state;
+                        size: 40px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: root.now.title;
+                            color: Theme.accent;
+                            font-weight: 700;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: root.now.artist;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+                if now-row.has-focus && Input.keyboard: FocusRing {
+                    radius: Theme.radius-small;
+                    target-width: now-row.width;
+                    target-height: now-row.height;
+                }
             }
         }
 
         Rectangle {
-            y: root.now-height;
-            height: parent.height - root.now-height;
+            y: root.now-in-column ? 0 : root.now-height;
+            height: parent.height - self.y;
             visible: root.rows.length > 0;
             accessible-role: AccessibleRole.list;
             accessible-label: "Queue";
             list := ListView {
                 for row[i] in root.rows: Rectangle {
                     height: root.line;
-                    if row.kind < 0: Rectangle {
+                    if row.kind == -1 || row.kind == -3: Rectangle {
                         x: Theme.s3;
                         width: parent.width - Theme.s3 - Theme.s2;
                         HorizontalLayout {

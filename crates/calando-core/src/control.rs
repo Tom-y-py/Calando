@@ -12,7 +12,8 @@ use crate::albums;
 use crate::art;
 use crate::config::Config;
 use crate::gain;
-use crate::library::{Database, Stored};
+use crate::history::{self, Listening, Play, Played};
+use crate::library::{Database, Stored, now_ms};
 use crate::m3u;
 use crate::player::{FileProblem, Player, PlayerEvent};
 use crate::playlists::{self, Chosen, Refused, Removed};
@@ -29,6 +30,7 @@ pub use crate::albums::{
 };
 pub use crate::art::read_big as read_big_art;
 pub use crate::details::{Details, album_format, read as details};
+pub use crate::history::Span;
 pub use crate::playlists::{Entry, Kind, Node};
 pub use crate::search::{
     AlbumHit, Index as SearchIndex, PlaylistHit, Results as SearchResults, Top, TrackHit,
@@ -89,6 +91,10 @@ pub enum Command {
     ClearQueue,
     /// Plays track `index` of a part, skipping the ones before it in that part.
     JumpTo(QueuePart, usize),
+    /// Plays this track at once; the queue then carries on where it was.
+    PlayNow(usize),
+    /// Asks how often each track was played.
+    CountPlays(Span),
     SetRepeat(Repeat),
     SetShuffle(bool),
     /// Percent, 0 to 100; more counts as 100.
@@ -152,6 +158,12 @@ pub enum Command {
     /// Acts as if no audio output were left (`false`) or one had come back.
     #[cfg(feature = "test-internals")]
     PretendOutput(bool),
+    /// Acts as if this much more of the playing track had been heard.
+    #[cfg(feature = "test-internals")]
+    PretendHeard(Duration),
+    /// Acts as if it were this time, in milliseconds since 1970.
+    #[cfg(feature = "test-internals")]
+    PretendTime(i64),
 }
 
 /// What the core tells a front-end.
@@ -171,6 +183,11 @@ pub enum Event {
     /// The number of the track now playing, in the latest track list.
     TrackChanged(usize),
     QueueChanged(Arc<QueueView>),
+    /// The last 50 plays, newest first, of tracks the list holds; a track joins once it is over.
+    /// Sent at the start when there are any, and after every change.
+    HistoryChanged(Arc<Vec<usize>>),
+    /// Each track played in the span and how often, most played first.
+    PlaysCounted(Span, Arc<Vec<(usize, usize)>>),
     /// Sent at the start and after every change.
     VolumeChanged {
         volume: u8,
@@ -473,6 +490,19 @@ struct Core {
     starting: bool,
     /// Losing the output paused the playing track; it goes on when an output comes back.
     resume_when_back: bool,
+    listening: Listening,
+    /// Newest first, with the playing track's own play once that counts.
+    history: Vec<Played>,
+    /// The history as last sent.
+    history_sent: Arc<Vec<usize>>,
+    /// Plays that are not stored yet.
+    plays: Vec<Play>,
+    /// Storing plays failed and was reported; the next failures are not.
+    plays_unsaved: bool,
+    /// The playing track of the stored queue.
+    saved_playing: Option<PathBuf>,
+    #[cfg(feature = "test-internals")]
+    pretend_time: Option<i64>,
 }
 
 impl Core {
@@ -530,6 +560,14 @@ impl Core {
             skipped: HashSet::new(),
             starting: false,
             resume_when_back: false,
+            listening: Listening::default(),
+            history: Vec::new(),
+            history_sent: Arc::default(),
+            plays: Vec::new(),
+            plays_unsaved: false,
+            saved_playing: None,
+            #[cfg(feature = "test-internals")]
+            pretend_time: None,
         }
     }
 
@@ -569,6 +607,7 @@ impl Core {
                 }
                 Input::ThumbnailsMade(made) => self.thumbnails_made(made),
                 Input::Quit => {
+                    self.count_heard(self.heard());
                     if self.queue != Queue::default() {
                         self.save_queue();
                     }
@@ -604,7 +643,10 @@ impl Core {
                 let problems = problems::find(&self.tracks, &stored.found);
                 self.found = stored.found;
                 self.set_problems(problems);
+                self.history = stored.history;
                 self.restore_queue(stored.queue, stored.position);
+                self.restore_listening(stored.heard);
+                self.send_history();
                 self.set_playlists(stored.playlists);
                 if let Some((volume, muted)) = stored.volume {
                     (self.volume, self.muted) = (volume, muted);
@@ -671,6 +713,135 @@ impl Core {
             self.send(Event::Position(position));
         }
         self.send_queue();
+    }
+
+    /// A track that already counted before the restart is still playing, so its play is not
+    /// shown yet.
+    fn restore_listening(&mut self, heard: Duration) {
+        let Some(path) = self.queue.current().map(Path::to_path_buf) else {
+            return;
+        };
+        self.saved_playing = Some(path.clone());
+        self.start_listening(path);
+        self.listening.before = heard;
+        self.find_row();
+        if self.listened_enough(heard) {
+            let newest = self.history.first();
+            let own = newest.filter(|played| played.path == self.listening.path);
+            self.listening.counted_ms = own.map(|played| played.at_ms);
+        }
+    }
+
+    fn start_listening(&mut self, path: PathBuf) {
+        self.listening = Listening {
+            path,
+            ..Listening::default()
+        };
+    }
+
+    /// How much of the playing track has been heard.
+    fn heard(&self) -> Duration {
+        self.listening.before + self.player.heard()
+    }
+
+    fn listened_enough(&mut self, heard: Duration) -> bool {
+        if let Some(number) = self.number_of(&self.listening.path) {
+            self.listening.track = Some(self.tracks[number].clone());
+        }
+        (self.listening.track.as_ref()).is_some_and(|t| history::counts(heard, t.length))
+    }
+
+    /// Makes a play of the playing track once enough of it was heard, and tells whether it did.
+    /// `store_plays` stores it.
+    fn count_heard(&mut self, heard: Duration) -> bool {
+        if self.listening.counted_ms.is_some() || !self.listened_enough(heard) {
+            return false;
+        }
+        let at_ms = self.now_ms();
+        self.listening.counted_ms = Some(at_ms);
+        let path = self.listening.path.clone();
+        self.history.insert(
+            0,
+            Played {
+                path: path.clone(),
+                at_ms,
+            },
+        );
+        self.plays.push(Play {
+            path,
+            row: self.listening.row,
+            track: self.listening.track.clone(),
+            at_ms,
+        });
+        true
+    }
+
+    fn now_ms(&self) -> i64 {
+        #[cfg(feature = "test-internals")]
+        if let Some(time) = self.pretend_time {
+            return time;
+        }
+        now_ms()
+    }
+
+    /// Stores the plays that are not stored yet. Ones that cannot be are tried again with the
+    /// queue's next save, reported once.
+    fn store_plays(&mut self) {
+        if self.newer_database {
+            self.plays.clear();
+        }
+        if self.plays.is_empty() {
+            return;
+        }
+        // The stored queue can be older than this one, and name another track.
+        let same = self.saved_playing.as_ref() == Some(&self.listening.path);
+        let heard = same.then(|| self.heard());
+        match self.database.save_plays(&self.plays, heard) {
+            Ok(history) => {
+                self.plays.clear();
+                self.plays_unsaved = false;
+                self.history = history;
+                self.send_history();
+            }
+            Err(message) => {
+                if !std::mem::replace(&mut self.plays_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
+            }
+        }
+    }
+
+    /// Found when a track starts, as a scan can move the row to the file's new path.
+    fn find_row(&mut self) {
+        if self.listening.row.is_none() && !self.newer_database && self.queue.current().is_some() {
+            // Without it the play is stored by the file's path.
+            self.listening.row = self
+                .database
+                .track_row(&self.listening.path)
+                .unwrap_or_default();
+        }
+    }
+
+    /// Sends the history when it differs from the last one sent, without the play of the track
+    /// still playing.
+    fn send_history(&mut self) {
+        let shown = self.shown_history();
+        if shown != *self.history_sent {
+            self.history_sent = Arc::new(shown);
+            self.send(Event::HistoryChanged(self.history_sent.clone()));
+        }
+    }
+
+    /// Each track once, at its last play.
+    fn shown_history(&self) -> Vec<usize> {
+        let mut listed = HashSet::new();
+        let playing = (self.history.first())
+            .is_some_and(|newest| self.listening.counted_ms == Some(newest.at_ms));
+        (self.history.iter().skip(usize::from(playing)))
+            .filter_map(|played| self.number_of(&played.path))
+            .filter(|&number| listed.insert(number))
+            .take(history::SHOWN)
+            .collect()
     }
 
     fn number_of(&self, path: &Path) -> Option<usize> {
@@ -749,6 +920,8 @@ impl Core {
     /// "Next from" can hold the whole library. A failing save is reported once, not after
     /// every track change, until a save works again.
     fn store_queue(&mut self) {
+        self.store_plays();
+        self.find_row();
         // Not while the database does not hold the whole track list (it could not be read,
         // or a music folder could not be opened): the queue in memory may lack its tracks.
         if !self.stored {
@@ -761,7 +934,7 @@ impl Core {
             .saved_lists
             .as_ref()
             .is_none_or(|(a, f, p)| (a, f, p) != lists);
-        match (self.database).save_queue(&self.queue, self.position, changed) {
+        match (self.database).save_queue(&self.queue, self.position, self.heard(), changed) {
             Ok(()) => {
                 if changed {
                     self.saved_lists = Some((
@@ -770,6 +943,7 @@ impl Core {
                         self.queue.places.clone(),
                     ));
                 }
+                self.saved_playing = self.queue.current().map(Path::to_path_buf);
                 self.queue_unsaved = false;
             }
             Err(message) => {
@@ -789,6 +963,14 @@ impl Core {
             Command::Scan => self.scan(),
             #[cfg(feature = "test-internals")]
             Command::PretendOutput(present) => self.player.pretend_output(present),
+            #[cfg(feature = "test-internals")]
+            Command::PretendHeard(more) => {
+                self.listening.before += more;
+                self.count_heard(self.heard());
+                self.store_plays();
+            }
+            #[cfg(feature = "test-internals")]
+            Command::PretendTime(time) => self.pretend_time = Some(time),
             Command::Play(number) => {
                 if number >= self.tracks.len() {
                     self.send(Event::Error(format!("There is no track {number}")));
@@ -861,7 +1043,14 @@ impl Core {
                 };
                 match self.queue.previous(played) {
                     Some(Previous::Play(path)) => self.play(&path),
-                    Some(Previous::Restart) => self.seek(Duration::ZERO),
+                    Some(Previous::Restart) => {
+                        self.count_heard(self.heard());
+                        self.player.forget_heard();
+                        self.start_listening(self.listening.path.clone());
+                        self.seek(Duration::ZERO);
+                        self.store_queue();
+                        self.send_history();
+                    }
                     None => {}
                 }
             }
@@ -900,6 +1089,24 @@ impl Core {
             Command::JumpTo(part, index) => {
                 if let Some(path) = self.queue.jump(part, index) {
                     self.play(&path);
+                }
+            }
+            Command::PlayNow(number) => match self.tracks.get(number) {
+                Some(track) => {
+                    let path = track.path.clone();
+                    self.queue.play_now(path.clone());
+                    self.play(&path);
+                }
+                None => self.send(Event::Error(format!("There is no track {number}"))),
+            },
+            Command::CountPlays(span) => {
+                let counted = match self.newer_database {
+                    true => Ok(Vec::new()),
+                    false => (self.database).count_plays(span, self.now_ms(), &self.numbers),
+                };
+                match counted {
+                    Ok(counts) => self.send(Event::PlaysCounted(span, Arc::new(counts))),
+                    Err(message) => self.send(Event::Error(message)),
                 }
             }
             Command::SetRepeat(repeat) => {
@@ -1302,6 +1509,17 @@ impl Core {
             }
         }
         self.set_problems(problems);
+        if self.stored {
+            self.store_plays();
+            // A moved file has its plays under its new path now.
+            if self.plays.is_empty() {
+                match self.database.history() {
+                    Ok(history) => self.history = history,
+                    Err(message) => self.send(Event::Error(message)),
+                }
+            }
+        }
+        self.send_history();
         self.send(Event::ScanFinished {
             tracks: self.tracks.len(),
             failed,
@@ -1339,6 +1557,16 @@ impl Core {
         self.tracks = Arc::new(tracks);
         self.numbers = numbers(&self.tracks);
         self.send(Event::TrackListChanged(self.tracks.clone()));
+        self.renumber_queue(complete);
+        // Sent also with the same numbers: they name tracks of the new list now.
+        let shown = Arc::new(self.shown_history());
+        if !shown.is_empty() || !self.history_sent.is_empty() {
+            self.history_sent = shown.clone();
+            self.send(Event::HistoryChanged(shown));
+        }
+    }
+
+    fn renumber_queue(&mut self, complete: bool) {
         if self.queue == Queue::default() {
             return;
         }
@@ -1363,7 +1591,10 @@ impl Core {
 
     /// Plays the queue's playing track, which is `path`.
     fn play(&mut self, path: &Path) {
+        self.count_heard(self.heard());
+        self.start_listening(path.to_path_buf());
         self.play_at(path, Duration::ZERO);
+        self.send_history();
     }
 
     fn play_at(&mut self, path: &Path, start: Duration) {
@@ -1385,11 +1616,14 @@ impl Core {
     fn stop_at_end(&mut self) {
         self.skipped.clear();
         self.starting = false;
+        self.count_heard(self.heard());
         self.player.stop();
+        self.listening = Listening::default();
         self.loaded = false;
         self.position = Duration::ZERO;
         self.set_state(State::Stopped);
         self.queue_changed();
+        self.send_history();
     }
 
     fn seek(&mut self, position: Duration) {
@@ -1426,6 +1660,13 @@ impl Core {
             PlayerEvent::Position(position) => {
                 self.position = position;
                 self.send(Event::Position(position));
+                // Not on every event: a locked database makes each try wait.
+                if self.count_heard(self.heard()) {
+                    self.store_plays();
+                }
+            }
+            PlayerEvent::Heard(heard) => {
+                self.count_heard(self.listening.before + heard);
             }
             PlayerEvent::Advanced(path) => {
                 self.skipped.clear();
@@ -1435,7 +1676,9 @@ impl Core {
                             self.send(Event::TrackChanged(number));
                         }
                         self.position = Duration::ZERO;
+                        self.start_listening(path);
                         self.queue_changed();
+                        self.send_history();
                     }
                     // The queue changed after the player had gone on: play what it says now.
                     Some(next) => self.play(&next),
@@ -1506,6 +1749,7 @@ impl Core {
         }
         self.resume_when_back = self.state == State::Playing || self.starting;
         self.starting = false;
+        self.listening.before = self.heard();
         self.player.stop();
         // Events still on their way from the stopped play are dropped: play numbers start at 1.
         self.play = 0;

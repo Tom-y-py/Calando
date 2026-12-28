@@ -9,6 +9,7 @@ use rusqlite::{
 };
 
 use crate::control::Repeat;
+use crate::history::{self, Play, Played, Span};
 use crate::playlists::{self, Node, Refused};
 use crate::problems::{Found, Group, Key};
 use crate::queue::{Playing, Queue};
@@ -146,6 +147,17 @@ pub const SCHEMA: &[&str] = &[
     "
     ALTER TABLE queue_state ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0;
 ",
+    // Plays point at the track's row, as playlist entries do. `heard_ns` is how much of the
+    // queue's playing track was heard, so listening on after a restart does not count twice.
+    "
+    CREATE TABLE plays (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        track_id INTEGER NOT NULL REFERENCES tracks (id),
+        played_ms INTEGER NOT NULL
+    );
+    CREATE INDEX plays_by_track ON plays (track_id);
+    ALTER TABLE queue_state ADD COLUMN heard_ns INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -158,6 +170,10 @@ pub(crate) struct Stored {
     pub ignored: HashSet<Key>,
     pub queue: Queue,
     pub position: Duration,
+    /// How much of the queue's playing track was heard.
+    pub heard: Duration,
+    /// Newest first.
+    pub history: Vec<Played>,
     /// Percent and muted, if a volume was ever set.
     pub volume: Option<(u8, bool)>,
     /// Newest first.
@@ -266,6 +282,7 @@ impl Database {
         &self,
         queue: &Queue,
         position: Duration,
+        heard: Duration,
         lists: bool,
     ) -> Result<(), String> {
         let saved = (|| {
@@ -275,7 +292,7 @@ impl Database {
             let mut db = self
                 .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
                 .map_err(Problem::into_message)?;
-            write_queue(&mut db, queue, position, lists).map_err(|e| e.to_string())
+            write_queue(&mut db, queue, position, heard, lists).map_err(|e| e.to_string())
         })();
         saved.map_err(|e| {
             format!(
@@ -371,15 +388,84 @@ impl Database {
         })
     }
 
+    /// Stores plays with how much of the playing track was heard, in one transaction: a crash
+    /// between the two would count that track again. Gives the history after it.
+    pub(crate) fn save_plays(
+        &self,
+        plays: &[Play],
+        heard: Option<Duration>,
+    ) -> Result<Vec<Played>, String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let mut db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            let mut write = || -> rusqlite::Result<Vec<Played>> {
+                // Immediate waits for a scan that is saving; a read that turns into a write fails.
+                let t = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                history::add(&t, plays)?;
+                if let Some(heard) = heard {
+                    t.execute("UPDATE queue_state SET heard_ns = ?", [nanos(heard)])?;
+                }
+                let history = history::read(&t)?;
+                t.commit()?;
+                Ok(history)
+            };
+            write().map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the play history in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    pub(crate) fn history(&self) -> Result<Vec<Played>, String> {
+        self.read(Vec::new(), history::read)
+    }
+
+    pub(crate) fn count_plays(
+        &self,
+        span: Span,
+        now_ms: i64,
+        numbers: &HashMap<PathBuf, usize>,
+    ) -> Result<Vec<(usize, usize)>, String> {
+        self.read(Vec::new(), |db| history::count(db, span, now_ms, numbers))
+    }
+
+    /// The row of the file at this path, if there is one.
+    pub(crate) fn track_row(&self, path: &Path) -> Result<Option<i64>, String> {
+        self.read(None, |db| {
+            db.query_row(
+                "SELECT id FROM tracks WHERE path = ? AND NOT unscanned",
+                [path_bytes(path)],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
     /// The playlists as stored, after a scan that may have moved or lost files.
     pub(crate) fn playlists(&self) -> Result<Vec<Node>, String> {
+        self.read(Vec::new(), playlists::read)
+    }
+
+    /// Reads from the database; `none` when there is no file yet.
+    fn read<T>(
+        &self,
+        none: T,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
         if !self.path.exists() {
-            return Ok(Vec::new());
+            return Ok(none);
         }
         let db = self
             .open(OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(Problem::into_message)?;
-        playlists::read(&db).map_err(|e| self.unavailable(e.to_string()))
+        read(&db).map_err(|e| self.unavailable(e.to_string()))
     }
 
     /// Opens the file and brings its schema up to date, one step per transaction.
@@ -518,7 +604,7 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
             });
         }
     }
-    let (queue, position) = read_queue(db)?;
+    let (queue, position, heard) = read_queue(db)?;
     let volume = db
         .query_row("SELECT percent, muted FROM volume", [], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
@@ -535,6 +621,8 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         ignored,
         queue,
         position,
+        heard,
+        history: history::read(db)?,
         volume,
         recent_searches,
         playlists: playlists::read(db)?,
@@ -545,7 +633,8 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
 const ADDED: &str = "added";
 const FROM: &str = "from";
 
-fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
+/// The queue, with how far its playing track had played and how much of it was heard.
+fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> {
     let mut queue = Queue::default();
     let mut rows =
         db.prepare("SELECT part, path, list_place FROM queue_tracks ORDER BY part, place")?;
@@ -571,7 +660,7 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
     let state = db
         .query_row(
             "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-                    goes_on
+                    goes_on, heard_ns
              FROM queue_state",
             [],
             |row| {
@@ -584,12 +673,15 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
                     row.get::<_, String>(5)?,
                     row.get::<_, bool>(6)?,
                     row.get::<_, bool>(7)?,
+                    row.get::<_, i64>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((from_name, at, added, playing, position_ns, repeat, shuffle, goes_on)) = state else {
-        return Ok((queue, Duration::ZERO));
+    let Some((from_name, at, added, playing, position_ns, repeat, shuffle, goes_on, heard_ns)) =
+        state
+    else {
+        return Ok((queue, Duration::ZERO, Duration::ZERO));
     };
     queue.from_name = from_name;
     queue.at = at
@@ -611,13 +703,15 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration)> {
         }
         queue.next_round = fastrand::u64(..);
     }
-    Ok((queue, Duration::from_nanos(position_ns.max(0) as u64)))
+    let time = |ns: i64| Duration::from_nanos(ns.max(0) as u64);
+    Ok((queue, time(position_ns), time(heard_ns)))
 }
 
 fn write_queue(
     db: &mut Connection,
     queue: &Queue,
     position: Duration,
+    heard: Duration,
     lists: bool,
 ) -> rusqlite::Result<()> {
     let t = db.transaction()?;
@@ -641,20 +735,25 @@ fn write_queue(
     t.execute(
         "INSERT OR REPLACE INTO queue_state
          (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-          goes_on)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
+          goes_on, heard_ns)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             queue.from_name,
             queue.at.map(|at| at as i64),
             added,
             queue.playing.is_some(),
-            position.as_nanos().min(i64::MAX as u128) as i64,
+            nanos(position),
             queue.repeat.name(),
             queue.shuffle,
             queue.goes_on,
+            nanos(heard),
         ],
     )?;
     t.commit()
+}
+
+fn nanos(time: Duration) -> i64 {
+    time.as_nanos().min(i64::MAX as u128) as i64
 }
 
 const FAILED_FILE: &str = "failed file";
@@ -821,6 +920,10 @@ fn write_tracks(
                 if let Some(stand_in) = unscanned.remove(&track.path) {
                     t.execute(
                         "UPDATE playlist_entries SET track_id = ? WHERE track_id = ?",
+                        [id, stand_in],
+                    )?;
+                    t.execute(
+                        "UPDATE plays SET track_id = ? WHERE track_id = ?",
                         [id, stand_in],
                     )?;
                     t.execute("DELETE FROM track_artists WHERE track_id = ?", [stand_in])?;

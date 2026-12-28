@@ -2,7 +2,8 @@
 //! and "Next from", each under its heading, made from the core's queue; the commands its
 //! tracks send; and where focus goes when the queue changes under it.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,6 +24,11 @@ const CLEAR: i32 = 2;
 const FROM: i32 = 3;
 /// The panel's number for "a track of the column".
 const LINE: i32 = 1;
+const HISTORY_BUTTON: i32 = 4;
+/// A played track: a part of the column, as `ADDED` and `FROM` are.
+const PLAYED: i32 = 5;
+/// Lines left free for the Now playing row, between the played tracks and the queue.
+const NOW_LINES: usize = 2;
 
 /// Where an edit sent from the panel puts focus once the core answers. The track numbers say
 /// which answer it is: an edit the core did not make leaves no answer, and the next change is
@@ -42,8 +48,14 @@ pub struct QueuePanel {
     /// The track list the lines were made from, to know a focused track by its file when the
     /// numbers change.
     tracks: Arc<Vec<Track>>,
+    stopped: bool,
     now: Option<usize>,
     now_art: Option<String>,
+    /// The played tracks, newest first, and whether the column shows them.
+    history: Arc<Vec<usize>>,
+    history_on: bool,
+    /// The ones in the column, oldest first.
+    played: Vec<usize>,
     added: Vec<usize>,
     from: Vec<usize>,
     /// The queue's place of each track of `added` and `from`, which the commands name.
@@ -62,8 +74,12 @@ impl QueuePanel {
         QueuePanel {
             view: None,
             tracks: Arc::new(Vec::new()),
+            stopped: false,
             now: None,
             now_art: None,
+            history: Arc::default(),
+            history_on: false,
+            played: Vec::new(),
             added: Vec::new(),
             from: Vec::new(),
             added_places: Vec::new(),
@@ -74,6 +90,33 @@ impl QueuePanel {
         }
     }
 
+    /// The history under the numbers of a new track list, until the core sends its own: the
+    /// queue comes before it.
+    pub fn renumber_history(&mut self, tracks: &[Track]) {
+        let path = |&n: &usize| self.tracks.get(n).map(|t| t.path.as_path());
+        let paths: Vec<&Path> = self.history.iter().filter_map(path).collect();
+        let wanted: HashSet<&Path> = paths.iter().copied().collect();
+        let numbers: HashMap<&Path, usize> = (tracks.iter().enumerate())
+            .filter(|(_, t)| wanted.contains(t.path.as_path()))
+            .map(|(n, t)| (t.path.as_path(), n))
+            .collect();
+        self.history = Arc::new(
+            paths
+                .iter()
+                .filter_map(|p| numbers.get(p).copied())
+                .collect(),
+        );
+    }
+
+    /// Shown with the next `set_queue`, as is `show_history`.
+    pub fn set_history(&mut self, played: Arc<Vec<usize>>) {
+        self.history = played;
+    }
+
+    pub fn show_history(&mut self, on: bool) {
+        self.history_on = on;
+    }
+
     /// A new queue from the core, or the same one after playback stopped. Gives where the
     /// panel's focus goes, for `queue-changed`, which the caller invokes once no Rust state is
     /// borrowed (its focus moves may call back).
@@ -82,12 +125,14 @@ impl QueuePanel {
         app: &AppWindow,
         grid: &mut Grid,
         view: Option<Arc<QueueView>>,
-        stopped: bool,
+        stopped: Option<bool>,
     ) -> Option<(i32, i32)> {
         if let Some(view) = view {
             self.view = Some(view);
         }
-        let view = self.view.clone()?;
+        self.stopped = stopped.unwrap_or(self.stopped);
+        // The history comes alone when nothing was in the queue at the start.
+        let view = self.view.clone().unwrap_or_default();
         let item = app.get_queue_focus();
         let (item, old) = match item {
             LINE => self.part_of(app.get_queue_selected().max(0) as usize),
@@ -97,7 +142,7 @@ impl QueuePanel {
 
         let tracks = grid.tracks().clone();
         self.tracks = tracks.clone();
-        self.now = if stopped { None } else { view.playing };
+        self.now = if self.stopped { None } else { view.playing };
         let known = |numbers: &[usize], places: &[usize]| -> (Vec<usize>, Vec<usize>) {
             (numbers.iter().zip(places))
                 .filter(|&(&n, _)| n < tracks.len())
@@ -105,8 +150,14 @@ impl QueuePanel {
         };
         (self.added, self.added_places) = known(&view.next_in_queue, &view.next_in_queue_places);
         (self.from, self.from_places) = known(&view.next_from, &view.next_from_places);
+        let shown = self.history.iter().rev().filter(|&&n| n < tracks.len());
+        let played: Vec<usize> = shown.copied().collect();
+        let has_history = !played.is_empty();
+        self.played = if self.history_on { played } else { Vec::new() };
         let new = Shape {
             now: self.now,
+            played: &self.played,
+            has_history,
             added: &self.added,
             from: &self.from,
         };
@@ -124,11 +175,13 @@ impl QueuePanel {
         let line = self.line_of(item, place);
 
         self.fill(grid, &view.next_from_name);
+        app.set_queue_has_history(has_history);
+        app.set_queue_history_count(self.played.len() as i32);
         app.set_queue_added_count(self.added.len() as i32);
         app.set_queue_from_count(self.from.len() as i32);
         self.show_now(app, grid);
         self.want(grid);
-        let item = if item == ADDED || item == FROM {
+        let item = if [ADDED, FROM, PLAYED].contains(&item) {
             LINE
         } else {
             item
@@ -138,6 +191,10 @@ impl QueuePanel {
 
     /// The part and place of a line of the column.
     fn part_of(&self, line: usize) -> (i32, usize) {
+        if line < self.played.len() {
+            return (PLAYED, line);
+        }
+        let line = line.saturating_sub(self.queue_line());
         let heading = usize::from(!self.added.is_empty());
         if line < heading + self.added.len() {
             (ADDED, line.saturating_sub(heading))
@@ -147,13 +204,19 @@ impl QueuePanel {
         }
     }
 
-    /// The line of a track of a part; 0 for the other items.
+    /// The queue's first line, after the played tracks and the lines left free.
+    fn queue_line(&self) -> usize {
+        self.played.len() + free_lines(&self.played, self.now)
+    }
+
+    /// The line of a track of a part; the queue's first line for the other items.
     fn line_of(&self, part: i32, place: usize) -> usize {
-        let heading = usize::from(!self.added.is_empty());
+        let heading = self.queue_line() + usize::from(!self.added.is_empty());
         match part {
+            PLAYED => place,
             ADDED => heading + place,
             FROM => heading + self.added.len() + 1 + place,
-            _ => 0,
+            _ => self.queue_line(),
         }
     }
 
@@ -161,6 +224,7 @@ impl QueuePanel {
         let numbers = match part {
             ADDED => &self.added,
             FROM => &self.from,
+            PLAYED => &self.played,
             _ => return None,
         };
         Some(self.tracks.get(*numbers.get(place)?)?.path.clone())
@@ -170,10 +234,13 @@ impl QueuePanel {
     /// under its heading with the count.
     fn fill(&mut self, grid: &Grid, from_name: &str) {
         let lookup = grid.lookup();
-        let art = ArtImages::of(grid, &lookup, self.added.iter().chain(&self.from).copied());
+        let shown = self.played.iter().chain(&self.added).chain(&self.from);
+        let art = ArtImages::of(grid, &lookup, shown.copied());
         let lines = QueueLines {
             tracks: self.tracks.clone(),
             lookup,
+            played: self.played.clone(),
+            free: free_lines(&self.played, self.now),
             added: self.added.clone(),
             from: self.from.clone(),
             from_name: from_name.to_string(),
@@ -255,6 +322,7 @@ impl QueuePanel {
     fn numbers(&self, part: i32) -> &[usize] {
         match part {
             ADDED => &self.added,
+            PLAYED => &self.played,
             _ => &self.from,
         }
     }
@@ -270,9 +338,12 @@ impl QueuePanel {
 
     pub fn jump(&mut self, part: i32, row: usize) -> Option<Command> {
         let number = *self.numbers(part).get(row)?;
-        let place = self.place(part, row)?;
+        let command = match part {
+            PLAYED => Command::PlayNow(number),
+            _ => Command::JumpTo(queue_part(part), self.place(part, row)?),
+        };
         self.expect = Some(Expect::Jumped(number));
-        Some(Command::JumpTo(queue_part(part), place))
+        Some(command)
     }
 
     pub fn remove(&mut self, part: i32, row: usize) -> Option<Command> {
@@ -318,6 +389,13 @@ impl QueuePanel {
     }
 }
 
+fn free_lines(played: &[usize], now: Option<usize>) -> usize {
+    match now {
+        Some(_) if !played.is_empty() => NOW_LINES,
+        _ => 0,
+    }
+}
+
 fn queue_part(part: i32) -> QueuePart {
     match part {
         ADDED => QueuePart::NextInQueue,
@@ -350,6 +428,8 @@ fn track_row(track: &Track, art: Image, art_state: i32) -> QueueRow {
 struct QueueLines {
     tracks: Arc<Vec<Track>>,
     lookup: Rc<AlbumLookup>,
+    played: Vec<usize>,
+    free: usize,
     added: Vec<usize>,
     from: Vec<usize>,
     from_name: String,
@@ -358,13 +438,21 @@ struct QueueLines {
 
 /// A line of the column.
 enum Line {
+    Free,
     Heading(i32),
     Track(i32, usize),
 }
 
 impl QueueLines {
     fn line(&self, line: usize) -> Option<Line> {
-        let mut at = line;
+        if line < self.played.len() {
+            return Some(Line::Track(PLAYED, line));
+        }
+        let mut at = line - self.played.len();
+        if at < self.free {
+            return Some(Line::Free);
+        }
+        at -= self.free;
         for (kind, numbers) in [(ADDED, &self.added), (FROM, &self.from)] {
             if numbers.is_empty() {
                 continue;
@@ -381,16 +469,16 @@ impl QueueLines {
     }
 
     fn number(&self, kind: i32, place: usize) -> usize {
-        if kind == ADDED {
-            self.added[place]
-        } else {
-            self.from[place]
+        match kind {
+            ADDED => self.added[place],
+            PLAYED => self.played[place],
+            _ => self.from[place],
         }
     }
 
     fn art_of(&self, line: usize) -> Option<&str> {
         match self.line(line)? {
-            Line::Heading(_) => None,
+            Line::Heading(_) | Line::Free => None,
             Line::Track(kind, place) => self.lookup.art(self.number(kind, place)),
         }
     }
@@ -401,7 +489,7 @@ impl Rows for QueueLines {
 
     fn count(&self) -> usize {
         let part = |n: &Vec<usize>| if n.is_empty() { 0 } else { n.len() + 1 };
-        part(&self.added) + part(&self.from)
+        self.played.len() + self.free + part(&self.added) + part(&self.from)
     }
 
     fn row(&self, line: usize) -> Option<QueueRow> {
@@ -414,6 +502,7 @@ impl Rows for QueueLines {
             art_state: 0,
         };
         Some(match self.line(line)? {
+            Line::Free => heading(-PLAYED, String::new(), String::new()),
             Line::Heading(ADDED) => heading(-ADDED, "Next in queue".into(), String::new()),
             Line::Heading(_) => {
                 let count = match self.from.len() {
@@ -437,6 +526,9 @@ impl Rows for QueueLines {
 /// The new queue, as far as focus cares.
 struct Shape<'a> {
     now: Option<usize>,
+    /// The played tracks in the column, and whether there are any to show.
+    played: &'a [usize],
+    has_history: bool,
     added: &'a [usize],
     from: &'a [usize],
 }
@@ -490,6 +582,12 @@ impl Shape<'_> {
                 }
                 self.after_removal(item, row)
             }
+            // Tracks that join come below it; past 50 the oldest goes.
+            PLAYED => (self.played.iter().enumerate())
+                .filter(|(_, n)| is(n))
+                .min_by_key(|(i, _)| i.abs_diff(row))
+                .map_or_else(|| self.start(), |(i, _)| (PLAYED, i)),
+            HISTORY_BUTTON if !self.has_history => self.start(),
             NOW if self.now.is_none() => self.start(),
             CLEAR if self.added.is_empty() => {
                 if self.from.is_empty() {
@@ -537,7 +635,13 @@ mod tests {
     use super::*;
 
     fn shape<'a>(now: Option<usize>, added: &'a [usize], from: &'a [usize]) -> Shape<'a> {
-        Shape { now, added, from }
+        Shape {
+            now,
+            played: &[],
+            has_history: false,
+            added,
+            from,
+        }
     }
 
     fn lines_of(added: &[usize], from: &[usize]) -> Vec<String> {
@@ -548,6 +652,7 @@ mod tests {
         };
         (0..lines.count() + 1)
             .map(|i| match lines.line(i) {
+                Some(Line::Free) => "free".to_string(),
                 Some(Line::Heading(kind)) => format!("heading {kind}"),
                 Some(Line::Track(kind, place)) => format!("{kind}:{place}"),
                 None => "none".to_string(),
@@ -564,6 +669,22 @@ mod tests {
         assert_eq!(lines_of(&[], &[5, 6]), ["heading 3", "3:0", "3:1", "none"]);
         assert_eq!(lines_of(&[7], &[]), ["heading 1", "1:0", "none"]);
         assert_eq!(lines_of(&[], &[]), ["none"]);
+    }
+
+    #[test]
+    fn played_tracks_come_first_then_the_lines_for_now_playing() {
+        let lines = QueueLines {
+            played: vec![1, 2],
+            free: NOW_LINES,
+            from: vec![5],
+            ..QueueLines::default()
+        };
+        assert_eq!(lines.count(), 6);
+        assert!(matches!(lines.line(1), Some(Line::Track(PLAYED, 1))));
+        assert!(matches!(lines.line(3), Some(Line::Free)));
+        assert!(matches!(lines.line(4), Some(Line::Heading(FROM))));
+        assert!(matches!(lines.line(5), Some(Line::Track(FROM, 0))));
+        assert!(lines.line(6).is_none());
     }
 
     #[test]

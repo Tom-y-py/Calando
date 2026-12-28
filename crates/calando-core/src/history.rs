@@ -1,0 +1,153 @@
+//! The plays: when a track counts as played, and the plays the database keeps
+//! (docs/build-plan.md, milestone 5).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::library::path_from_bytes;
+use crate::playlists::{known_row, track_row};
+use crate::scan::Track;
+
+/// How many tracks the History list shows.
+pub(crate) const SHOWN: usize = 50;
+const ALWAYS_COUNTS: Duration = Duration::from_secs(4 * 60);
+
+/// Whether a track of this length counts as played once `heard` of it was heard: half of it or
+/// 4 minutes, whichever comes first. A length of zero is one that is not known.
+pub fn counts(heard: Duration, length: Duration) -> bool {
+    let enough = match length / 2 {
+        Duration::ZERO => ALWAYS_COUNTS,
+        half => half.min(ALWAYS_COUNTS),
+    };
+    heard >= enough
+}
+
+/// The time a play count covers. Months and years begin at midnight, local time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Span {
+    Month,
+    Year,
+    AllTime,
+}
+
+/// One playing of the queue's track, from its start until another starts.
+#[derive(Debug, Default)]
+pub(crate) struct Listening {
+    pub path: PathBuf,
+    /// The track's database row, once known. A file renamed while it plays keeps it.
+    pub row: Option<i64>,
+    /// As the track list last had it.
+    pub track: Option<Track>,
+    /// Heard before the player last opened the file: before a restart or a lost output.
+    pub before: Duration,
+    /// When it counted as played, in milliseconds since 1970.
+    pub counted_ms: Option<i64>,
+}
+
+/// A play to store.
+#[derive(Debug, Clone)]
+pub(crate) struct Play {
+    pub path: PathBuf,
+    pub row: Option<i64>,
+    pub track: Option<Track>,
+    pub at_ms: i64,
+}
+
+/// A play as listed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Played {
+    pub path: PathBuf,
+    pub at_ms: i64,
+}
+
+pub(crate) fn add(t: &Transaction, plays: &[Play]) -> rusqlite::Result<()> {
+    for play in plays {
+        // A row made for a file no scan had seen may have given way to the file's own since.
+        let kept = match play.row {
+            Some(row) => t
+                .query_row("SELECT id FROM tracks WHERE id = ?", [row], |r| r.get(0))
+                .optional()?,
+            None => None,
+        };
+        let row = match (kept, &play.track) {
+            (Some(row), _) => Some(row),
+            (None, Some(track)) => Some(track_row(
+                t,
+                &play.path,
+                &track.title,
+                &track.artists,
+                track.length,
+                Some(play.at_ms),
+            )?),
+            (None, None) => known_row(t, &play.path)?,
+        };
+        if let Some(row) = row {
+            t.execute(
+                "INSERT INTO plays (track_id, played_ms) VALUES (?, ?)",
+                params![row, play.at_ms],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The newest play, then the last play before it of each track, newest first: the newest can be
+/// of the track still playing, whose earlier play is then the one shown. Only tracks the
+/// library holds, and in the order they were stored, so a clock set back does not mix them up.
+pub(crate) fn read(db: &Connection) -> rusqlite::Result<Vec<Played>> {
+    db.prepare(
+        "SELECT t.path, p.played_ms, MAX(p.id) AS last FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE t.position IS NOT NULL OR t.unscanned
+         GROUP BY p.track_id, p.id = (SELECT MAX(id) FROM plays)
+         ORDER BY last DESC LIMIT ?",
+    )?
+    .query_map([SHOWN as i64 + 1], |row| {
+        Ok(Played {
+            path: path_from_bytes(row.get(0)?),
+            at_ms: row.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+/// Each track played in the span with its number of plays, most first; with as many, the one
+/// played last comes first.
+pub(crate) fn count(
+    db: &Connection,
+    span: Span,
+    now_ms: i64,
+    numbers: &HashMap<PathBuf, usize>,
+) -> rusqlite::Result<Vec<(usize, usize)>> {
+    let start = match span {
+        Span::Month => Some("start of month"),
+        Span::Year => Some("start of year"),
+        Span::AllTime => None,
+    };
+    let since: i64 = match start {
+        Some(start) => db.query_row(
+            "SELECT CAST(strftime('%s', ?, 'unixepoch', 'localtime', ?, 'utc') AS INTEGER) * 1000",
+            params![now_ms.div_euclid(1000), start],
+            |row| row.get(0),
+        )?,
+        None => i64::MIN,
+    };
+    let mut rows = db.prepare(
+        "SELECT t.path, COUNT(*) FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE p.played_ms >= ?
+         GROUP BY p.track_id ORDER BY COUNT(*) DESC, MAX(p.id) DESC",
+    )?;
+    let rows = rows.query_map([since], |row| {
+        Ok((path_from_bytes(row.get(0)?), row.get::<_, i64>(1)?))
+    })?;
+    let mut counts = Vec::new();
+    for row in rows {
+        let (path, plays) = row?;
+        if let Some(&number) = numbers.get(&path) {
+            counts.push((number, plays as usize));
+        }
+    }
+    Ok(counts)
+}

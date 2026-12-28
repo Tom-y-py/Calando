@@ -238,6 +238,7 @@ fn read_only(world: &mut Calando) {
     set_writable(world, false);
 }
 
+#[given("the library database can be written again")]
 #[when("the library database can be written again")]
 fn writable_again(world: &mut Calando) {
     set_writable(world, true);
@@ -325,11 +326,12 @@ fn restart_from_version_10(world: &mut Calando) {
     world.restart_core_with(|_| {
         let db = rusqlite::Connection::open(&path).expect("open the database");
         db.execute_batch(
-            "DROP TABLE playlist_entries; DROP TABLE playlist_nodes; 
+            "DROP TABLE plays; ALTER TABLE queue_state DROP COLUMN heard_ns;
+             DROP TABLE playlist_entries; DROP TABLE playlist_nodes; 
              ALTER TABLE tracks DROP COLUMN unscanned;
              ALTER TABLE queue_state DROP COLUMN goes_on; PRAGMA user_version = 10;",
         )
-        .expect("take schema steps 11 and 12 back");
+        .expect("take schema steps 11 to 13 back");
     });
 }
 

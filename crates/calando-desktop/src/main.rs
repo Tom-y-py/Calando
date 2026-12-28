@@ -439,6 +439,11 @@ fn queue_callbacks(app: &AppWindow, core: &Rc<control::CoreHandle>) {
             c.send(command);
         }
     });
+    let w = app.as_weak();
+    app.on_queue_show_history(move |on| {
+        with_queue(|q| q.show_history(on));
+        show_queue_panel(&w.unwrap(), None, None);
+    });
     app.on_queue_rows_shown(move |first, last| {
         let shown = (first >= 0).then_some((first as usize, last.max(0) as usize));
         with_grid(|g| with_queue(|q| q.rows_shown(g, shown)));
@@ -696,8 +701,9 @@ fn refresh_playlist_page(app: &AppWindow) {
     }
 }
 
-/// Shows a new queue in the panel, or the same one after playback stopped.
-fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: bool) {
+/// Shows a new queue in the panel, or the same one after playback stopped or the history
+/// changed. `stopped` is none when that is as it was.
+fn show_queue_panel(app: &AppWindow, view: Option<Arc<QueueView>>, stopped: Option<bool>) {
     let started = std::time::Instant::now();
     let focus = with_grid(|g| with_queue(|q| q.set_queue(app, g, view, stopped)))
         .flatten()
@@ -1264,6 +1270,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     tracks = list.clone();
                     current = None;
                     Box::new(move |app| {
+                        with_queue(|q| q.renumber_history(&list));
                         app.set_current(-1);
                         let shown =
                             app.get_page() == "library" && app.get_library_tab() == "Tracks";
@@ -1323,8 +1330,14 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     show_queue(&app, &queue, stopped);
                     with_playlists(|p| p.set_playing_from(&app, &queue.next_from_name));
                     with_album(|a| a.set_playing_from(&app, &queue.next_from_name));
-                    show_queue_panel(&app, Some(queue), stopped);
+                    show_queue_panel(&app, Some(queue), Some(stopped));
                 }),
+                Event::HistoryChanged(played) => Box::new(move |app| {
+                    with_queue(|q| q.set_history(played));
+                    show_queue_panel(&app, None, None);
+                }),
+                // Nothing asks for counts before Home and the artist page.
+                Event::PlaysCounted(..) => continue,
                 Event::VolumeChanged { volume, muted } => Box::new(move |app| {
                     app.set_volume(volume.into());
                     app.set_muted(muted);
@@ -1390,7 +1403,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_can_play(false);
                         app.set_can_previous(false);
                         app.set_can_next(false);
-                        show_queue_panel(&app, None, true);
+                        show_queue_panel(&app, None, Some(true));
                     })
                 }
                 Event::Position(position) => {

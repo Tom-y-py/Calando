@@ -40,6 +40,8 @@ pub enum PlayerEvent {
     /// The next file, given with `set_next`, has started without a gap; positions now count
     /// in it.
     Advanced(PathBuf),
+    /// How much of the file that ended was heard; comes just before `Advanced`.
+    Heard(Duration),
     Position(Duration),
     Finished,
     /// A file could not be played, or stopped partway; `Finished` or `Advanced` follows, as
@@ -188,6 +190,22 @@ impl Player {
         self.session = None;
     }
 
+    /// How much of the current file has been heard since it was opened: the sound played, so
+    /// not what a pause or a seek left out.
+    pub fn heard(&self) -> Duration {
+        self.session
+            .as_ref()
+            .map_or(Duration::ZERO, |s| s.shared.heard())
+    }
+
+    /// Counts what is heard of the current file from here on.
+    pub fn forget_heard(&mut self) {
+        if let Some(session) = &self.session {
+            let shared = &session.shared;
+            (shared.heard_from).store(shared.played.load(Ordering::Acquire), Ordering::Release);
+        }
+    }
+
     /// Where playback is in the current file, counted from the sound actually played.
     pub fn position(&self) -> Option<Duration> {
         self.session.as_ref().map(|s| s.shared.position())
@@ -331,6 +349,8 @@ struct Shared {
     played: AtomicU64,
     /// `played` minus this is the position in the file, in frames.
     start: AtomicI64,
+    /// `played` minus this is what was heard of the file.
+    heard_from: AtomicU64,
     /// Total frames handed to the output once the file is fully decoded.
     end: AtomicU64,
     paused: AtomicBool,
@@ -360,6 +380,15 @@ impl Shared {
         .max(0);
         Duration::from_secs_f64(frames as f64 / f64::from(self.rate))
     }
+
+    fn heard(&self) -> Duration {
+        self.heard_at(self.played.load(Ordering::Acquire))
+    }
+
+    fn heard_at(&self, played: u64) -> Duration {
+        let frames = played.saturating_sub(self.heard_from.load(Ordering::Acquire));
+        Duration::from_secs_f64(frames as f64 / f64::from(self.rate))
+    }
 }
 
 struct Session {
@@ -385,6 +414,7 @@ impl Session {
             volume,
             played: AtomicU64::new(0),
             start: AtomicI64::new(0),
+            heard_from: AtomicU64::new(0),
             end: AtomicU64::new(u64::MAX),
             paused: AtomicBool::new(false),
             flush: AtomicBool::new(false),
@@ -1046,9 +1076,12 @@ fn watch(shared: Arc<Shared>, events: Events) {
                 _ => None,
             }
         };
-        if let Some((_, next)) = reached {
+        if let Some((at, next)) = reached {
+            let heard = shared.heard_at(at);
+            shared.heard_from.store(at, Ordering::Release);
             last_played = played;
             last_position = Instant::now();
+            events(PlayerEvent::Heard(heard));
             events(PlayerEvent::Advanced(next));
         }
         let at_end = played >= shared.end.load(Ordering::Acquire);

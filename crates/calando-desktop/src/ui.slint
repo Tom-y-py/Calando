@@ -101,6 +101,8 @@ export component AppWindow inherits Window {
     in property <[QueueRow]> queue-rows;
     in property <int> queue-added-count;
     in property <int> queue-from-count;
+    in property <bool> queue-has-history;
+    in property <int> queue-history-count;
     out property <int> queue-focus: panel.queue-item;
     in property <NowPlayingInfo> now-playing;
     out property <int> queue-selected: panel.selected;
@@ -224,6 +226,7 @@ export component AppWindow inherits Window {
     callback queue-move(int, int, int);
     callback queue-move-to-queue(int, int);
     callback queue-clear;
+    callback queue-show-history(bool);
     callback queue-rows-shown(int, int);
     callback now-jump-next;
     // The Now playing tab shows, or no longer does: its big art is decoded only while shown.
@@ -1160,6 +1163,8 @@ export component AppWindow inherits Window {
                         rows: root.queue-rows;
                         added-count: root.queue-added-count;
                         from-count: root.queue-from-count;
+                        has-history: root.queue-has-history;
+                        history-count: root.queue-history-count;
                         switch-tab(tab) => { root.panel-tab = tab; }
                         close => { root.panel-tab = ""; }
                         tab-out => { root.enter(root.next-region(Region.side-panel, true)); }
@@ -1169,6 +1174,7 @@ export component AppWindow inherits Window {
                         move(part, from, to) => { root.queue-move(part, from, to); }
                         move-to-queue(from, to) => { root.queue-move-to-queue(from, to); }
                         clear => { root.queue-clear(); }
+                        show-history(on) => { root.queue-show-history(on); }
                         rows-shown(first, last) => { root.queue-rows-shown(first, last); }
                         now-playing: root.now-playing;
                         open-album => { root.queue-open-now(); }

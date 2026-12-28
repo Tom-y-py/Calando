@@ -217,6 +217,7 @@ fn read_every_file(world: &mut Calando) {
     }
 }
 
+#[given(expr = "{string} is renamed to {string}")]
 #[when(expr = "{string} is renamed to {string}")]
 fn rename_in_music_folder(world: &mut Calando, from: String, to: String) {
     let (from, to) = (world.in_music_folder(&from), world.in_music_folder(&to));

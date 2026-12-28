@@ -354,6 +354,11 @@ impl Queue {
         self.current().map(Path::to_path_buf)
     }
 
+    /// Plays a track that is not taken from the queue, which then goes on where it was.
+    pub fn play_now(&mut self, path: PathBuf) {
+        self.playing = Some(Playing::Added(path));
+    }
+
     /// Drops the tracks the library no longer holds. The playing track stays where it is, so
     /// a file deleted while it plays is the player's problem (step 3.5), not the queue's.
     pub fn keep_only(&mut self, library: &HashSet<&Path>) {
