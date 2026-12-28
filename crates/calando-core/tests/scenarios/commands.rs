@@ -456,6 +456,33 @@ fn paused_arrives(world: &mut Calando) {
     assert_eq!(event, Some(Event::Paused));
 }
 
+#[then("it stays paused when I send Next and then Pause, 0 to 200 ms later")]
+fn pause_while_starting(world: &mut Calando) {
+    let core = world.core();
+    let mut undone = Vec::new();
+    for delay in (0..=200).step_by(5) {
+        core.handle.send(Command::Next);
+        std::thread::sleep(Duration::from_millis(delay));
+        core.handle.send(Command::Pause);
+        let paused = core.wait_for(Duration::from_secs(1), |e| *e == Event::Paused);
+        assert_eq!(paused, Some(Event::Paused), "after {delay} ms");
+        let late = core.wait_for(Duration::from_millis(300), |e| *e == Event::Playing);
+        if late.is_some() {
+            undone.push(delay);
+        } else {
+            core.handle.send(Command::Resume);
+            let playing = core.wait_for(Duration::from_secs(1), |e| *e == Event::Playing);
+            assert_eq!(playing, Some(Event::Playing), "after {delay} ms");
+        }
+        let sound = core.wait_for(Duration::from_secs(2), |e| matches!(e, Event::Position(_)));
+        assert!(
+            sound.is_some() || undone.contains(&delay),
+            "after {delay} ms"
+        );
+    }
+    assert!(undone.is_empty(), "undone when sent after ms: {undone:?}");
+}
+
 #[then(expr = "no position events arrive for {int} s")]
 fn no_positions(world: &mut Calando, secs: u64) {
     let event = world.core().wait_for(Duration::from_secs(secs), |e| {

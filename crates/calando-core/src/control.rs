@@ -489,7 +489,7 @@ struct Core {
     /// Tracks that could not be played since a track last started; meeting one again means
     /// none in the queue can be played.
     skipped: HashSet<PathBuf>,
-    /// A play was asked for and its sound has not started yet.
+    /// A play was asked for, its sound has not started yet, and it was not paused meanwhile.
     starting: bool,
     /// Losing the output paused the playing track; it goes on when an output comes back.
     resume_when_back: bool,
@@ -1015,6 +1015,7 @@ impl Core {
                 self.resume_when_back = false;
                 if self.state == State::Playing {
                     self.player.pause();
+                    self.starting = false;
                     self.set_state(State::Paused);
                     self.save_queue();
                 }
@@ -1659,11 +1660,13 @@ impl Core {
 
     fn player_event(&mut self, event: PlayerEvent) {
         match event {
-            // A new play always starts unpaused, even if the previous track was paused.
+            // A new play always starts unpaused, even if the previous track was paused. This can
+            // arrive after a Pause, which must hold.
             PlayerEvent::Started => {
-                self.starting = false;
                 self.skipped.clear();
-                self.set_state(State::Playing);
+                if std::mem::take(&mut self.starting) {
+                    self.set_state(State::Playing);
+                }
             }
             PlayerEvent::Position(position) => {
                 self.position = position;

@@ -49,6 +49,13 @@ Feature: Commands and events
       When I send Resume
       Then position events arrive again within 1.5 s
 
+    Scenario: Pause while the next track is starting
+      # The sound starts some 10s of ms after Next, and the core hears of it a moment later.
+      Given I send Repeat All
+      When I send Play for "Neon Rain"
+      Then a Playing event follows
+      And it stays paused when I send Next and then Pause, 0 to 200 ms later
+
     Scenario: Seek
       When I send Play for "Neon Rain"
       And I send Seek to 0:03
