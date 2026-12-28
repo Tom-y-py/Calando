@@ -103,7 +103,7 @@ export component AppWindow inherits Window {
     in property <int> queue-from-count;
     in property <bool> queue-has-history;
     in property <int> queue-history-count;
-    out property <int> queue-focus: panel.queue-item;
+    out property <int> queue-focus: panel.remembered;
     in property <NowPlayingInfo> now-playing;
     out property <int> queue-selected: panel.selected;
     // The track list number of the playing track.

@@ -206,6 +206,10 @@ export component SidePanel inherits Rectangle {
     out property <int> focus-item: 0;
     // What had the Queue tab's focus last: `focus-item` unless that is on the other tab.
     out property <int> queue-item: root.focus-item >= 10 ? root.queue-last : root.focus-item;
+    // The item only stands in for the Now playing row, as nothing played when the queue changed
+    // and the panel was without focus: it gives way once something plays.
+    property <bool> stand-in;
+    out property <int> remembered: root.stand-in ? 0 : root.queue-item;
     out property <int> selected: 0;
     out property <bool> hovered: hover-area.has-hover;
     callback switch-tab(string);
@@ -241,6 +245,11 @@ export component SidePanel inherits Rectangle {
     property <int> from-heading: root.queue-line + (root.has-added ? root.added-count + 1 : 0);
     property <int> first-from: root.from-heading + 1;
     property <bool> holds: root.active && root.tab == "queue" && !Input.modal && Input.region == Region.side-panel;
+    changed holds => {
+        if root.holds {
+            root.stand-in = false;
+        }
+    }
     property <int> request;
     property <int> clear-request;
     property <int> queue-last: 0;
@@ -424,6 +433,7 @@ export component SidePanel inherits Rectangle {
     // is in the panel; otherwise it goes back to the top.
     public function queue-changed(item: int, line: int) {
         root.dragging = false;
+        root.stand-in = !root.holds && root.remembered == 0 && item != 0;
         root.selected = root.track-line(clamp(line, 0, max(0, root.rows.length - 1)), 1);
         if Input.region == Region.side-panel || root.hovered {
             // The column keeps its place also when played tracks join above it.
