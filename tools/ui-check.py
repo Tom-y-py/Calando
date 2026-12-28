@@ -36,7 +36,9 @@ wrote one, is kept in target/ui-check-crash/.
 Run outside the sandbox (session D-Bus, X display, PipeWire). Build first:
 cargo build --release -p calando-desktop
 
-    python3 tools/ui-check.py [--dump]
+    tools/hidden-desktop.sh python3 tools/ui-check.py [--dump]
+
+Without hidden-desktop.sh it runs on the real desktop, which must be left alone meanwhile.
 """
 
 import argparse
