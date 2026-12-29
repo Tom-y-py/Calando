@@ -12,7 +12,7 @@ import time
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib  # noqa: E402
+from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 OPERATE_ACTIONS = ("activate", "click", "default", "press")
 
@@ -129,6 +129,50 @@ def find_operable(root, **kw):
     hits = find_all(root, **kw)
     operable = [h for h in hits if set(OPERATE_ACTIONS) & set(actions(h))]
     return (operable or hits or [None])[0]
+
+
+def _a11y_bus():
+    session = Gio.bus_get_sync(Gio.BusType.SESSION)
+    address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                                None, None, Gio.DBusCallFlags.NONE, 5000).unpack()[0]
+    return Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+
+
+def lost_items(pid):
+    """What the app lists for screen readers but does not know when asked for: (how many objects
+    were read, the names above each lost one). Asks over D-Bus itself, as Atspi keeps copies of
+    objects, and find_all skips the ones it cannot read."""
+    bus = _a11y_bus()
+    accessible = "org.a11y.atspi.Accessible"
+
+    def call(name, path, interface, method, args=None):
+        return bus.call_sync(name, path, interface, method, args, None,
+                             Gio.DBusCallFlags.NONE, 5000).unpack()
+
+    def pid_of(name):
+        return call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                    "GetConnectionUnixProcessID", GLib.Variant("(s)", (name,)))[0]
+
+    apps = call("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", accessible, "GetChildren")[0]
+    stack = [(name, path, "") for name, path in apps if pid_of(name) == pid]
+    read, lost = 0, []
+    while stack:
+        name, path, above = stack.pop()
+        try:
+            label = call(name, path, "org.freedesktop.DBus.Properties", "Get",
+                         GLib.Variant("(ss)", (accessible, "Name")))[0]
+            children = call(name, path, accessible, "GetChildren")[0]
+        except GLib.Error as e:
+            if Gio.DBusError.get_remote_error(e) != "org.freedesktop.DBus.Error.UnknownObject":
+                raise
+            lost.append(above)
+            continue
+        read += 1
+        stack += [(n, p, f"{above} > {label}") for n, p in children]
+    bus.close_sync()
+    return read, lost
 
 
 def wait_for(fn, timeout=3.0):

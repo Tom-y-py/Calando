@@ -18,6 +18,8 @@ Step 4.6 checks: the album page (start focus, Tab order, row names, Enter, q, th
 playing mark), Album info and Track info, Back and Forward by keys and by mouse
 buttons 8 and 9 over each region, and a page opened from the sidebar.
 Step 5.7 checks: the Library problems page, in a library of its own (--only problems).
+Lost items: no search leaves an item that screen readers are told of but cannot read, in a
+library of its own (--only lost).
 Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
 counts, Enter and Down into the results without playing, one history entry per search, Back
 and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
@@ -28,7 +30,7 @@ found by its file name), and Back and Forward onto the Library's Tracks tab. The
 
 Sizes are checked in pixels at a scale factor of 1.
 
-Needs xclip, to read what Copy path put on the clipboard.
+Needs xclip, to read what Copy path put on the clipboard and to paste searches.
 
 If Calando dies during the check, the exit signal is named and its core dump, if the kernel
 wrote one, is kept in target/ui-check-crash/.
@@ -3731,6 +3733,78 @@ def run_problems(home, env):
         (music / "Locked").chmod(0o755)
 
 
+def seed_many_playlists(database):
+    db = sqlite3.connect(database)
+    for place in range(6):
+        db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                   "VALUES ('playlist', ?, NULL, ?)", (f"Empty {place}", place))
+    db.commit()
+    db.close()
+
+
+def paste_search(app, text):
+    """The whole text at once, so the results change in one step."""
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    for key in ("ctrl+l", "ctrl+a", "ctrl+v"):
+        send(app, key)
+    return wait_for(lambda: results_group(app, text), 3) is not None
+
+
+def check_lost_items(app, pid):
+    """One list of the All tab empties while another fills: with the lists hidden instead of not
+    made, AccessKit forgot some of the new cards (see the build plan, step 5.7)."""
+    shown, bad, read = True, [], 0
+    texts = ["filler", "empty", "kestrel", "empty", "zinc", "empty", "sweep", "empty"] * 5
+    for before, text in zip(["", *texts], texts):
+        shown = paste_search(app, text) and shown
+        time.sleep(0.4)
+        read, lost = atspi.lost_items(pid)
+        if lost:
+            # Not one that was only on its way out.
+            time.sleep(1)
+            read, lost = atspi.lost_items(pid)
+        if lost:
+            bad.append(f"{before!r} to {text!r}: {len(lost)} under{lost[0]}")
+    report(f"{len(texts)} searches show their results", shown)
+    report("screen readers can read every item after each of them", not bad and read > 20,
+           f"{len(bad)} searches lost some: {bad[:3]}" if bad else f"{read} items in the last")
+
+
+def run_lost(home, env):
+    """A fourth Calando, with many albums and playlists to search."""
+    home = Path(home) / "lost"
+    music = home / "music"
+    (home / "calando").mkdir(parents=True)
+    shutil.copytree(FOLDER, music)
+    add_albums(music, home)
+    (home / "calando" / "config.toml").write_text(f'music_folders = ["{music}"]\n')
+    env = dict(env, XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+    for seeded in (False, True):
+        proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
+        try:
+            app = wait_for(lambda: own_app(proc.pid), 10)
+            if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+                report("Calando started for the lost items check", False)
+                return
+            wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+            if seeded:
+                check_lost_items(app, proc.pid)
+            check_quit(app, proc)
+        except NotActive as e:
+            report(f"Calando's window lost focus before {e}; no key sent", False)
+            return
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+            elif proc.returncode != 0:
+                report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                keep_cores(home)
+        if not seeded:
+            seed_many_playlists(home / "calando" / "library.db")
+
+
 def add_albums(music, home):
     for artist, album, year, colour in EXTRA:
         art = home / f"{colour}.jpg"
@@ -3813,7 +3887,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
-    parser.add_argument("--only", choices=["queue", "playlists", "problems"], help="run only these checks (the full run is the real check)")
+    parser.add_argument("--only", choices=["queue", "playlists", "problems", "lost"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -3858,6 +3932,8 @@ def main():
                 run_playlists(home, env)
             if args.only in (None, "problems"):
                 run_problems(home, env)
+            if args.only in (None, "lost"):
+                run_lost(home, env)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)

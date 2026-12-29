@@ -909,7 +909,9 @@ export component SearchPage inherits Rectangle {
                                     SectionHeading { text: "Tracks"; }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
-                                Rectangle {
+                                // The All tab's lists are made only when they have rows, never hidden: see the
+                                // group list in problems.slint.
+                                if root.track-count > 0: Rectangle {
                                     accessible-role: AccessibleRole.list;
                                     accessible-label: "Tracks";
                                     height: root.all-tracks * Theme.row;
@@ -993,7 +995,7 @@ export component SearchPage inherits Rectangle {
                                 SectionHeading { text: "Albums"; }
                                 Rectangle { horizontal-stretch: 1; }
                             }
-                            Rectangle {
+                            if root.album-count > 0: Rectangle {
                                 accessible-role: AccessibleRole.list;
                                 accessible-label: "Albums";
                                 height: 256px;
@@ -1082,7 +1084,7 @@ export component SearchPage inherits Rectangle {
                                 SectionHeading { text: "Playlists"; }
                                 Rectangle { horizontal-stretch: 1; }
                             }
-                            Rectangle {
+                            if root.playlist-count > 0: Rectangle {
                                 accessible-role: AccessibleRole.list;
                                 accessible-label: "Playlists";
                                 height: 256px;
