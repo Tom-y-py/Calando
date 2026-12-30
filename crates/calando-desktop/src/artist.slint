@@ -1,12 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
-import { FocusRing, IconButton, MenuItem, RowArea, Switch, TextButton, Tip } from "widgets.slint";
+import { ArtistName, FocusRing, IconButton, MenuItem, RowArea, Switch, TextButton, Tip } from "widgets.slint";
 import { AlbumCard, GridRow, SortButton, SortItem } from "grid.slint";
 import { Art, SectionHeading } from "search.slint";
 
-// One of an artist's top tracks.
+// One of an artist's top tracks, or of Home's most played tracks.
 export struct TopRow {
     title: string,
+    artist: string,
+    artist-link: bool,
     album: string,
     // There is an album to open.
     album-link: bool,
@@ -20,8 +22,11 @@ export struct TopRow {
     missing: bool,
 }
 
-component TopTrackRow inherits Rectangle {
+export component TopTrackRow inherits Rectangle {
     in property <TopRow> track;
+    in property <Source> source: Source.artist-track;
+    // The second column is the artist, not the album.
+    in property <bool> by-artist;
     in property <int> index;
     in property <bool> selected;
     // The page's focus is on the top tracks.
@@ -37,7 +42,8 @@ component TopTrackRow inherits Rectangle {
     callback key(KeyEvent) -> EventResult;
 
     property <bool> hovered: ta.has-hover || album-ta.has-hover;
-    property <string> name: (root.index + 1) + ", " + root.track.title + (root.track.album == "" ? "" : ", " + root.track.album)
+    property <string> second: root.by-artist ? root.track.artist : root.track.album;
+    property <string> name: (root.index + 1) + ", " + root.track.title + (root.second == "" ? "" : ", " + root.second)
         + ", " + (root.track.missing ? "file missing" : root.track.spoken-time)
         + (root.track.playing ? ", playing" : "");
 
@@ -62,8 +68,9 @@ component TopTrackRow inherits Rectangle {
     }
 
     ta := RowArea {
-        source: Source.artist-track;
+        source: root.source;
         index: root.index;
+        on-artist: artist-name.over;
         chosen => { fs.focus(); }
         menu(x, y) => { root.menu(x, y); }
         double-clicked => { root.play(); }
@@ -113,12 +120,24 @@ component TopTrackRow inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
-        // The keyboard's way to the album is "Go to album" in the row's menu.
-        Rectangle {
+        // The keyboard's way there is "Go to album" or "Go to artist" in the row's menu.
+        second-column := Rectangle {
             horizontal-stretch: 2;
             min-width: 0;
             preferred-width: 0;
+            artist-name := ArtistName {
+                visible: root.by-artist;
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.track.artist;
+                ink: root.track.missing ? Theme.faint : Theme.muted;
+                link: root.by-artist && root.track.artist-link && !root.track.missing;
+                row-hovered: ta.has-hover;
+                pointer-x: ta.mouse-x - second-column.x;
+            }
             album-text := Text {
+                visible: !root.by-artist;
                 x: 0;
                 width: min(self.preferred-width, parent.width);
                 height: parent.height;
@@ -131,7 +150,7 @@ component TopTrackRow inherits Rectangle {
             album-ta := TouchArea {
                 x: 0;
                 width: album-text.width;
-                enabled: root.track.album-link;
+                enabled: root.track.album-link && !root.by-artist;
                 mouse-cursor: pointer;
                 clicked => { root.open-album(); }
                 pointer-event(e) => {

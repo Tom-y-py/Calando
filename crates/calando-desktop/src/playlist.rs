@@ -665,6 +665,18 @@ impl Playlists {
         app.set_playlist_has_current(plays);
     }
 
+    /// The playlist the queue plays from.
+    pub fn playing_from(&self) -> Option<i64> {
+        self.playing
+    }
+
+    /// Name, "42 tracks" and covers, for a tile on Home.
+    pub fn tile(&self, grid: &Grid, id: i64) -> (String, String, Vec<String>) {
+        let node = self.node(id);
+        node.map(|n| (n.name.clone(), self.size(n), self.covers_of(grid, n)))
+            .unwrap_or_default()
+    }
+
     /// Plays a playlist from its first track.
     pub fn play(&mut self, tracks: &[Track], id: i64) -> Option<Command> {
         let entries = checked(self.entries(id), tracks);

@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffe
 
 use crate::album::{self, time as time_text};
 use crate::grid::{Grid, play_album};
-use crate::shelf::{Item, Shelf};
+use crate::shelf::{Shelf, album_item};
 use crate::{
     AppWindow, Page, TopRow, add_to_queue, info, open, play_shuffled, show_info, with_artist,
     with_grid,
@@ -57,7 +57,7 @@ pub fn find(grid: &Grid, name: &str) -> Option<Artist> {
     control::artist(grid.albums(), grid.tracks(), name, ArtistSort::default())
 }
 
-fn span_name(span: Span) -> &'static str {
+pub fn span_name(span: Span) -> &'static str {
     match span {
         Span::Month => "This month",
         Span::Year => "This year",
@@ -65,7 +65,7 @@ fn span_name(span: Span) -> &'static str {
     }
 }
 
-fn span_named(name: &str) -> Option<Span> {
+pub fn span_named(name: &str) -> Option<Span> {
     [Span::Month, Span::Year, Span::AllTime]
         .into_iter()
         .find(|&s| span_name(s) == name)
@@ -231,19 +231,7 @@ impl ArtistView {
         };
         let sections = [&page.albums, &page.singles, &page.appears_on];
         for (shelf, albums) in self.shelves.iter_mut().zip(sections) {
-            let item = |&a: &usize| {
-                let album = &grid.albums()[a];
-                Item {
-                    id: a as i64,
-                    name: album.title.clone(),
-                    size: album.artist.clone(),
-                    year: album.year.map(|y| y.to_string()).unwrap_or_default(),
-                    folder: false,
-                    initials: None,
-                    covers: album.art.iter().map(|art| art.hash.clone()).collect(),
-                }
-            };
-            shelf.set(grid, albums.iter().map(item).collect());
+            shelf.set(grid, albums.iter().map(|&a| album_item(grid, a)).collect());
         }
         app.set_artist_albums_count(self.shelves[0].count());
         app.set_artist_singles_count(self.shelves[1].count());
@@ -302,20 +290,10 @@ impl ArtistView {
     }
 
     fn row(&self, grid: &Grid, t: usize) -> TopRow {
-        let track = &grid.tracks()[t];
-        let album = grid.album_of(t);
-        let art = album.and_then(|a| a.art.as_ref());
-        let (art, art_state) = grid.art_for(art.map(|a| a.hash.as_str()));
         TopRow {
-            title: track.title.as_str().into(),
-            album: album.map(|a| a.title.as_str()).unwrap_or_default().into(),
-            album_link: album.is_some(),
-            time: time_text(track.length).into(),
-            spoken_time: album::spoken_time(track.length).into(),
-            art,
-            art_state,
             playing: self.current == Some(t),
             missing: self.missing.contains(&t),
+            ..top_row(grid, t)
         }
     }
 
@@ -483,6 +461,27 @@ impl ArtistView {
             .shelves
             .get(usize::try_from(card / SECTION - 1).ok()?)?;
         Some(shelf.id((card % SECTION) as usize)? as usize)
+    }
+}
+
+/// The row of a track that is not playing and whose file is there.
+pub fn top_row(grid: &Grid, t: usize) -> TopRow {
+    let track = &grid.tracks()[t];
+    let album = grid.album_of(t);
+    let art = album.and_then(|a| a.art.as_ref());
+    let (art, art_state) = grid.art_for(art.map(|a| a.hash.as_str()));
+    TopRow {
+        title: track.title.as_str().into(),
+        artist: control::artist_text(track).into(),
+        artist_link: !control::artists_of_track(track).is_empty(),
+        album: album.map(|a| a.title.as_str()).unwrap_or_default().into(),
+        album_link: album.is_some(),
+        time: time_text(track.length).into(),
+        spoken_time: album::spoken_time(track.length).into(),
+        art,
+        art_state,
+        playing: false,
+        missing: false,
     }
 }
 

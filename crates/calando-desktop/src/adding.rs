@@ -13,7 +13,7 @@ use crate::grid::Cards;
 use crate::listed;
 use crate::{
     Adding, AppWindow, PickRow, Question, Source, ask, say, with_album, with_artist, with_grid,
-    with_list, with_listed, with_playlists, with_queue, with_search,
+    with_home, with_list, with_listed, with_playlists, with_queue, with_search,
 };
 
 /// Lines of the picker that are no playlist or folder.
@@ -188,6 +188,8 @@ pub fn album_at(source: Source, index: i32) -> Option<usize> {
         Source::LibraryCard => card(Cards::Library),
         Source::SearchCard => card(Cards::Search),
         Source::ArtistCard => with_artist(|a| a.album_at(index)).flatten(),
+        Source::HomeCard => with_home(|h| h.album_at(index)).flatten(),
+        Source::ShownCard => with_home(|h| h.shown_album(index.max(0) as usize)).flatten(),
         _ => None,
     }
 }
@@ -201,6 +203,7 @@ pub fn track_at(source: Source, index: i32) -> Option<usize> {
             false => a.track_of(row),
         }),
         Source::ArtistTrack => with_artist(|a| a.top_track(row)),
+        Source::HomeTrack => with_grid(|g| with_home(|h| h.track_at(g, row))).flatten(),
         Source::ListTrack => with_list(|l| l.track_of(row)),
         Source::SearchTrack => with_search(|s| s.track_of(row)),
         Source::PlaylistTrack => with_playlists(|p| p.entry(row).and_then(|e| e.track)),

@@ -795,6 +795,8 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 ### Home (section 3)
 
 - **Home does not change while it is on screen.** It refreshes when opened. Why: every play reorders Recently played and the quick tiles; live updates would move cards under the mouse or focus, and a click landing on the wrong album is worse than slightly old information.
+- **Only the library changes it while open:** after a rescan or a change to the playlists, what is gone goes, the rest keeps its order, and new albums wait at the end of Recently added until Home is next opened.
+- **Coming Back** refreshes Home too. Focus goes to the same album, playlist or track as before, wherever it is now.
 
 **Quick tiles**
 

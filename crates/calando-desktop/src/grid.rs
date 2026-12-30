@@ -103,6 +103,8 @@ pub struct Grid {
     artist_art: Vec<String>,
     /// The photos of the artist cards on screen.
     listed_art: Vec<String>,
+    /// The art of Home and of its "Show all" pages.
+    home_art: Vec<String>,
 }
 
 impl Grid {
@@ -132,6 +134,7 @@ impl Grid {
             found_art: Vec::new(),
             artist_art: Vec::new(),
             listed_art: Vec::new(),
+            home_art: Vec::new(),
         }
     }
 
@@ -244,7 +247,11 @@ impl Grid {
     }
 
     fn card(&self, cards: Cards, pos: usize) -> Card {
-        let a = self.view(cards).order[pos];
+        self.album_card(self.view(cards).order[pos], pos)
+    }
+
+    /// The card of the album at place `a` in `albums`, as the one at `pos` of its set.
+    pub fn album_card(&self, a: usize, pos: usize) -> Card {
         let album = &self.albums[a];
         let (art, art_state) = self.art_for(album.art.as_ref().map(|a| a.hash.as_str()));
         Card {
@@ -318,6 +325,7 @@ impl Grid {
             .chain(&self.found_art)
             .chain(&self.artist_art)
             .chain(&self.listed_art)
+            .chain(&self.home_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -372,6 +380,12 @@ impl Grid {
     /// These artist cards are on screen, by their photos' keys.
     pub fn set_listed_art(&mut self, keys: Vec<String>) {
         self.listed_art = keys;
+        self.want();
+    }
+
+    /// Home shows this art: it is wanted as if on screen.
+    pub fn set_home_art(&mut self, hashes: Vec<String>) {
+        self.home_art = hashes;
         self.want();
     }
 

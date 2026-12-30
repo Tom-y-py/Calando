@@ -22,6 +22,8 @@ Lost items: no search leaves an item that screen readers are told of but cannot 
 library of its own (--only lost).
 Step 5.8 checks: the artist page, in a library of its own (--only artist).
 Step 5.9 checks: the Artists tab, artists in search, and every way to an artist's page (there too).
+Step 5.10 checks: Home and its "Show all" pages, in a library of its own (--only home). Calando
+opens on Home; the other checks start by opening the Library from the sidebar.
 Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
 counts, Enter and Down into the results without playing, one history entry per search, Back
 and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
@@ -332,7 +334,8 @@ def check_frame(app):
     field = search_field(app)
     report("search field named 'Search your library'", field is not None,
            field.get_role_name() if field else "")
-    report("sidebar: 'Library, current page'", find(app, name="Library, current page") is not None)
+    report("sidebar: 'Home, current page', then 'Library'",
+           find(app, name="Home, current page") is not None and find(app, name="Library") is not None)
     report(f"sidebar: {PROBLEMS!r}", wait_for(lambda: find(app, name=PROBLEMS), 10) is not None)
     status = wait_for(lambda: find(app, name=STATUS), 10)
     report(f"status strip says {STATUS!r}", status is not None)
@@ -351,9 +354,21 @@ def check_frame(app):
            and seek_bar(app).get_name() == "0:00 of 0:00")
 
 
+def open_library(app):
+    """From Home, which Calando opens on, to the Library's albums, with focus on the first."""
+    wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+    focus_region(app, "Sidebar")
+    keys_until(app, "Up", lambda n: n.startswith("Home"), 14)
+    send(app, "Down")
+    send(app, "Return")
+    opened = wait_for(lambda: focus_name(app) == "Library, current page", 3)
+    focus_region(app, "Main area")
+    return report("the Library opens from the sidebar", opened, repr(focus_name(app)))
+
+
 def check_regions(app):
     first = wait_for(lambda: focus_starts(app, ALBUM + ","), 10)
-    report("starting focus on the first album card", first, repr(focus_name(app)))
+    report("the Library opens with focus on the first album card", first, repr(focus_name(app)))
 
     order = ["Status", "Player", "Top bar", "Sidebar", "Main area"]
     seen = []
@@ -2657,6 +2672,7 @@ def run_queue_only(app, proc):
     report("Calando's window is active (keys are sent only then)",
            wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
     try:
+        open_library(app)
         check_queue_empty(app)
         check_queue(app)
         check_now_playing_tab(app)
@@ -2674,8 +2690,9 @@ def run_checks(app, proc, music, broken):
     report("Calando's window is active (keys are sent only then)",
            wait_for(lambda: has(f, Atspi.StateType.ACTIVE), 5))
     try:
-        check_regions(app)
         check_no_history(app)
+        open_library(app)
+        check_regions(app)
         check_empty_queue_space(app)
         check_queue_empty(app)
         if check_playing(app):
@@ -3399,7 +3416,7 @@ def run_playlists(home, env):
         proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
         try:
             app = wait_for(lambda: own_app(proc.pid), 10)
-            if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+            if app is None or not open_library(app) or not wait_for(lambda: card(app, ALBUM), 10):
                 report("Calando started for the playlist checks", False)
                 return
             wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
@@ -3734,7 +3751,7 @@ def run_problems(home, env):
             proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
             try:
                 app = wait_for(lambda: own_app(proc.pid), 10)
-                if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+                if app is None or not open_library(app) or not wait_for(lambda: card(app, ALBUM), 10):
                     report("Calando started for the problem checks", False)
                     return
                 wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
@@ -3820,7 +3837,7 @@ def run_lost(home, env):
         proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
         try:
             app = wait_for(lambda: own_app(proc.pid), 10)
-            if app is None or not wait_for(lambda: card(app, ALBUM), 10):
+            if app is None or not open_library(app) or not wait_for(lambda: card(app, ALBUM), 10):
                 report("Calando started for the lost items check", False)
                 return
             wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
@@ -4565,7 +4582,7 @@ def run_artist(home, env):
         proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
         try:
             app = wait_for(lambda: own_app(proc.pid), 10)
-            if app is None or not wait_for(lambda: card(app, "One"), 10):
+            if app is None or not open_library(app) or not wait_for(lambda: card(app, "One"), 10):
                 report("Calando started for the artist page checks", False)
                 return
             wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
@@ -4657,6 +4674,462 @@ def add_albums(music, home):
             f.save()
 
 
+def seed_home(database):
+    """Two playlists, and plays that say what they came from: the newest first are Focus, Lantern
+    Bay, Copper Sky, Road trip, the test album and Zinc Hours, which was played last year."""
+    db = sqlite3.connect(database)
+    ids = dict(db.execute("SELECT title, id FROM tracks WHERE position IS NOT NULL"))
+    lists = []
+    held = (["Zinc Hours track", "Amber Road track", "Quiet Field track", "Morning Tide track"],
+            ["Filler 05 track", "Filler 06 track"])
+    for place, (name, titles) in enumerate(zip(("Road trip", "Focus"), held)):
+        lists.append(db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                                "VALUES ('playlist', ?, NULL, ?)", (name, place)).lastrowid)
+        for n, title in enumerate(titles):
+            db.execute("INSERT INTO playlist_entries (playlist, place, track_id, added_ms) "
+                       "VALUES (?, ?, ?, ?)", (lists[-1], n, ids[title], ADDED * 1000))
+    now, years_ago = int(time.time() * 1000), int((time.time() - 800 * 86400) * 1000)
+    for title, origin, playlist, when, times in (
+            ("Filler 03 track", "automatic", None, years_ago, 9),
+            ("Zinc Hours track", "album", None, years_ago, 2),
+            ("Amber Road track", "chosen", None, now, 4),
+            ("Sweep part 1", "album", None, now, 3),
+            ("Quiet Field track", "playlist", lists[0], now, 1),
+            ("Copper Sky track", "album", None, now, 1),
+            ("Lantern Bay track", "album", None, now, 2),
+            ("Filler 05 track", "playlist", lists[1], now, 1)):
+        for _ in range(times):
+            db.execute("INSERT INTO plays (track_id, played_ms, origin, playlist) "
+                       "VALUES (?, ?, ?, ?)", (ids[title], when, origin, playlist))
+    db.commit()
+    db.close()
+
+
+TILES = ["Focus, playlist, 2 tracks", "Lantern Bay, album, Iris Fox", "Copper Sky, album, Harbor Elm",
+         "Road trip, playlist, 4 tracks", f"{ALBUM}, album, {ARTIST}", "Zinc Hours, album, Delta Ash"]
+PLAYED = ["Filler 05", "Lantern Bay", "Copper Sky", "Quiet Field", ALBUM]
+# With as many plays, the one played last comes first.
+MOST = ["Amber Road", ALBUM, "Lantern Bay", "Filler 05", "Copper Sky"]
+
+
+def listed_in(app, name):
+    """The names of what a list of the main area holds, or none without that list."""
+    area = landmark(app, "Main area")
+    found = find(area, roles=LIST_ROLES, name=name) if area else None
+    return [a.get_name() for a in atspi.find_all(found, roles={"list item"})] if found else None
+
+
+def albums_in(app, name):
+    return [n.split(",")[0] for n in listed_in(app, name) or []]
+
+
+def home_shows(app):
+    return find(app, name="Home, current page") is not None
+
+
+def to_home(app):
+    send(app, "alt+Home")
+    return wait_for(lambda: home_shows(app), 3)
+
+
+def home_again(app):
+    """Home opened anew, from the Library, with focus on its first tile."""
+    open_library(app)
+    to_home(app)
+    focus_region(app, "Main area")
+
+
+def on_tile(name):
+    return ", album, " in name or ", playlist, " in name
+
+
+def read_home(app):
+    """What each part of Home holds, without "playing", with focus left on the first most played
+    track. Only what is scrolled into view counts as showing, so it goes down the page."""
+    focus_region(app, "Main area")
+    keys_until(app, "shift+Tab", on_tile, 14)
+    time.sleep(0.3)
+    held = [listed_in(app, n) for n in ("Quick tiles", "Recently played")]
+    keys_until(app, "Down", lambda n: n.startswith("1, "), 8)
+    time.sleep(0.3)
+    held += [listed_in(app, n) for n in ("Recently added", "Most played albums", "Most played tracks")]
+    return [[re.sub(", playing$", "", n) for n in names or []] for names in held]
+
+
+def check_new_home(app):
+    """A library with music and no plays yet."""
+    added = wait_for(lambda: listed_in(app, "Recently added"), 5) or [""]
+    report("Home without plays starts on the first album of Recently added",
+           added[0] != "" and wait_for(lambda: focus_name(app) == added[0], 3), repr(focus_name(app)))
+    report("only Recently added shows", len(listed_in(app, "Recently added") or []) == COLUMNS
+           and not any(find(app, name=n) for n in ("Quick tiles", "Recently played",
+                       "Most played albums", "Most played tracks", "Show all most played tracks")))
+
+
+def check_home(app, pid):
+    focus_becomes(app, "Home starts on the first quick tile", TILES[0])
+    focus_region(app, "Sidebar")
+    focus_becomes(app, "F6 to the sidebar: Home, the current page", "Home, current page")
+    focus_region(app, "Main area")
+    focus_becomes(app, "and back to the tile", TILES[0])
+    report("the quick tiles, last played first", listed_in(app, "Quick tiles") == TILES,
+           str(listed_in(app, "Quick tiles")))
+    report("Recently played leaves out what played by itself", albums_in(app, "Recently played") == PLAYED,
+           str(albums_in(app, "Recently played")))
+    added, most, tracks = read_home(app)[2:]
+    added, most = ([n.split(",")[0] for n in names] for names in (added, most))
+    report("Most played albums of this month", most == MOST, str(most))
+    report("a most played track reads rank, title, artist and length",
+           tracks[:1] == ["1, Amber Road track, Echo Birch, 30 seconds"], str(tracks))
+    home_again(app)
+    for key, step, want in (
+            ("Right", "Right: the tile beside it", TILES[1]),
+            ("Down", "Down: the tile below", TILES[3]),
+            ("Left", "Left: the tile before", TILES[2]),
+            ("End", "End: the last tile", TILES[5]),
+            ("Down", "Down from the tiles: the nearest card of Recently played", PLAYED[3]),
+            ("Down", "Down: the same column of Recently added", added[3]),
+            ("Right", "Right in a row", added[4]),
+            ("Right", "Right at the end stays", added[4]),
+            ("Down", "Down: Most played albums", MOST[4]),
+            ("Home", "Home key: the row's first card", MOST[0]),
+            ("Down", "Down: the first most played track", "1, Amber Road track"),
+            ("Down", "Down: the second", "2, Sweep part 1"),
+            ("Up", "Up: the first again", "1, Amber Road track"),
+            ("Up", "Up: back to Most played albums", MOST[0]),
+            ("Up", "Up: Recently added", added[0]),
+            ("Up", "Up: Recently played", PLAYED[0]),
+            ("Up", "Up: the nearest tile", TILES[4])):
+        send(app, key)
+        focus_becomes(app, step, want)
+    for want in ("Show all recently played", PLAYED[0], "Show all recently added", added[0],
+                 "Most played albums, time span: This month", "Show all most played albums", MOST[0],
+                 "Most played tracks, time span: This month", "1, Amber Road track",
+                 "Show all most played tracks"):
+        send(app, "Tab")
+        focus_becomes(app, f"Tab goes on to {want!r}", want)
+    read, lost = atspi.lost_items(pid)
+    report("screen readers can read every item of Home", not lost and read > 20, f"{read} read, lost {lost[:3]}")
+
+
+def check_show_all(app):
+    # Focus on the tracks' "Show all".
+    send(app, "Return")
+    focus_becomes(app, "Show all of the tracks opens on the first", "1, Amber Road track")
+    tracks = listed_in(app, "Most played tracks") or []
+    report("it lists all six, more than Home's five", len(tracks) == 6, str(tracks))
+    send(app, "Up")
+    focus_becomes(app, "Up from the first row: the time span", "Most played tracks, time span: This month")
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the button it came from", "Show all most played tracks")
+    newest = read_home(app)[2][0].split(",")[0]
+    home_again(app)
+    for button_name, heading, first, count in (
+            ("Show all recently played", "Recently played", PLAYED[0], 7),
+            ("Show all recently added", "Recently added", newest, 20),
+            ("Show all most played albums", "Most played albums", MOST[0], 6)):
+        keys_until(app, "Tab", lambda n: n == button_name, 12)
+        send(app, "Return")
+        focus_becomes(app, f"{button_name}: focus on the first card", first)
+        area = landmark(app, "Main area")
+        cards = [a.get_name() for a in atspi.find_all(area, roles={"list item"})]
+        # Only the cards on screen are made: of a long list there are fewer.
+        report(f"{heading} in full", find(area, name=heading) is not None
+               and (len(cards) == count if count < 10 else len(cards) >= 10), f"{len(cards)}: {cards[:8]}")
+        send(app, "alt+Left")
+        focus_becomes(app, "Back returns to its button", button_name)
+
+
+def check_home_spans(app):
+    home_again(app)
+    keys_until(app, "Tab", lambda n: n.startswith("Most played albums, time span"), 12)
+    send(app, "Return")
+    focus_becomes(app, "the time span's menu opens on the current one", "This month, current")
+    send(app, "Down")
+    send(app, "Down")
+    send(app, "Return")
+    focus_becomes(app, "All time chosen, focus back on it", "Most played albums, time span: All time")
+    report("Most played albums of all time", wait_for(
+        lambda: albums_in(app, "Most played albums")[:2] == ["Filler 03", "Amber Road"], 3),
+        str(albums_in(app, "Most played albums")))
+    keys_until(app, "Down", lambda n: n.startswith("1, "), 3)
+    report("the tracks keep their own time span",
+           find(app, name="Most played tracks, time span: This month") is not None
+           and (listed_in(app, "Most played tracks") or [""])[0].startswith("1, Amber Road"))
+
+
+def check_home_opens(app):
+    home_again(app)
+    keys_until(app, "Tab", lambda n: n.startswith(PLAYED[0] + ","), 6)
+    send(app, "Right")
+    send(app, "Return")
+    report("Enter on a card opens its album", wait_for(lambda: album_page(app, PLAYED[1]), 3) is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the card", PLAYED[1])
+    home_again(app)
+    send(app, "Return")
+    report("Enter on a playlist's tile opens the playlist",
+           wait_for(lambda: playlist_page(app, "Focus"), 3) is not None)
+    send(app, "ctrl+l")
+    to_home(app)
+    report("Alt+Home works from the search field", home_shows(app), repr(focus_name(app)))
+    focus_region(app, "Main area")
+
+
+def check_home_menus(app):
+    home_again(app)
+    send(app, "Menu")
+    want = ["Play", "Add to queue", "Rename", "Move to folder", "Export as .m3u", "Delete playlist"]
+    report("a playlist tile has the sidebar's menu",
+           wait_for(lambda: menu_names(app, "Playlist menu") == want, 2), str(menu_names(app, "Playlist menu")))
+    send(app, "Escape")
+    focus_becomes(app, "Escape: back on the tile", TILES[0])
+    send(app, "Right")
+    send(app, "Menu")
+    want = ["Play", "Shuffle", "Add to queue", "Add to playlist", "Go to artist", "Album info"]
+    report("an album tile has the album menu",
+           wait_for(lambda: menu_names(app, "Album menu") == want, 2), str(menu_names(app, "Album menu")))
+    send(app, "Escape")
+    go_to_artist(app, "Album menu")
+    report("Go to artist opens the page", wait_for(lambda: artist_title(app, "Iris Fox"), 3) is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back: on the tile", TILES[1])
+    send(app, "ctrl+i")
+    report("Ctrl+I on it opens Album info", wait_for(lambda: dialog(app, "Album info"), 3) is not None)
+    send(app, "Escape")
+    focus_becomes(app, "Escape returns to the tile", TILES[1])
+    keys_until(app, "Tab", lambda n: n.startswith("1, Amber Road"), 14)
+    send(app, "Menu")
+    want = ["Add to queue", "Add to playlist", "Go to artist", "Go to album", "Track info"]
+    report("a most played track has the track menu",
+           wait_for(lambda: menu_names(app, "Track menu") == want, 2), str(menu_names(app, "Track menu")))
+    keys_until(app, "Down", lambda n: n == "Go to album", 6)
+    send(app, "Return")
+    report("Go to album opens it", wait_for(lambda: album_page(app, "Amber Road"), 3) is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back: on the track", "1, Amber Road track")
+
+
+def check_home_plays(app):
+    # A one-second album counts as played at once: Home must not move until it is opened again.
+    home_again(app)
+    before = read_home(app)
+    home_again(app)
+    keys_until(app, "Tab", lambda n: n == "Show all recently added", 8)
+    keys_until(app, "Down", lambda n: n.startswith("Filler"), 2)
+    if not focus_starts(app, "Filler"):
+        send(app, "Right")
+    played = focus_name(app).split(",")[0]
+    send(app, "shift+Return")
+    report("Shift+Enter plays without opening", wait_for(lambda: window_title(app) != "Calando", 3)
+           and home_shows(app), repr(window_title(app)))
+    time.sleep(2.5)
+    pause_now(app)
+    report("focus stays on the card", focus_starts(app, played + ","), repr(focus_name(app)))
+    now = read_home(app)
+    report("nothing on Home moved while it is open", now == before and all(now), f"{now} was {before}")
+    home_again(app)
+    report("opened again, Home has the album first",
+           wait_for(lambda: albums_in(app, "Recently played")[:1] == [played], 3)
+           and (listed_in(app, "Quick tiles") or [""])[0].startswith(played + ", album"),
+           f"{played}: {albums_in(app, 'Recently played')}")
+    focus_becomes(app, "focus on the first tile, the new one", played)
+
+    keys_until(app, "Tab", lambda n: re.match("1, ", n) is not None, 14)
+    send(app, "Return")
+    report("Enter on a most played track plays it", title_becomes(app, "Amber Road track"),
+           repr(playing_title(app)))
+    report("its row says so", wait_for(lambda: focus_name(app).endswith(", playing"), 2),
+           repr(focus_name(app)))
+    send(app, "F9")
+    report("the queue goes on from Most played tracks", wait_for(
+        lambda: "Most played tracks" in (from_heading(app) or ""), 3), repr(from_heading(app)))
+    send(app, "F9")
+    pause_now(app)
+    report("the album's cards are marked as playing",
+           any(n.startswith("Amber Road,") and n.endswith(", playing")
+               for n in listed_in(app, "Most played albums")), str(listed_in(app, "Most played albums")))
+    home_again(app)
+    keys_until(app, "Right", lambda n: n.startswith("Road trip"), 6)
+    send(app, "shift+Return")
+    report("Shift+Enter on a playlist's tile plays it, and the tile says so",
+           wait_for(lambda: focus_name(app) == TILES[3] + ", playing", 3) and home_shows(app),
+           repr(focus_name(app)))
+    pause_now(app)
+
+
+def check_home_moved(app):
+    """The lists changed since the page was left: focus goes with what had it, and a page opened
+    anew starts on its first."""
+    home_again(app)
+    names = albums_in(app, "Recently played")
+    first, second = names[:2]
+    report("two one-second albums lead Recently played", first.startswith("Filler")
+           and second.startswith("Filler"), str(names))
+    keys_until(app, "Tab", lambda n: n == "Show all recently played", 6)
+    send(app, "Tab")
+    send(app, "Right")
+    focus_becomes(app, "on the second card of Recently played", second + ",")
+    send(app, "Return")
+    on_page_play(app, "the second album's page")
+    send(app, "Return")
+    wait_for(lambda: window_title(app) != "Calando", 3)
+    time.sleep(2.5)
+    pause_now(app)
+    send(app, "alt+Home")
+    report("Home opened from there has it first", wait_for(
+        lambda: albums_in(app, "Recently played")[:2] == [second, first], 3),
+        str(albums_in(app, "Recently played")))
+    send(app, "alt+Left")
+    wait_for(lambda: album_page(app, second), 3)
+    send(app, "alt+Left")
+    wait_for(lambda: home_shows(app), 3)
+    time.sleep(0.5)
+    focus_becomes(app, "Back twice: focus is on the same album, now first", second + ",")
+    send(app, "Right")
+    focus_becomes(app, "beside it the other one", first + ",")
+
+    send(app, "shift+Return")
+    time.sleep(2.5)
+    pause_now(app)
+    report("played from Home, it stays second", albums_in(app, "Recently played")[:2] == [second, first])
+    send(app, "shift+Tab")
+    focus_becomes(app, "Shift+Tab: the row's button", "Show all recently played")
+    send(app, "Return")
+    wait_for(lambda: not home_shows(app), 3)
+    time.sleep(0.5)
+    focus_becomes(app, "Show all starts on the album played last", first + ",")
+
+
+def check_home_changes(app, music):
+    """What goes from the library or the playlists goes from Home, with focus kept."""
+    home_again(app)
+    keys_until(app, "Right", lambda n: n.startswith("Road trip"), 6)
+    tiles = listed_in(app, "Quick tiles")
+    at = next(i for i, n in enumerate(tiles) if n.startswith("Road trip"))
+    after = re.sub(", playing$", "", tiles[at + 1] if at + 1 < len(tiles) else tiles[at - 1])
+    send(app, "Delete")
+    report("Delete on a playlist's tile asks first",
+           wait_for(lambda: find(app, prefix="Delete playlist Road trip?"), 3) is not None)
+    keys_until(app, "Tab", lambda n: n == "Delete playlist", 3)
+    send(app, "Return")
+    report("its tile goes", wait_for(lambda: not any(
+        n.startswith("Road trip") for n in listed_in(app, "Quick tiles")), 3))
+    focus_becomes(app, "focus goes to the tile that took its place", after)
+    keys_until(app, "Tab", lambda n: n == "Show all recently added", 8)
+    send(app, "Down")
+    send(app, "Home")
+    names = albums_in(app, "Recently added")
+    gone = next(p for p in music.iterdir() if p.is_dir() and p.name.endswith(" - " + names[0])) \
+        if names[0] != ALBUM else None
+    if gone is None:
+        send(app, "Right")
+        gone = next(p for p in music.iterdir() if p.is_dir() and p.name.endswith(" - " + names[1]))
+        names = names[1:]
+    shutil.rmtree(gone)
+    report("an album deleted on disk goes from Home", wait_for(
+        lambda: names[0] not in albums_in(app, "Recently added"), 8))
+    focus_becomes(app, "focus is on the card that took its place", names[1])
+    first = albums_in(app, "Recently added")
+    write_flac(FOLDER / "04 Sweep part 4.flac", music / "New" / "new.flac", "New track", "New One", "New album")
+    # It has no cover, so the count of problems tells that it was scanned.
+    report("the new album was scanned", wait_for(lambda: find(app, name="Problems, 2"), 10) is not None)
+    report("an album added on disk moves nothing", albums_in(app, "Recently added") == first)
+    home_again(app)
+    keys_until(app, "Tab", lambda n: n == "Show all recently added", 8)
+    report("it is first once Home is opened again", wait_for(
+        lambda: albums_in(app, "Recently added")[:1] == ["New album"], 3), str(albums_in(app, "Recently added")))
+
+
+def check_home_kept(app):
+    focus_region(app, "Main area")
+    keys_until(app, "Tab", lambda n: n.startswith("Most played albums, time span"), 8)
+    report("the time span is kept after a restart", wait_for(
+        lambda: find(app, name="Most played albums, time span: All time"), 5) is not None)
+
+
+def check_old_plays(app):
+    keys_until(app, "Tab", lambda n: n.startswith("Most played tracks, time span"), 14)
+    report("without plays this month the part says so",
+           wait_for(lambda: find(app, name="No plays this month"), 5) is not None)
+    keys_until(app, "Tab", lambda n: n.startswith("Most played tracks, time span"), 14)
+    send(app, "Return")
+    keys_until(app, "Down", lambda n: n.startswith("All time"), 3)
+    send(app, "Return")
+    report("All time shows them", wait_for(lambda: listed_in(app, "Most played tracks"), 3) is not None)
+
+
+def check_empty_home(app, config):
+    report("without music folders Home says what to do", wait_for(
+        lambda: find(app, name="Add a music folder to get started"), 5) is not None
+        and find(app, prefix=f"Write it in {config}") is not None)
+    send(app, "F6")
+    report("keys work on the empty page", wait_for(lambda: focus_landmark(app) is not None, 2),
+           repr(focus_name(app)))
+
+
+def run_home(home, env):
+    """A sixth Calando, with plays that say what they came from."""
+    home = Path(home) / "home"
+    music = home / "music"
+    config = home / "calando" / "config.toml"
+    config.parent.mkdir(parents=True)
+    shutil.copytree(FOLDER, music)
+    add_albums(music, home)
+    env = dict(env, XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+    for run in ("empty", "fill", "check", "again", "old"):
+        if run == "fill":
+            config.write_text(f'music_folders = ["{music}"]\n')
+        proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on,
+                                stderr=subprocess.PIPE, text=True)
+        try:
+            app = wait_for(lambda: own_app(proc.pid), 10)
+            shown = (lambda: button(app, "Main menu")) if run == "empty" else (lambda: listed_in(app, "Recently added"))
+            if app is None or not wait_for(shown, 10):
+                report("Calando started for the Home checks", False)
+                return
+            wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+            if run == "empty":
+                check_empty_home(app, config)
+            elif run == "fill":
+                wait_for(lambda: find(app, prefix="Problems, "), 10)
+                check_new_home(app)
+            elif run == "check":
+                check_home(app, proc.pid)
+                check_show_all(app)
+                check_home_spans(app)
+                check_home_opens(app)
+                check_home_menus(app)
+                check_home_plays(app)
+                check_home_moved(app)
+                check_home_changes(app, music)
+            elif run == "again":
+                check_home_kept(app)
+            else:
+                check_old_plays(app)
+            check_quit(app, proc)
+            errors = proc.stderr.read()
+            report("no error in Calando's output", "Could not" not in errors and "panicked" not in errors,
+                   errors[-300:])
+        except NotActive as e:
+            report(f"Calando's window lost focus before {e}; no key sent", False)
+            return
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+            elif proc.returncode != 0:
+                report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                keep_cores(home)
+        if run == "fill":
+            seed_home(home / "calando" / "library.db")
+        elif run == "again":
+            db = sqlite3.connect(home / "calando" / "library.db")
+            db.execute("UPDATE plays SET played_ms = ?", (int((time.time() - 800 * 86400) * 1000),))
+            db.commit()
+            db.close()
+
+
 def caps_lock_on():
     """Keys sent with Caps Lock on arrive as capitals, so Ctrl+L is read as Ctrl+Shift+L."""
     out = subprocess.run(["xset", "q"], capture_output=True, text=True).stdout
@@ -4686,7 +5159,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
-    parser.add_argument("--only", choices=["queue", "playlists", "problems", "lost", "artist"], help="run only these checks (the full run is the real check)")
+    parser.add_argument("--only", choices=["queue", "playlists", "problems", "lost", "artist", "home"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -4735,6 +5208,8 @@ def main():
                 run_lost(home, env)
             if args.only in (None, "artist"):
                 run_artist(home, env)
+            if args.only in (None, "home"):
+                run_home(home, env)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)

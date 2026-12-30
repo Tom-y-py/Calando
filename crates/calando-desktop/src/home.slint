@@ -1,0 +1,1749 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
+import { FocusRing, MenuItem, TextButton } from "widgets.slint";
+import { AlbumCard, AlbumGrid, Card, GridRow, SortButton, SortItem } from "grid.slint";
+import { TopRow, TopTrackRow } from "artist.slint";
+import { Art, SectionHeading } from "search.slint";
+
+// One of Home's quick tiles: an album, or the playlist with this id.
+export struct HomeTile {
+    title: string,
+    // The artist, or "42 tracks".
+    detail: string,
+    // "Road trip, playlist, 42 tracks", for screen readers.
+    spoken: string,
+    art: image,
+    // As in grid.slint.
+    art-state: int,
+    covers: [image],
+    playing: bool,
+    // -1 for an album.
+    playlist: int,
+}
+
+component TileCard inherits Rectangle {
+    in property <HomeTile> tile;
+    in property <bool> selected;
+    in property <bool> marked;
+    // It may take the window's focus.
+    in property <bool> in-main;
+    // Bumped to move focus to the selected tile.
+    in property <int> request;
+    callback play;
+    callback open;
+    callback menu(length, length);
+    callback focused;
+    callback key(KeyEvent) -> EventResult;
+
+    property <bool> hovered: ta.has-hover || play-ta.has-hover;
+
+    border-radius: Theme.radius-card;
+    background: ta.pressed ? Theme.selected : root.hovered ? Theme.hover : root.marked ? Theme.selected : Theme.raised-bg;
+
+    changed request => {
+        if root.selected && root.in-main {
+            fs.focus();
+        }
+    }
+    changed selected => {
+        if root.selected && root.in-main {
+            fs.focus();
+        }
+    }
+    init => {
+        if root.selected && root.in-main {
+            fs.focus();
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.open();
+        }
+        pointer-event(e) => {
+            Input.pointer(e);
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                fs.focus();
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s1;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        Art {
+            y: (parent.height - self.height) / 2;
+            size: 48px;
+            source: root.tile.art;
+            state: root.tile.art-state;
+            if root.tile.art-state == 3: Rectangle {
+                for cover[n] in root.tile.covers: Image {
+                    x: mod(n, 2) * 24px;
+                    y: floor(n / 2) * 24px;
+                    source: cover;
+                    width: 24px;
+                    height: 24px;
+                    image-fit: ImageFit.cover;
+                    accessible-role: none;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.s0;
+            Text {
+                min-width: 0;
+                text: root.tile.title;
+                color: root.tile.playing ? Theme.accent : Theme.text;
+                font-size: Theme.font-body;
+                font-weight: 700;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                min-width: 0;
+                text: root.tile.detail;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        // The speaker mark, or on hover Play, whose key is Shift+Enter.
+        Rectangle {
+            width: 40px;
+            if root.tile.playing && !root.hovered: Image {
+                source: @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-high-symbolic.svg");
+                colorize: Theme.accent;
+                width: 16px;
+                height: 16px;
+                accessible-role: none;
+            }
+            Rectangle {
+                visible: root.hovered;
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: play-ta.pressed ? Theme.text : Theme.accent;
+                Image {
+                    source: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-playback-start-symbolic.svg");
+                    colorize: Theme.on-accent;
+                    width: Theme.icon;
+                    height: Theme.icon;
+                    accessible-role: none;
+                }
+                play-ta := TouchArea {
+                    enabled: root.hovered;
+                    clicked => { root.play(); }
+                    pointer-event(e) => { Input.pointer(e); }
+                }
+            }
+        }
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.tile.spoken + (root.tile.playing ? ", playing" : "");
+        accessible-action-default => { root.open(); }
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        focus-gained => {
+            Input.region = Region.main;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                if e.modifiers.shift {
+                    root.play();
+                } else {
+                    root.open();
+                }
+                return accept;
+            }
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.menu(root.width / 2, root.height / 2);
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-card;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+component Menu inherits Rectangle {
+    background: Theme.popup-bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius-small;
+    accessible-role: AccessibleRole.list;
+}
+
+// The menu of an album's card or tile.
+component AlbumMenu inherits Rectangle {
+    in property <Source> source;
+    // What it is open for, as `source` counts.
+    property <int> item;
+    property <length> at-x;
+    property <length> at-y;
+    out property <bool> is-open: popup.is-open;
+    callback play(int);
+    callback shuffle(int);
+    callback add(int);
+    callback info(int);
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    // `x` and `y` in the window.
+    public function open(item: int, x: length, y: length) {
+        root.item = item;
+        root.at-x = x;
+        root.at-y = y;
+        popup.show();
+    }
+
+    public function close() {
+        popup.close();
+    }
+
+    popup := PopupWindow {
+        x: root.at-x - root.absolute-position.x;
+        y: root.at-y - root.absolute-position.y;
+        width: 200px;
+        Menu {
+            accessible-label: "Album menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                m-play := MenuItem {
+                    text: "Play";
+                    key: "Shift+Enter";
+                    activated => {
+                        popup.close();
+                        root.play(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { m-shuffle.focus-it(); } else { m-info.focus-it(); } }
+                }
+                m-shuffle := MenuItem {
+                    text: "Shuffle";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.shuffle(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { m-add.focus-it(); } else { m-play.focus-it(); } }
+                }
+                m-add := MenuItem {
+                    text: "Add to queue";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.add(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { m-playlist.focus-it(); } else { m-shuffle.focus-it(); } }
+                }
+                m-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        Adding.pick(root.source, root.item, root.at-x, root.at-y);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step < 0 { m-add.focus-it(); } else if m-artist.visible { m-artist.focus-it(); } else { m-info.focus-it(); } }
+                }
+                m-artist := MenuItem {
+                    visible: Artists.known(root.source, root.item);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        Artists.open(root.source, root.item, root.at-x, root.at-y);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { m-info.focus-it(); } else { m-playlist.focus-it(); } }
+                }
+                m-info := MenuItem {
+                    text: "Album info";
+                    key: "Ctrl+I";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.info(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { m-play.focus-it(); } else if m-artist.visible { m-artist.focus-it(); } else { m-playlist.focus-it(); } }
+                }
+            }
+        }
+    }
+}
+
+// The menu of a playlist's tile: that of the sidebar.
+component PlaylistMenu inherits Rectangle {
+    // The playlist it is open for.
+    property <int> id;
+    property <length> at-x;
+    property <length> at-y;
+    out property <bool> is-open: popup.is-open;
+    callback play(int);
+    callback add(int);
+    callback rename(int);
+    // At this place in the window.
+    callback move-to-folder(int, length, length);
+    callback export(int);
+    callback delete(int);
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    public function open(id: int, x: length, y: length) {
+        root.id = id;
+        root.at-x = x;
+        root.at-y = y;
+        popup.show();
+    }
+
+    public function close() {
+        popup.close();
+    }
+
+    popup := PopupWindow {
+        x: root.at-x - root.absolute-position.x;
+        y: root.at-y - root.absolute-position.y;
+        width: 200px;
+        Menu {
+            accessible-label: "Playlist menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                p-play := MenuItem {
+                    text: "Play";
+                    key: "Shift+Enter";
+                    activated => {
+                        popup.close();
+                        root.play(root.id);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-add.focus-it(); } else { p-delete.focus-it(); } }
+                }
+                p-add := MenuItem {
+                    text: "Add to queue";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.add(root.id);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-rename.focus-it(); } else { p-play.focus-it(); } }
+                }
+                p-rename := MenuItem {
+                    text: "Rename";
+                    key: "F2";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.rename(root.id);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-move.focus-it(); } else { p-add.focus-it(); } }
+                }
+                p-move := MenuItem {
+                    text: "Move to folder";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.move-to-folder(root.id, root.at-x, root.at-y);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-export.focus-it(); } else { p-rename.focus-it(); } }
+                }
+                p-export := MenuItem {
+                    text: "Export as .m3u";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.export(root.id);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-delete.focus-it(); } else { p-move.focus-it(); } }
+                }
+                p-delete := MenuItem {
+                    text: "Delete playlist";
+                    key: "Del";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.delete(root.id);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { p-play.focus-it(); } else { p-export.focus-it(); } }
+                }
+            }
+        }
+    }
+}
+
+// The menu of a most played track. A missing file cannot be queued: its menu holds Track info
+// alone.
+component TrackMenu inherits Rectangle {
+    property <int> item;
+    property <bool> has-album;
+    property <length> at-x;
+    property <length> at-y;
+    out property <bool> is-open: popup.is-open || missing-popup.is-open;
+    callback add(int);
+    callback open-album(int);
+    callback info(int);
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    public function open(item: int, track: TopRow, x: length, y: length) {
+        root.item = item;
+        root.has-album = track.album-link;
+        root.at-x = x;
+        root.at-y = y;
+        if track.missing {
+            missing-popup.show();
+        } else {
+            popup.show();
+        }
+    }
+
+    public function close() {
+        popup.close();
+        missing-popup.close();
+    }
+
+    popup := PopupWindow {
+        x: root.at-x - root.absolute-position.x;
+        y: root.at-y - root.absolute-position.y;
+        width: 200px;
+        Menu {
+            accessible-label: "Track menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                t-add := MenuItem {
+                    text: "Add to queue";
+                    key: "Q";
+                    activated => {
+                        popup.close();
+                        root.add(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { t-playlist.focus-it(); } else { t-info.focus-it(); } }
+                }
+                t-playlist := MenuItem {
+                    text: "Add to playlist";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        Adding.pick(Source.home-track, root.item, root.at-x, root.at-y);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step < 0 { t-add.focus-it(); } else if t-artist.visible { t-artist.focus-it(); } else if t-album.visible { t-album.focus-it(); } else { t-info.focus-it(); } }
+                }
+                t-artist := MenuItem {
+                    visible: Artists.known(Source.home-track, root.item);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        Artists.open(Source.home-track, root.item, root.at-x, root.at-y);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step < 0 { t-playlist.focus-it(); } else if t-album.visible { t-album.focus-it(); } else { t-info.focus-it(); } }
+                }
+                t-album := MenuItem {
+                    visible: root.has-album;
+                    text: "Go to album";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.open-album(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { t-info.focus-it(); } else if t-artist.visible { t-artist.focus-it(); } else { t-playlist.focus-it(); } }
+                }
+                t-info := MenuItem {
+                    text: "Track info";
+                    key: "Ctrl+I";
+                    first: false;
+                    activated => {
+                        popup.close();
+                        root.info(root.item);
+                    }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { t-add.focus-it(); } else if t-album.visible { t-album.focus-it(); } else if t-artist.visible { t-artist.focus-it(); } else { t-playlist.focus-it(); } }
+                }
+            }
+        }
+    }
+
+    missing-popup := PopupWindow {
+        x: root.at-x - root.absolute-position.x;
+        y: root.at-y - root.absolute-position.y;
+        width: 200px;
+        Menu {
+            accessible-label: "Track menu";
+            VerticalLayout {
+                padding: Theme.s0;
+                MenuItem {
+                    text: "Track info";
+                    key: "Ctrl+I";
+                    activated => {
+                        missing-popup.close();
+                        root.info(root.item);
+                    }
+                    cancelled => { missing-popup.close(); }
+                }
+            }
+        }
+    }
+}
+
+// The time spans plays are counted over.
+component SpanMenu inherits Rectangle {
+    in property <string> name;
+    in property <string> current;
+    // Its button's right end and bottom, in the window.
+    property <length> at-x;
+    property <length> at-y;
+    out property <bool> is-open: popup.is-open;
+    callback chosen(string);
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    public function open(x: length, y: length) {
+        root.at-x = x;
+        root.at-y = y;
+        popup.show();
+    }
+
+    public function close() {
+        popup.close();
+    }
+
+    popup := PopupWindow {
+        x: root.at-x - root.absolute-position.x - self.width;
+        y: root.at-y - root.absolute-position.y + Theme.s0;
+        width: 200px;
+        Menu {
+            accessible-label: root.name;
+            VerticalLayout {
+                padding: Theme.s0;
+                s-month := SortItem {
+                    name: "This month";
+                    current: root.current;
+                    chosen => { popup.close(); root.chosen(self.name); }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { s-year.focus-it(); } else { s-all.focus-it(); } }
+                }
+                s-year := SortItem {
+                    name: "This year";
+                    current: root.current;
+                    chosen => { popup.close(); root.chosen(self.name); }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { s-all.focus-it(); } else { s-month.focus-it(); } }
+                }
+                s-all := SortItem {
+                    name: "All time";
+                    current: root.current;
+                    chosen => { popup.close(); root.chosen(self.name); }
+                    cancelled => { popup.close(); }
+                    moved(step) => { if step > 0 { s-month.focus-it(); } else { s-year.focus-it(); } }
+                }
+            }
+        }
+    }
+}
+
+component NoPlays inherits Text {
+    in property <string> span;
+    height: Theme.row;
+    text: root.span == "This year" ? "No plays this year" : root.span == "This month" ? "No plays this month" : "No plays yet";
+    color: Theme.muted;
+    vertical-alignment: center;
+    accessible-role: text;
+}
+
+// The cards of one of Home's rows, as many as fit.
+component CardRow inherits Rectangle {
+    in property <string> name;
+    in property <[Card]> cards;
+    in property <int> selected;
+    in property <int> request;
+    // The page's focus is in this row.
+    in property <bool> holds-focus;
+    // And it may take the window's focus.
+    in property <bool> in-main;
+    // These give a card's place.
+    callback go(int);
+    callback focused(int);
+    callback open(int);
+    callback play(int);
+    callback info(int);
+    callback menu(int, length, length);
+    callback above(int);
+    callback below(int);
+
+    height: 256px;
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.name;
+
+    HorizontalLayout {
+        x: Theme.s4;
+        spacing: Theme.s3;
+        alignment: start;
+        for card[i] in root.cards: AlbumCard {
+            card: card;
+            selected: i == root.selected;
+            marked: self.selected && root.holds-focus;
+            // A card past the end is about to go: it must not take focus.
+            in-main: root.in-main && i < root.cards.length;
+            request: root.request;
+            play => { root.play(i); }
+            open => { root.open(i); }
+            menu(x, y) => { root.menu(i, self.absolute-position.x + x, self.absolute-position.y + y); }
+            focused => { root.focused(i); }
+            key(e) => {
+                if e.text == "i" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                    root.info(i);
+                    return accept;
+                }
+                if e.modifiers.control || e.modifiers.alt {
+                    return reject;
+                }
+                if e.text == Key.RightArrow {
+                    root.go(min(i + 1, root.cards.length - 1));
+                    return accept;
+                }
+                if e.text == Key.LeftArrow {
+                    root.go(max(i - 1, 0));
+                    return accept;
+                }
+                if e.text == Key.UpArrow {
+                    root.above(i);
+                    return accept;
+                }
+                if e.text == Key.DownArrow {
+                    root.below(i);
+                    return accept;
+                }
+                if e.text == Key.Home {
+                    root.go(0);
+                    return accept;
+                }
+                if e.text == Key.End {
+                    root.go(root.cards.length - 1);
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}
+
+// Home (docs/design.md sections 3 and 14). Sections are 0 the quick tiles, 1 Recently played,
+// 2 Recently added, 3 Most played albums and 4 Most played tracks.
+export component HomePage inherits Rectangle {
+    in property <[HomeTile]> tiles;
+    in property <[Card]> played;
+    in property <[Card]> added;
+    in property <[Card]> most;
+    in property <[TopRow]> tracks;
+    // Something was played, ever: with none in the time span its part says so.
+    in property <bool> has-album-plays;
+    in property <bool> has-plays;
+    in property <string> albums-span;
+    in property <string> tracks-span;
+    // The library has no tracks: what to do about it.
+    in property <bool> empty;
+    in property <string> empty-heading;
+    in property <string> empty-text;
+    // Shown and holding the main area.
+    in property <bool> active;
+    // What had the page's focus last: a section times `section-step` plus the place in it; -1 to
+    // -3 "Show all" of sections 1 to 3, -4 the time span of 3, -5 the time span and -6 "Show
+    // all" of 4; -7 nothing, as the page is empty.
+    out property <int> focus-item: -7;
+    out property <int> section-step: 100000;
+    out property <length> scroll: -sv.content-y;
+    out property <bool> menu-open: album-menu.is-open || playlist-menu.is-open || track-menu.is-open || span-menu.is-open;
+    out property <int> columns: max(1, floor((sv.visible-width - 2 * Theme.s4 + Theme.s3) / root.card-step));
+    callback columns-changed(int);
+    callback show-all(int);
+    // The time span of this section.
+    callback set-span(int, string);
+    // These name a card or an album's tile as `focus-item` does.
+    callback open-card(int);
+    callback play-card(int);
+    callback shuffle-card(int);
+    callback add-card(int);
+    callback card-info(int);
+    // These name a playlist by its id.
+    callback open-playlist(int);
+    callback play-playlist(int);
+    callback add-playlist(int);
+    callback rename-playlist(int);
+    callback move-playlist(int, length, length);
+    callback export-playlist(int);
+    callback delete-playlist(int);
+    callback play-track(int);
+    callback add-track(int);
+    callback track-info(int);
+    callback open-track-album(int);
+    // Nothing is left to hold focus.
+    callback emptied;
+
+    property <int> tile-at;
+    property <int> played-at;
+    property <int> added-at;
+    property <int> most-at;
+    property <int> track-at;
+    property <int> tile-request;
+    property <int> played-request;
+    property <int> added-request;
+    property <int> most-request;
+    property <int> track-request;
+    // The page put focus on its start item, `given`, and nobody moved it yet: what comes in late
+    // may move the start item.
+    property <bool> at-start: true;
+    property <int> given: -7;
+    // Where the section with focus was before Rust changed the page.
+    property <length> was-top;
+    property <int> span-section;
+
+    property <bool> may-focus: root.active && !Input.modal && Input.region == Region.main;
+    property <length> card-step: 160px + 2 * Theme.s1 + Theme.s3;
+    property <length> tile-height: 64px;
+    property <length> tile-width: (sv.visible-width - 2 * Theme.s4 - Theme.s3) / 2;
+    property <length> heading: Theme.button + Theme.s1;
+    property <length> tiles-top: Theme.s3 + 40px + Theme.s3;
+
+    changed columns => { root.columns-changed(self.columns); }
+
+    pure function count-in(section: int) -> int {
+        section == 0 ? root.tiles.length : section == 1 ? root.played.length : section == 2 ? root.added.length
+            : section == 3 ? root.most.length : root.tracks.length
+    }
+
+    pure function has(section: int) -> bool {
+        section == 3 ? root.has-album-plays : section == 4 ? root.has-plays : root.count-in(section) > 0
+    }
+
+    pure function section-height(section: int) -> length {
+        !root.has(section) ? 0px
+            : section == 0 ? ceil(root.tiles.length / 2) * (root.tile-height + Theme.s1) - Theme.s1 + Theme.s4
+            : section == 4 ? root.heading + max(1, root.tracks.length) * Theme.row + (root.tracks.length > 0 ? Theme.s1 + Theme.button : 0px) + Theme.s4
+            : root.heading + (root.count-in(section) > 0 ? 256px : Theme.row) + Theme.s4
+    }
+
+    // Section 5 is the end of the page.
+    pure function section-top(section: int) -> length {
+        root.tiles-top
+            + (section > 0 ? root.section-height(0) : 0px)
+            + (section > 1 ? root.section-height(1) : 0px)
+            + (section > 2 ? root.section-height(2) : 0px)
+            + (section > 3 ? root.section-height(3) : 0px)
+            + (section > 4 ? root.section-height(4) : 0px)
+    }
+
+    pure function section-of(item: int) -> int {
+        item >= 0 ? floor(item / root.section-step) : item >= -3 ? -item : item == -4 ? 3 : 4
+    }
+
+    pure function at(section: int) -> int {
+        section == 0 ? root.tile-at : section == 1 ? root.played-at : section == 2 ? root.added-at
+            : section == 3 ? root.most-at : root.track-at
+    }
+
+    pure function start() -> int {
+        root.tiles.length > 0 ? 0 : root.played.length > 0 ? root.section-step : root.added.length > 0 ? 2 * root.section-step : -7
+    }
+
+    // The item, or where focus goes when it is not on the page any more.
+    pure function there(item: int) -> int {
+        let section = root.section-of(item);
+        if item >= 0 {
+            return root.count-in(section) > 0 ? section * root.section-step + min(mod(item, root.section-step), root.count-in(section) - 1)
+                : section == 3 && root.has(3) ? -4 : section == 4 && root.has(4) ? -5 : root.start();
+        }
+        if item == -7 || !root.has(section) {
+            return root.start();
+        }
+        if item == -3 && root.most.length == 0 {
+            return -4;
+        }
+        if item == -6 && root.tracks.length == 0 {
+            return -5;
+        }
+        item
+    }
+
+    // The start item when the page opens.
+    public function focus-start() {
+        root.at-start = true;
+        root.given = root.start();
+        root.go(root.given);
+    }
+
+    public function focus-last() {
+        root.go(root.focus-item);
+    }
+
+    // A visit comes back: its focus item and scroll position, taking focus if `take-focus`.
+    public function restore(item: int, scroll: length, take-focus: bool) {
+        root.reset();
+        root.at-start = false;
+        root.focus-item = root.there(item);
+        root.select(root.focus-item);
+        sv.content-y = -clamp(scroll, 0, max(0, sv.content-height - sv.visible-height));
+        if take-focus {
+            root.focus-last();
+        }
+    }
+
+    // Opened anew: the top of the page.
+    public function reset() {
+        root.close-menus();
+        root.tile-at = 0;
+        root.played-at = 0;
+        root.added-at = 0;
+        root.most-at = 0;
+        root.track-at = 0;
+        root.at-start = true;
+        root.given = root.start();
+        root.focus-item = root.given;
+        sv.content-y = 0;
+    }
+
+    public function close-menus() {
+        album-menu.close();
+        playlist-menu.close();
+        track-menu.close();
+        span-menu.close();
+    }
+
+    // Rust is about to change a section, or how wide the rows are.
+    public function before-change() {
+        root.was-top = root.section-top(root.section-of(root.focus-item));
+    }
+
+    // Rust changed a section; `place` is where its item that had focus went, or -1 for the place
+    // it had. What comes or goes above the section with focus leaves that one where it was.
+    public function sections-changed(section: int, place: int) {
+        root.close-menus();
+        root.tile-at = clamp(root.tile-at, 0, max(0, root.tiles.length - 1));
+        root.played-at = clamp(root.played-at, 0, max(0, root.played.length - 1));
+        root.added-at = clamp(root.added-at, 0, max(0, root.added.length - 1));
+        root.most-at = clamp(root.most-at, 0, max(0, root.most.length - 1));
+        root.track-at = clamp(root.track-at, 0, max(0, root.tracks.length - 1));
+        if root.at-start && root.focus-item == root.given && root.start() != root.given {
+            root.given = root.start();
+            root.focus-item = root.given;
+            sv.content-y = 0;
+            if root.may-focus {
+                root.go(root.given);
+            }
+            return;
+        }
+        // Just opened, focus stays on the first item, whatever that is now.
+        let waiting = root.at-start && root.focus-item == root.given;
+        if place >= 0 && !waiting && root.focus-item >= 0 && root.section-of(root.focus-item) == section {
+            root.focus-item = section * root.section-step + place;
+        }
+        if sv.content-y < 0 {
+            let moved = root.section-top(root.section-of(root.focus-item)) - root.was-top;
+            sv.content-y = -clamp(moved - sv.content-y, 0, max(0, root.section-top(5) - sv.visible-height));
+        }
+        root.keep-focus();
+    }
+
+    function keep-focus() {
+        let to = root.there(root.focus-item);
+        if !root.may-focus {
+            root.focus-item = to;
+            root.select(to);
+        } else if to != root.focus-item || to == -7 {
+            root.go(to);
+        } else {
+            // Made again, it takes focus anew. The page may be scrolled elsewhere: it stays.
+            root.take-focus(to);
+        }
+    }
+
+    function select(item: int) {
+        if item < 0 {
+            return;
+        }
+        let section = root.section-of(item);
+        let place = mod(item, root.section-step);
+        if section == 0 {
+            root.tile-at = place;
+        } else if section == 1 {
+            root.played-at = place;
+        } else if section == 2 {
+            root.added-at = place;
+        } else if section == 3 {
+            root.most-at = place;
+        } else {
+            root.track-at = place;
+        }
+    }
+
+    // Moves focus. An item takes it when it becomes the selected one of its section; the one
+    // that already is gets a request, which must not reach the other sections.
+    function go(wanted: int) {
+        let item = root.there(wanted);
+        root.focus-item = item;
+        root.show(item);
+        root.take-focus(item);
+    }
+
+    function take-focus(item: int) {
+        if item == -7 {
+            root.emptied();
+        } else if item == -1 {
+            played-all.focus-it();
+        } else if item == -2 {
+            added-all.focus-it();
+        } else if item == -3 {
+            most-all.focus-it();
+        } else if item == -4 {
+            most-span.focus-it();
+        } else if item == -5 {
+            tracks-span-button.focus-it();
+        } else if item == -6 {
+            tracks-all.focus-it();
+        } else {
+            let section = root.section-of(item);
+            if root.at(section) != mod(item, root.section-step) {
+                root.select(item);
+            } else if section == 0 {
+                root.tile-request += 1;
+            } else if section == 1 {
+                root.played-request += 1;
+            } else if section == 2 {
+                root.added-request += 1;
+            } else if section == 3 {
+                root.most-request += 1;
+            } else {
+                root.track-request += 1;
+            }
+        }
+    }
+
+    function focused-on(item: int) {
+        // Tab can reach what is off screen; a click cannot. An item that takes its focus back
+        // leaves the page where the user scrolled it.
+        if Input.keyboard && item != root.focus-item {
+            root.show(item);
+        }
+        if item != root.given {
+            root.at-start = false;
+        }
+        root.focus-item = item;
+        root.select(item);
+    }
+
+    function show(item: int) {
+        let section = root.section-of(item);
+        let top = root.section-top(section);
+        if item == -7 {
+            sv.content-y = 0;
+        } else if section == 0 {
+            let row = floor(item / 2);
+            let tile = root.tiles-top + row * (root.tile-height + Theme.s1);
+            root.show-part(row == 0 ? 0px : tile, tile + root.tile-height);
+        } else if section < 4 {
+            root.show-part(top, top + root.section-height(section) - Theme.s4 + Theme.s1);
+        } else if item == -6 {
+            root.show-part(top + root.section-height(4) - Theme.s4 - Theme.button, top + root.section-height(4));
+        } else {
+            let place = item < 0 ? 0 : mod(item, root.section-step);
+            let row = top + root.heading + place * Theme.row;
+            root.show-part(place == 0 ? top : row, row + Theme.row);
+        }
+    }
+
+    function show-part(top: length, bottom: length) {
+        if top < -sv.content-y {
+            sv.content-y = -top;
+        } else if bottom > -sv.content-y + sv.visible-height {
+            sv.content-y = -min(top, bottom - sv.visible-height);
+        }
+    }
+
+    // The section above or below this one that has something to focus, or -1.
+    pure function next(from: int) -> int {
+        from < 1 && root.played.length > 0 ? 1 : from < 2 && root.added.length > 0 ? 2
+            : from < 3 && root.most.length > 0 ? 3 : from < 4 && root.tracks.length > 0 ? 4 : -1
+    }
+
+    pure function previous(from: int) -> int {
+        from > 3 && root.most.length > 0 ? 3 : from > 2 && root.added.length > 0 ? 2
+            : from > 1 && root.played.length > 0 ? 1 : from > 0 && root.tiles.length > 0 ? 0 : -1
+    }
+
+    pure function card-middle(place: int) -> length {
+        Theme.s4 + place * root.card-step + (root.card-step - Theme.s3) / 2
+    }
+
+    pure function tile-middle(place: int) -> length {
+        Theme.s4 + mod(place, 2) * (root.tile-width + Theme.s3) + root.tile-width / 2
+    }
+
+    // Into a section, to what is nearest to `middle` in its first row, or in the last one of the
+    // tiles, which are only entered from below.
+    function into(section: int, middle: length) {
+        if section < 0 {
+            return;
+        }
+        if section == 0 {
+            let row = ceil(root.tiles.length / 2) - 1;
+            root.go(min(row * 2 + (middle > root.tile-width + Theme.s4 + Theme.s3 / 2 ? 1 : 0), root.tiles.length - 1));
+        } else if section == 4 {
+            root.go(4 * root.section-step);
+        } else {
+            let place = round((middle - root.card-middle(0)) / root.card-step);
+            root.go(section * root.section-step + clamp(place, 0, root.count-in(section) - 1));
+        }
+    }
+
+    function plain(e: KeyEvent) -> bool {
+        !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift
+    }
+
+    function button-key(section: int, e: KeyEvent) -> EventResult {
+        if root.plain(e) && e.text == Key.DownArrow {
+            if root.count-in(section) > 0 {
+                root.go(section * root.section-step + root.at(section));
+            } else {
+                root.into(root.next(section), root.width);
+            }
+            return accept;
+        }
+        if root.plain(e) && e.text == Key.UpArrow {
+            root.into(root.previous(section), root.width);
+            return accept;
+        }
+        reject
+    }
+
+    function tile-key(i: int, e: KeyEvent) -> EventResult {
+        if e.text == "i" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && root.tiles[i].playlist < 0 {
+            root.card-info(i);
+            return accept;
+        }
+        if !root.plain(e) {
+            return reject;
+        }
+        if root.tiles[i].playlist >= 0 && e.text == Key.F2 {
+            root.rename-playlist(root.tiles[i].playlist);
+            return accept;
+        }
+        if root.tiles[i].playlist >= 0 && e.text == Key.Delete {
+            root.delete-playlist(root.tiles[i].playlist);
+            return accept;
+        }
+        if e.text == Key.RightArrow {
+            root.go(min(i + 1, root.tiles.length - 1));
+            return accept;
+        }
+        if e.text == Key.LeftArrow {
+            root.go(max(i - 1, 0));
+            return accept;
+        }
+        if e.text == Key.DownArrow {
+            if floor(i / 2) < ceil(root.tiles.length / 2) - 1 {
+                root.go(min(i + 2, root.tiles.length - 1));
+            } else {
+                root.into(root.next(0), root.tile-middle(i));
+            }
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            root.go(i >= 2 ? i - 2 : i);
+            return accept;
+        }
+        if e.text == Key.Home {
+            root.go(0);
+            return accept;
+        }
+        if e.text == Key.End {
+            root.go(root.tiles.length - 1);
+            return accept;
+        }
+        reject
+    }
+
+    function track-key(i: int, e: KeyEvent) -> EventResult {
+        if e.text == "i" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+            root.track-info(i);
+            return accept;
+        }
+        if !root.plain(e) {
+            return reject;
+        }
+        if e.text == "q" {
+            root.add-track(i);
+            return accept;
+        }
+        if e.text == Key.DownArrow {
+            root.go(4 * root.section-step + min(i + 1, root.tracks.length - 1));
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            if i > 0 {
+                root.go(4 * root.section-step + i - 1);
+            } else {
+                root.into(root.previous(4), root.card-middle(0));
+            }
+            return accept;
+        }
+        if e.text == Key.Home {
+            root.go(4 * root.section-step);
+            return accept;
+        }
+        if e.text == Key.End {
+            root.go(4 * root.section-step + root.tracks.length - 1);
+            return accept;
+        }
+        reject
+    }
+
+    function open-span-menu(section: int, x: length, y: length) {
+        root.span-section = section;
+        span-menu.open(x, y);
+    }
+
+    // Under the page, so the mouse side buttons work on its empty parts too.
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    if root.empty && root.empty-heading != "": VerticalLayout {
+        alignment: center;
+        spacing: Theme.s2;
+        padding: Theme.s4;
+        Text {
+            text: root.empty-heading;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        Text {
+            text: root.empty-text;
+            color: Theme.muted;
+            font-size: Theme.font-body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+    }
+
+    sv := ScrollView {
+        content-width: self.visible-width;
+        content-height: root.section-top(5);
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: sv.visible-width;
+            height: sv.content-height;
+
+            Text {
+                x: Theme.s4;
+                y: Theme.s3;
+                height: 40px;
+                text: "Home";
+                color: Theme.text;
+                font-size: 28px;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            // Lists are made only while they hold something: one hidden with `visible` can take
+            // items of another list with it from screen readers.
+            if root.tiles.length > 0: Rectangle {
+                x: 0;
+                y: root.tiles-top;
+                width: parent.width;
+                height: root.section-height(0);
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Quick tiles";
+                for tile[i] in root.tiles: TileCard {
+                    x: Theme.s4 + mod(i, 2) * (root.tile-width + Theme.s3);
+                    y: floor(i / 2) * (root.tile-height + Theme.s1);
+                    width: root.tile-width;
+                    height: root.tile-height;
+                    tile: tile;
+                    selected: i == root.tile-at;
+                    marked: root.focus-item == i;
+                    in-main: root.may-focus && root.focus-item >= 0 && root.focus-item < root.section-step && i < root.tiles.length;
+                    request: root.tile-request;
+                    focused => { root.focused-on(i); }
+                    open => {
+                        if tile.playlist >= 0 {
+                            root.open-playlist(tile.playlist);
+                        } else {
+                            root.open-card(i);
+                        }
+                    }
+                    play => {
+                        if tile.playlist >= 0 {
+                            root.play-playlist(tile.playlist);
+                        } else {
+                            root.play-card(i);
+                        }
+                    }
+                    menu(x, y) => {
+                        if tile.playlist >= 0 {
+                            playlist-menu.open(tile.playlist, self.absolute-position.x + x, self.absolute-position.y + y);
+                        } else {
+                            album-menu.open(i, self.absolute-position.x + x, self.absolute-position.y + y);
+                        }
+                    }
+                    key(e) => { root.tile-key(i, e) }
+                }
+            }
+
+            SectionHeading {
+                visible: root.has(1);
+                x: Theme.s4;
+                y: root.section-top(1);
+                height: Theme.button;
+                text: "Recently played";
+            }
+            played-all := TextButton {
+                visible: root.has(1);
+                x: parent.width - self.width - Theme.s4;
+                y: root.section-top(1);
+                text: "Show all";
+                name: "Show all recently played";
+                region: Region.main;
+                clicked => { root.show-all(1); }
+                focused => { root.focused-on(-1); }
+                key(e) => { root.button-key(1, e) }
+            }
+            if root.played.length > 0: CardRow {
+                y: root.section-top(1) + root.heading;
+                width: parent.width;
+                name: "Recently played";
+                cards: root.played;
+                selected: root.played-at;
+                request: root.played-request;
+                holds-focus: root.focus-item >= root.section-step && root.focus-item < 2 * root.section-step;
+                in-main: root.may-focus && self.holds-focus;
+                go(i) => { root.go(root.section-step + i); }
+                above(i) => { root.into(root.previous(1), root.card-middle(i)); }
+                below(i) => { root.into(root.next(1), root.card-middle(i)); }
+                focused(i) => { root.focused-on(root.section-step + i); }
+                open(i) => { root.open-card(root.section-step + i); }
+                play(i) => { root.play-card(root.section-step + i); }
+                info(i) => { root.card-info(root.section-step + i); }
+                menu(i, x, y) => { album-menu.open(root.section-step + i, x, y); }
+            }
+
+            SectionHeading {
+                visible: root.has(2);
+                x: Theme.s4;
+                y: root.section-top(2);
+                height: Theme.button;
+                text: "Recently added";
+            }
+            added-all := TextButton {
+                visible: root.has(2);
+                x: parent.width - self.width - Theme.s4;
+                y: root.section-top(2);
+                text: "Show all";
+                name: "Show all recently added";
+                region: Region.main;
+                clicked => { root.show-all(2); }
+                focused => { root.focused-on(-2); }
+                key(e) => { root.button-key(2, e) }
+            }
+            if root.added.length > 0: CardRow {
+                y: root.section-top(2) + root.heading;
+                width: parent.width;
+                name: "Recently added";
+                cards: root.added;
+                selected: root.added-at;
+                request: root.added-request;
+                holds-focus: root.focus-item >= 2 * root.section-step && root.focus-item < 3 * root.section-step;
+                in-main: root.may-focus && self.holds-focus;
+                go(i) => { root.go(2 * root.section-step + i); }
+                above(i) => { root.into(root.previous(2), root.card-middle(i)); }
+                below(i) => { root.into(root.next(2), root.card-middle(i)); }
+                focused(i) => { root.focused-on(2 * root.section-step + i); }
+                open(i) => { root.open-card(2 * root.section-step + i); }
+                play(i) => { root.play-card(2 * root.section-step + i); }
+                info(i) => { root.card-info(2 * root.section-step + i); }
+                menu(i, x, y) => { album-menu.open(2 * root.section-step + i, x, y); }
+            }
+
+            SectionHeading {
+                visible: root.has(3);
+                x: Theme.s4;
+                y: root.section-top(3);
+                height: Theme.button;
+                text: "Most played albums";
+            }
+            most-span := SortButton {
+                visible: root.has(3);
+                x: most-all.x - self.width - Theme.s1;
+                y: root.section-top(3);
+                label: root.albums-span;
+                name: "Most played albums, time span: " + root.albums-span;
+                clicked => { root.open-span-menu(3, self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
+                focused => { root.focused-on(-4); }
+                key(e) => { root.button-key(3, e) }
+            }
+            most-all := TextButton {
+                visible: root.has(3) && root.most.length > 0;
+                x: parent.width - self.width - Theme.s4;
+                y: root.section-top(3);
+                text: "Show all";
+                name: "Show all most played albums";
+                region: Region.main;
+                clicked => { root.show-all(3); }
+                focused => { root.focused-on(-3); }
+                key(e) => { root.button-key(3, e) }
+            }
+            if root.has(3) && root.most.length == 0: NoPlays {
+                x: Theme.s4;
+                y: root.section-top(3) + root.heading;
+                span: root.albums-span;
+            }
+            if root.has(3) && root.most.length > 0: CardRow {
+                y: root.section-top(3) + root.heading;
+                width: parent.width;
+                name: "Most played albums";
+                cards: root.most;
+                selected: root.most-at;
+                request: root.most-request;
+                holds-focus: root.focus-item >= 3 * root.section-step && root.focus-item < 4 * root.section-step;
+                in-main: root.may-focus && self.holds-focus;
+                go(i) => { root.go(3 * root.section-step + i); }
+                above(i) => { root.into(root.previous(3), root.card-middle(i)); }
+                below(i) => { root.into(root.next(3), root.card-middle(i)); }
+                focused(i) => { root.focused-on(3 * root.section-step + i); }
+                open(i) => { root.open-card(3 * root.section-step + i); }
+                play(i) => { root.play-card(3 * root.section-step + i); }
+                info(i) => { root.card-info(3 * root.section-step + i); }
+                menu(i, x, y) => { album-menu.open(3 * root.section-step + i, x, y); }
+            }
+
+            SectionHeading {
+                visible: root.has(4);
+                x: Theme.s4;
+                y: root.section-top(4);
+                height: Theme.button;
+                text: "Most played tracks";
+            }
+            tracks-span-button := SortButton {
+                visible: root.has(4);
+                x: parent.width - self.width - Theme.s4;
+                y: root.section-top(4);
+                label: root.tracks-span;
+                name: "Most played tracks, time span: " + root.tracks-span;
+                clicked => { root.open-span-menu(4, self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
+                focused => { root.focused-on(-5); }
+                key(e) => { root.button-key(4, e) }
+            }
+            if root.has(4) && root.tracks.length == 0: NoPlays {
+                x: Theme.s4;
+                y: root.section-top(4) + root.heading;
+                span: root.tracks-span;
+            }
+            if root.has(4) && root.tracks.length > 0: Rectangle {
+                x: Theme.s4;
+                y: root.section-top(4) + root.heading;
+                width: parent.width - 2 * Theme.s4;
+                height: root.tracks.length * Theme.row;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Most played tracks";
+                for row[i] in root.tracks: TopTrackRow {
+                    x: 0;
+                    y: i * Theme.row;
+                    width: parent.width;
+                    source: Source.home-track;
+                    by-artist: true;
+                    track: row;
+                    index: i;
+                    selected: i == root.track-at;
+                    holds-focus: root.focus-item >= 4 * root.section-step;
+                    in-main: root.may-focus && self.holds-focus && i < root.tracks.length;
+                    request: root.track-request;
+                    play => { root.play-track(i); }
+                    menu(x, y) => { track-menu.open(i, row, self.absolute-position.x + x, self.absolute-position.y + y); }
+                    focused => { root.focused-on(4 * root.section-step + i); }
+                    key(e) => { root.track-key(i, e) }
+                }
+            }
+            tracks-all := TextButton {
+                visible: root.has(4) && root.tracks.length > 0;
+                x: parent.width - self.width - Theme.s4;
+                y: root.section-top(4) + root.section-height(4) - Theme.s4 - self.height;
+                text: "Show all";
+                name: "Show all most played tracks";
+                region: Region.main;
+                clicked => { root.show-all(4); }
+                focused => { root.focused-on(-6); }
+                key(e) => {
+                    if root.plain(e) && e.text == Key.UpArrow {
+                        root.go(4 * root.section-step + root.tracks.length - 1);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+
+    album-menu := AlbumMenu {
+        source: Source.home-card;
+        play(i) => { root.play-card(i); }
+        shuffle(i) => { root.shuffle-card(i); }
+        add(i) => { root.add-card(i); }
+        info(i) => { root.card-info(i); }
+    }
+    playlist-menu := PlaylistMenu {
+        play(id) => { root.play-playlist(id); }
+        add(id) => { root.add-playlist(id); }
+        rename(id) => { root.rename-playlist(id); }
+        move-to-folder(id, x, y) => { root.move-playlist(id, x, y); }
+        export(id) => { root.export-playlist(id); }
+        delete(id) => { root.delete-playlist(id); }
+    }
+    track-menu := TrackMenu {
+        add(i) => { root.add-track(i); }
+        open-album(i) => { root.open-track-album(i); }
+        info(i) => { root.track-info(i); }
+    }
+    span-menu := SpanMenu {
+        name: (root.span-section == 3 ? "Most played albums" : "Most played tracks") + ", time span";
+        current: root.span-section == 3 ? root.albums-span : root.tracks-span;
+        chosen(name) => { root.set-span(root.span-section, name); }
+    }
+}
+
+// One of Home's lists in full: albums as cards, or the 50 most played tracks.
+export component AllPage inherits Rectangle {
+    in property <string> heading;
+    // The page is the most played tracks.
+    in property <bool> of-tracks;
+    // Which list this is, so that its time span is set.
+    in property <int> section;
+    // Empty for a list that has none.
+    in property <string> span;
+    in property <[GridRow]> rows;
+    in property <int> count;
+    in property <[TopRow]> tracks;
+    in property <bool> active;
+    // The selected card or row, or -1 the time span.
+    out property <int> focus-item: root.on-span ? -1 : root.of-tracks ? root.track-at : grid.selected;
+    out property <int> selected: grid.selected;
+    out property <int> selected-track: root.track-at;
+    out property <length> scroll: root.of-tracks ? -sv.content-y : grid.scroll;
+    out property <bool> menu-open: grid.menu-open || track-menu.is-open || span-menu.is-open;
+    callback set-span(int, string);
+    // These name a card by its place.
+    callback open-card(int);
+    callback play-card(int);
+    callback shuffle-card(int);
+    callback add-card(int);
+    callback card-info(int);
+    callback rows-shown(int, int);
+    callback columns-changed(int);
+    callback play-track(int);
+    callback add-track(int);
+    callback track-info(int);
+    callback open-track-album(int);
+    callback emptied;
+
+    property <bool> on-span;
+    property <int> track-at;
+    property <int> track-request;
+    // Opened anew: focus stays on the first item, whatever the answer from the core makes that.
+    property <bool> at-start;
+    property <int> length: root.of-tracks ? root.tracks.length : root.count;
+    property <bool> may-focus: root.active && !Input.modal && Input.region == Region.main;
+    property <int> page-rows: max(1, floor(sv.visible-height / Theme.row) - 1);
+
+    public function focus-start() {
+        root.on-span = false;
+        root.focus-last();
+    }
+
+    public function focus-last() {
+        if root.span != "" && (root.on-span || root.length == 0) {
+            root.on-span = true;
+            span-button.focus-it();
+        } else if root.length == 0 {
+            root.emptied();
+        } else if root.of-tracks {
+            root.on-span = false;
+            root.go(root.track-at);
+        } else {
+            root.on-span = false;
+            grid.focus-start();
+        }
+    }
+
+    public function restore(item: int, scroll: length, take-focus: bool) {
+        root.reset();
+        root.at-start = false;
+        root.on-span = item == -1 && root.span != "";
+        if root.of-tracks {
+            root.track-at = clamp(item, 0, max(0, root.tracks.length - 1));
+            sv.content-y = -clamp(scroll, 0, max(0, sv.content-height - sv.visible-height));
+        } else {
+            grid.restore(max(item, 0), scroll, false);
+        }
+        if take-focus {
+            root.focus-last();
+        }
+    }
+
+    public function reset() {
+        root.close-menus();
+        root.on-span = false;
+        root.at-start = true;
+        root.track-at = 0;
+        sv.content-y = 0;
+        grid.show-start();
+    }
+
+    public function close-menus() {
+        grid.close-menus();
+        track-menu.close();
+        span-menu.close();
+    }
+
+    // Rust made the cards again; `place` is where the selected album went, or -1.
+    public function cards-changed(new-width: bool, place: int) {
+        span-menu.close();
+        if root.of-tracks {
+            return;
+        }
+        if place >= 0 && place != grid.selected && !(root.at-start && grid.selected == 0) {
+            grid.close-menus();
+            if root.on-span {
+                grid.selected = clamp(place, 0, max(0, root.count - 1));
+            } else {
+                grid.follow(place);
+            }
+        } else {
+            grid.rows-changed(new-width);
+        }
+        root.keep-focus();
+    }
+
+    // The same for the tracks.
+    public function tracks-changed(place: int) {
+        if !root.of-tracks {
+            return;
+        }
+        root.close-menus();
+        root.track-at = clamp(place >= 0 && !(root.at-start && root.track-at == 0) ? place : root.track-at, 0, max(0, root.tracks.length - 1));
+        if root.may-focus && !root.on-span && root.tracks.length > 0 {
+            root.track-request += 1;
+        }
+        root.keep-focus();
+    }
+
+    // The list became empty, or has something again.
+    function keep-focus() {
+        if root.may-focus && root.length == 0 && !root.on-span {
+            root.focus-last();
+        }
+    }
+
+    function go(i: int) {
+        root.track-at = clamp(i, 0, max(0, root.tracks.length - 1));
+        root.show(root.track-at);
+        root.track-request += 1;
+    }
+
+    function show(i: int) {
+        if i * Theme.row < -sv.content-y {
+            sv.content-y = -i * Theme.row;
+        } else if (i + 1) * Theme.row > -sv.content-y + sv.visible-height {
+            sv.content-y = -((i + 1) * Theme.row - sv.visible-height);
+        }
+    }
+
+    function track-key(i: int, e: KeyEvent) -> EventResult {
+        if e.text == "i" && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+            root.track-info(i);
+            return accept;
+        }
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == "q" {
+            root.add-track(i);
+            return accept;
+        }
+        if e.text == Key.UpArrow && i == 0 {
+            root.focus-span();
+            return accept;
+        }
+        if e.text == Key.UpArrow || e.text == Key.DownArrow {
+            root.go(e.text == Key.UpArrow ? i - 1 : i + 1);
+            return accept;
+        }
+        if e.text == Key.PageUp || e.text == Key.PageDown {
+            root.go(e.text == Key.PageUp ? i - root.page-rows : i + root.page-rows);
+            return accept;
+        }
+        if e.text == Key.Home || e.text == Key.End {
+            root.go(e.text == Key.Home ? 0 : root.tracks.length - 1);
+            return accept;
+        }
+        reject
+    }
+
+    function focus-span() {
+        if root.span != "" {
+            root.on-span = true;
+            span-button.focus-it();
+        }
+    }
+
+    TouchArea {
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    Text {
+        x: Theme.s4;
+        y: Theme.s3;
+        height: 40px;
+        text: root.heading;
+        color: Theme.text;
+        font-size: 28px;
+        font-weight: 700;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+    span-button := SortButton {
+        visible: root.span != "";
+        x: parent.width - self.width - Theme.s4;
+        y: Theme.s3 + 4px;
+        label: root.span;
+        name: root.heading + ", time span: " + root.span;
+        clicked => { span-menu.open(self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
+        focused => { root.on-span = true; }
+        key(e) => {
+            if e.text == Key.DownArrow && root.length > 0 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                root.on-span = false;
+                root.focus-last();
+                return accept;
+            }
+            reject
+        }
+    }
+    if root.length == 0: NoPlays {
+        x: Theme.s4;
+        y: Theme.s3 + 40px + Theme.s3;
+        span: root.span;
+    }
+
+    grid := AlbumGrid {
+        visible: !root.of-tracks;
+        active: root.active && !root.of-tracks && !root.on-span;
+        x: 0;
+        y: Theme.s3 + 40px + Theme.s3;
+        width: parent.width;
+        height: parent.height - self.y;
+        header: false;
+        source: Source.shown-card;
+        rows: root.rows;
+        count: root.count;
+        open(i) => { root.open-card(i); }
+        play(i) => { root.play-card(i); }
+        shuffle(i) => { root.shuffle-card(i); }
+        add-to-queue(i) => { root.add-card(i); }
+        info(i) => { root.card-info(i); }
+        rows-shown(first, last) => { root.rows-shown(first, last); }
+        columns-changed(n) => { root.columns-changed(n); }
+        up-out => { root.focus-span(); }
+        card-focused => { root.on-span = false; }
+        emptied => { root.focus-last(); }
+    }
+
+    sv := ScrollView {
+        visible: root.of-tracks;
+        x: 0;
+        y: Theme.s3 + 40px + Theme.s3;
+        width: parent.width;
+        height: parent.height - self.y;
+        content-width: self.visible-width;
+        content-height: root.tracks.length * Theme.row;
+        if root.of-tracks && root.tracks.length > 0: Rectangle {
+            x: Theme.s4;
+            y: 0;
+            width: sv.visible-width - 2 * Theme.s4;
+            height: root.tracks.length * Theme.row;
+            accessible-role: AccessibleRole.list;
+            accessible-label: root.heading;
+            for row[i] in root.tracks: TopTrackRow {
+                x: 0;
+                y: i * Theme.row;
+                width: parent.width;
+                source: Source.home-track;
+                by-artist: true;
+                track: row;
+                index: i;
+                selected: i == root.track-at;
+                holds-focus: !root.on-span;
+                in-main: root.may-focus && !root.on-span && i < root.tracks.length;
+                request: root.track-request;
+                play => { root.play-track(i); }
+                menu(x, y) => { track-menu.open(i, row, self.absolute-position.x + x, self.absolute-position.y + y); }
+                focused => {
+                    root.on-span = false;
+                    // Tab can reach a row that is scrolled off.
+                    if Input.keyboard && i != root.track-at {
+                        root.show(i);
+                    }
+                    root.track-at = i;
+                }
+                key(e) => { root.track-key(i, e) }
+            }
+        }
+    }
+
+    track-menu := TrackMenu {
+        add(i) => { root.add-track(i); }
+        open-album(i) => { root.open-track-album(i); }
+        info(i) => { root.track-info(i); }
+    }
+    span-menu := SpanMenu {
+        name: root.heading + ", time span";
+        current: root.span;
+        chosen(name) => { root.set-span(root.section, name); }
+    }
+}

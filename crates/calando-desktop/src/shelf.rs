@@ -10,7 +10,7 @@ use crate::grid::{Grid, NO_ART};
 use crate::{Card, GridRow};
 
 /// Card looks beside those of the album cards (`art-state` in grid.slint).
-const COVERS: i32 = 3;
+pub const COVERS: i32 = 3;
 const FOLDER: i32 = 4;
 
 pub struct Item {
@@ -25,6 +25,20 @@ pub struct Item {
     pub initials: Option<String>,
     /// Art of four albums, or of one.
     pub covers: Vec<String>,
+}
+
+/// The card of the album at this place among the grid's albums, which is its id.
+pub fn album_item(grid: &Grid, a: usize) -> Item {
+    let album = &grid.albums()[a];
+    Item {
+        id: a as i64,
+        name: album.title.clone(),
+        size: album.artist.clone(),
+        year: album.year.map(|y| y.to_string()).unwrap_or_default(),
+        folder: false,
+        initials: None,
+        covers: album.art.iter().map(|art| art.hash.clone()).collect(),
+    }
 }
 
 pub struct Shelf {
@@ -181,8 +195,8 @@ impl Shelf {
     }
 }
 
-/// Makes the model hold these cards, keeping the lines it has.
-fn fit(model: &VecModel<Card>, cards: &[Card]) {
+/// Makes the model hold these cards or rows, keeping the lines it has.
+pub fn fit<T: Clone + 'static>(model: &VecModel<T>, cards: &[T]) {
     while model.row_count() > cards.len() {
         model.remove(model.row_count() - 1);
     }

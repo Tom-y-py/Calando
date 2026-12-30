@@ -5,6 +5,7 @@ mod artist;
 mod files;
 mod grid;
 mod history;
+mod home;
 mod info;
 mod list;
 mod listed;
@@ -31,13 +32,14 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
+    export { AppWindow, Input, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, HomeTile, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
 use artist::ArtistView;
 use grid::{Cards, Grid};
 use history::{History, Visit};
+use home::{Held, HomeView, Listing};
 use list::TrackList;
 use listed::Listed;
 use nowplaying::NowPlaying;
@@ -49,6 +51,10 @@ use search::{Opened, Search};
 /// The pages of the main area.
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
+    /// In the history also what had focus on it, as for the problems.
+    Home(Option<Box<Held>>),
+    /// One of Home's lists in full, and the same.
+    All(Listing, Option<Box<Held>>),
     Library(Tab),
     Album(AlbumKey),
     /// By name.
@@ -121,6 +127,13 @@ fn main() -> Result<(), slint::PlatformError> {
                             l.art_changed(g, hash);
                         }
                     });
+                    with_playlists(|p| {
+                        with_home(|h| {
+                            for hash in &changed {
+                                h.art_changed(g, p, hash);
+                            }
+                        })
+                    });
                     with_now(|n| {
                         for hash in &changed {
                             n.art_changed(&app, g, hash);
@@ -142,6 +155,8 @@ fn main() -> Result<(), slint::PlatformError> {
     SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
     QUEUE.with(|q| *q.borrow_mut() = Some(QueuePanel::new(&app)));
     PLAYLISTS.with(|p| *p.borrow_mut() = Some(Playlists::new(&app)));
+    let home = HomeView::new(&app, no_folders, env.config_file());
+    HOME.with(|h| *h.borrow_mut() = Some(home));
     PROBLEMS.with(|p| *p.borrow_mut() = Some(Problems::new(&app, env.home.clone())));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
@@ -153,6 +168,7 @@ fn main() -> Result<(), slint::PlatformError> {
     adding::connect(&app, &core);
     artist::connect(&app, &core);
     listed::connect(&app, &core);
+    home::connect(&app, &core);
     problems::connect(&app, &core);
 
     let c = core.clone();
@@ -393,6 +409,7 @@ thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
     static ARTIST: RefCell<Option<ArtistView>> = const { RefCell::new(None) };
+    static HOME: RefCell<Option<HomeView>> = const { RefCell::new(None) };
     static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
@@ -401,7 +418,7 @@ thread_local! {
     static PROBLEMS: RefCell<Option<Problems>> = const { RefCell::new(None) };
     static NOW: RefCell<NowPlaying> = RefCell::new(NowPlaying::default());
     static QUEUE_TIMES: RefCell<Vec<std::time::Duration>> = const { RefCell::new(Vec::new()) };
-    static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Library(Tab::Albums) });
+    static NAV: RefCell<Nav> = RefCell::new(Nav { history: History::default(), page: Page::Home(None) });
 }
 
 struct Nav {
@@ -411,6 +428,10 @@ struct Nav {
 
 fn with_artist<R>(f: impl FnOnce(&mut ArtistView) -> R) -> Option<R> {
     ARTIST.with(|a| a.borrow_mut().as_mut().map(f))
+}
+
+fn with_home<R>(f: impl FnOnce(&mut HomeView) -> R) -> Option<R> {
+    HOME.with(|h| h.borrow_mut().as_mut().map(f))
 }
 
 fn with_listed<R>(f: impl FnOnce(&mut Listed) -> R) -> Option<R> {
@@ -737,6 +758,8 @@ fn show_playlists(app: &AppWindow, nodes: Arc<Vec<Node>>) {
         app.invoke_tree_changed(line);
     }
     refresh_playlist_page(app);
+    with_grid(|g| with_playlists(|p| with_home(|h| h.playlists_changed(app, g, p))));
+    home::want_art();
     run_search_again(app);
     prune_history(app);
 }
@@ -1046,12 +1069,16 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
         }
         Page::Playlist(_) => (app.get_playlist_focus(), app.get_playlist_scroll()),
         Page::Problems(..) => (app.get_problems_focus(), app.get_problems_scroll()),
+        Page::Home(_) => (app.get_home_focus(), app.get_home_scroll()),
+        Page::All(..) => (app.get_all_focus(), app.get_all_scroll()),
     };
     let page = match page {
         Page::Problems(tab, _) => {
             let focused = with_problems(|p| p.problem(focus)).flatten();
             Page::Problems(tab, focused.map(Box::new))
         }
+        Page::Home(_) => Page::Home(home::held(focus, None).map(Box::new)),
+        Page::All(listing, _) => Page::All(listing, home::held(focus, Some(listing)).map(Box::new)),
         page => page,
     };
     Visit {
@@ -1086,7 +1113,9 @@ fn open(app: &AppWindow, page: Page) {
     let (focus, scroll) = match page {
         // The Library's tabs keep their own focus item and scroll position.
         Page::Library(tab) => tab_state(app, tab),
-        Page::Album(_)
+        Page::Home(_)
+        | Page::All(..)
+        | Page::Album(_)
         | Page::Artist(_)
         | Page::Search(..)
         | Page::Playlist(_)
@@ -1171,6 +1200,18 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                     to.page = Page::Problems(shown, None);
                     "problems"
                 }
+                Page::Home(held) => {
+                    to.focus =
+                        home::opening(app, None, held.as_deref(), to.focus).unwrap_or(to.focus);
+                    to.page = Page::Home(None);
+                    "home"
+                }
+                Page::All(listing, held) => {
+                    let place = home::opening(app, Some(*listing), held.as_deref(), to.focus);
+                    to.focus = place.unwrap_or(to.focus);
+                    to.page = Page::All(*listing, None);
+                    "all"
+                }
                 _ => "library",
             }
         }
@@ -1183,6 +1224,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         update_history_buttons(app, &n.history);
     });
     listed::want_art();
+    home::want_art();
 }
 
 /// The Library on the tab it shows, as it was left.
@@ -1355,7 +1397,11 @@ fn prune_history(app: &AppWindow) {
             let current = n.page.clone();
             let mut artists = HashMap::new();
             n.history.retain(&current, |p| match p {
-                Page::Library(_) | Page::Search(..) | Page::Problems(..) => true,
+                Page::Home(_)
+                | Page::All(..)
+                | Page::Library(_)
+                | Page::Search(..)
+                | Page::Problems(..) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
                 Page::Artist(name) => *(artists.entry(name.clone()))
                     .or_insert_with(|| artist::find(g, name).is_some()),
@@ -1404,6 +1450,7 @@ fn forward_events(
                     app.set_status_spoken("".into());
                     app.set_progress(-1.0);
                     with_problems(|p| p.scanned(&app));
+                    with_home(|h| h.scanned(&app));
                 }),
                 Event::TrackListChanged(list) => {
                     // The playing track under its new number, which TrackChanged confirms: with
@@ -1423,6 +1470,7 @@ fn forward_events(
                             |tab: &str| app.get_page() == "library" && app.get_library_tab() == tab;
                         let (shown, artists_shown) = (shows("Tracks"), shows("Artists"));
                         let selected = app.get_list_selected().max(0) as usize;
+                        let kept = with_grid(|g| with_home(|h| h.keep(g))).flatten();
                         let select = with_grid(|g| {
                             g.set_tracks(&app, list.clone());
                             g.set_playing(&app, None);
@@ -1435,6 +1483,14 @@ fn forward_events(
                         }
                         with_grid(|g| with_listed(|l| l.set_tracks(&app, g, artists_shown)));
                         listed::want_art();
+                        if let Some(kept) = kept {
+                            with_grid(|g| {
+                                with_playlists(|p| {
+                                    with_home(|h| h.renumber(&app, g, p, kept));
+                                })
+                            });
+                            home::want_art();
+                        }
                         with_album(|a| a.set_current(&app, None));
                         with_grid(|g| with_artist(|a| a.set_current(&app, g, None)));
                         refresh_search(&app);
@@ -1464,6 +1520,7 @@ fn forward_events(
                         with_album(|a| a.set_current(&app, Some(number)));
                         with_grid(|g| with_artist(|a| a.set_current(&app, g, Some(number))));
                         with_playlists(|p| p.set_current(&app, Some(number)));
+                        play_on_home(Some(number));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, Some(number))));
                         if app.get_playing() {
                             app.set_window_title(window_title.into());
@@ -1486,6 +1543,7 @@ fn forward_events(
                         false => ("", queue.next_from_name.as_str()),
                     };
                     with_playlists(|p| p.set_playing_from(&app, list));
+                    with_grid(|g| with_playlists(|p| with_home(|h| h.set_playlist(g, p))));
                     with_album(|a| a.set_playing_from(&app, list));
                     with_artist(|a| a.set_playing_from(&app, artist));
                     let plays = queue.playing.filter(|_| !stopped && !artist.is_empty());
@@ -1498,11 +1556,21 @@ fn forward_events(
                     show_queue_panel(&app, None, None);
                 }),
                 Event::PlaysCounted(span, counts) => Box::new(move |app| {
+                    let home_counts = counts.clone();
                     with_grid(|g| with_artist(|a| a.counted(&app, g, span, counts)));
                     artist::want_art(&app);
+                    with_grid(|g| with_home(|h| h.counted(&app, g, span, &home_counts)));
+                    home::want_art();
                 }),
-                // Shown once the window has a Home page.
-                Event::RecentPlaysFound(_) | Event::HomePageChanged(_) => continue,
+                Event::RecentPlaysFound(recent) => Box::new(move |app| {
+                    with_grid(|g| {
+                        with_playlists(|p| with_home(|h| h.recent_found(&app, g, p, &recent)))
+                    });
+                    home::want_art();
+                }),
+                Event::HomePageChanged(choices) => Box::new(move |app| {
+                    with_home(|h| h.set_choices(&app, choices));
+                }),
                 Event::ArtistPageChanged(choices) => Box::new(move |app| {
                     with_grid(|g| with_artist(|a| a.set_choices(&app, g, choices)));
                     artist::want_art(&app);
@@ -1568,6 +1636,7 @@ fn forward_events(
                         with_album(|a| a.set_current(&app, None));
                         with_grid(|g| with_artist(|a| a.set_current(&app, g, None)));
                         with_playlists(|p| p.set_current(&app, None));
+                        play_on_home(None);
                         with_list(|l| l.set_playing(None));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, None)));
                         set_playing_artist(&app, None);
@@ -1608,6 +1677,11 @@ fn window_title(track: &Track) -> String {
 fn set_playing_artist(app: &AppWindow, name: Option<&str>) {
     with_listed(|l| l.set_playing(name));
     with_grid(|g| with_search(|s| s.set_playing_artist(app, g, name)));
+}
+
+/// Marks what plays on Home, by its track list number.
+fn play_on_home(track: Option<usize>) {
+    with_grid(|g| with_playlists(|p| with_home(|h| h.set_current(g, p, track))));
 }
 
 /// Previous, Play and Next are disabled with an empty queue; Next also at the end of the queue

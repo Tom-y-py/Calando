@@ -326,7 +326,7 @@ export component AlbumGrid inherits Rectangle {
     callback move-to-folder(int, length, length);
 
     property <bool> albums: !root.playlists && !root.artists;
-    property <Source> source: root.artists ? (root.header ? Source.library-artist : Source.search-artist)
+    in property <Source> source: root.artists ? (root.header ? Source.library-artist : Source.search-artist)
         : root.header ? Source.library-card : Source.search-card;
     property <length> card-width: 160px + 2 * Theme.s1;
     property <length> card-height: 256px;
@@ -423,6 +423,15 @@ export component AlbumGrid inherits Rectangle {
     public function close-menus() {
         card-menu.close();
         sort-menu.close();
+    }
+
+    // The selected card's album is at `i` now: focus goes there with it.
+    public function follow(i: int) {
+        if root.active && !Input.modal && Input.region == Region.main && root.cards-focused {
+            root.move-to(i);
+        } else {
+            root.selected = clamp(i, 0, max(0, root.count - 1));
+        }
     }
 
     public function show-start() {
