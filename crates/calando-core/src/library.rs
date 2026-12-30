@@ -578,7 +578,13 @@ impl Database {
             )));
         }
         for (done, step) in self.schema.iter().enumerate().skip(version) {
-            let upgrade = db.transaction().and_then(|t| {
+            // Another connection may have taken this step since the version was read.
+            let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate);
+            let upgrade = upgrade.and_then(|t| {
+                let now: i64 = t.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                if now > done as i64 {
+                    return Ok(());
+                }
                 t.execute_batch(step)?;
                 t.pragma_update(None, "user_version", (done + 1) as i64)?;
                 t.commit()
@@ -1314,6 +1320,22 @@ mod tests {
         assert!(error.ends_with("it was left as it is"), "{error}");
         other.execute_batch("ROLLBACK").unwrap();
         assert_eq!(database.load().unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_new_database_opened_twice_at_once_is_made_once() {
+        for _ in 0..20 {
+            let database = temp_database();
+            let open =
+                || database.open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE);
+            std::thread::scope(|s| {
+                let threads: Vec<_> = (0..4).map(|_| s.spawn(|| open().map(|_| ()))).collect();
+                for thread in threads {
+                    let opened = thread.join().unwrap().map_err(Problem::into_message);
+                    assert_eq!(opened, Ok(()));
+                }
+            });
+        }
     }
 
     #[test]
