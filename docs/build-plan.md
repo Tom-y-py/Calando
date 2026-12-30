@@ -458,6 +458,11 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 
 - **Goal:** the Library's Artists tab, artist results in search, artist names as links in the bottom bar, Now playing and album pages, and "Go to artist" in the menus.
 - **UI check:** each way in, and Back from each.
+- **Done (2026-12-30):** in the core the list of artists (`artists.rs`) and artists in `search.rs`, with scenarios in `artist.feature` and `search.feature`. Window: `listed.rs` (the Artists tab, the artists found, photos on cards, and one way to open an artist from anywhere). `tools/ui-check.py --only artist`; full UI check 814/814.
+- **Choices (to confirm):** the Artists tab holds artists with an album or single of their own; search also finds guests, by name only, and puts an artist before an album as the top result. Where several artists are meant, a list asks which one. "Go to artist" is left out where nobody has a page. An artist card plays what Play on the page plays, and is marked while a track of theirs plays from there. A page opened from the bottom bar or the side panel leaves focus on the link, as the album link did. A click on a name in a row opens the page at once, so a double-click there does not play the row; next to the name it does.
+- **Two search expectations changed** with the new ranking of section 5: "davis" gives the artist Miles Davis, not his album, and "wynton kelly" the artist, not a track.
+- **Caught in review:** focus could be lost with a bottom bar link that goes; "Go to artist" was missing in one card menu; the playing mark stayed on an artist while a track queued by hand played.
+- **Known limit:** an `artist.jpg` replaced while Calando runs shows on the page when it is next opened, on cards after a restart. An artist card, like an album card, does not look whether files were deleted since the last scan, as the page does.
 
 ### Step 5.10: Home
 

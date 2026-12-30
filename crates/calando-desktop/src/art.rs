@@ -34,7 +34,20 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn start(art_cache: PathBuf, done: impl Fn(String, Loaded) + Send + 'static) -> Self {
+    /// Decodes the thumbnails in the disk cache.
+    pub fn thumbnails(art_cache: PathBuf, done: impl Fn(String, Loaded) + Send + 'static) -> Self {
+        let read = move |hash: &str| match control::read_thumbnail(&art_cache, hash) {
+            Some((w, h, rgba)) => Loaded::Pixels(Pixels::clone_from_slice(&rgba, w, h)),
+            None if control::thumbnail_file(&art_cache, hash).exists() => Loaded::Broken,
+            None => Loaded::Missing,
+        };
+        Loader::start(read, done)
+    }
+
+    pub fn start(
+        mut read: impl FnMut(&str) -> Loaded + Send + 'static,
+        done: impl Fn(String, Loaded) + Send + 'static,
+    ) -> Self {
         let wanted = Arc::new((Mutex::new(Wanted::default()), Condvar::new()));
         let shared = wanted.clone();
         std::thread::spawn(move || {
@@ -50,11 +63,7 @@ impl Loader {
                     }
                     w.hashes.pop_front().expect("a wish")
                 };
-                let loaded = match control::read_thumbnail(&art_cache, &hash) {
-                    Some((w, h, rgba)) => Loaded::Pixels(Pixels::clone_from_slice(&rgba, w, h)),
-                    None if control::thumbnail_file(&art_cache, &hash).exists() => Loaded::Broken,
-                    None => Loaded::Missing,
-                };
+                let loaded = read(&hash);
                 done(hash, loaded);
             }
         });

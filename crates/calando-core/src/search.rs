@@ -8,6 +8,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::albums::{self, Album, Sort};
+use crate::artists::{ListedArtist, artists};
 use crate::playlists::{Kind, Node};
 use crate::scan::Track;
 
@@ -159,6 +160,7 @@ struct AlbumEntry {
 pub struct Index {
     tracks: Vec<TrackEntry>,
     albums: Vec<AlbumEntry>,
+    artists: Vec<(ListedArtist, Folded)>,
     /// Tracks by album artist, album, disc and number; albums by Artist sort.
     track_order: Vec<usize>,
     album_order: Vec<usize>,
@@ -184,6 +186,12 @@ pub struct AlbumHit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistHit {
+    pub artist: ListedArtist,
+    pub name_marks: Vec<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaylistHit {
     pub id: i64,
     pub name_marks: Vec<Range<usize>>,
@@ -191,6 +199,8 @@ pub struct PlaylistHit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Top {
+    /// The place in the results' artists.
+    Artist(usize),
     Album(usize),
     /// The playlist's id.
     Playlist(i64),
@@ -202,6 +212,7 @@ pub struct Results {
     pub top: Option<Top>,
     pub tracks: Vec<TrackHit>,
     pub albums: Vec<AlbumHit>,
+    pub artists: Vec<ArtistHit>,
     pub playlists: Vec<PlaylistHit>,
 }
 
@@ -266,6 +277,12 @@ impl Index {
                 }
             })
             .collect();
+        let artists = (artists(albums, tracks).into_iter())
+            .map(|artist| {
+                let name = Folded::new(&artist.name);
+                (artist, name)
+            })
+            .collect();
         let album_order = albums::sorted(albums, tracks, Sort::Artist);
         let track_order = album_order
             .iter()
@@ -274,6 +291,7 @@ impl Index {
         Index {
             tracks: tracks_entries,
             albums: album_entries,
+            artists,
             track_order,
             album_order,
         }
@@ -322,7 +340,7 @@ impl Index {
                 continue;
             }
             let whole_name = is_whole(&entry.title) || is_whole(&entry.artist);
-            consider((!whole_name, 2, place), Top::Track(n));
+            consider((!whole_name, 3, place), Top::Track(n));
             tracks.push(TrackHit {
                 track: n,
                 title_marks: marks(&entry.title),
@@ -347,12 +365,24 @@ impl Index {
                 continue;
             }
             let whole_name = is_whole(&entry.title) || is_whole(&entry.artist);
-            consider((!whole_name, 0, place), Top::Album(a));
+            consider((!whole_name, 1, place), Top::Album(a));
             albums.push(AlbumHit {
                 album: a,
                 title_marks: marks(&entry.title),
                 artist_marks: marks(&entry.artist),
             });
+        }
+
+        let mut found_artists = Vec::new();
+        for (artist, name) in &self.artists {
+            if words.iter().all(|word| name.text.contains(word.as_str())) {
+                let place = found_artists.len();
+                consider((!is_whole(name), 0, place), Top::Artist(place));
+                found_artists.push(ArtistHit {
+                    artist: artist.clone(),
+                    name_marks: marks(name),
+                });
+            }
         }
 
         let mut found_playlists = Vec::new();
@@ -362,7 +392,7 @@ impl Index {
             }
             let name = Folded::new(&node.name);
             if words.iter().all(|word| name.text.contains(word.as_str())) {
-                consider((!is_whole(&name), 1, place), Top::Playlist(node.id));
+                consider((!is_whole(&name), 2, place), Top::Playlist(node.id));
                 found_playlists.push(PlaylistHit {
                     id: node.id,
                     name_marks: marks(&name),
@@ -374,6 +404,7 @@ impl Index {
             top: best.map(|(_, top)| top),
             tracks,
             albums,
+            artists: found_artists,
             playlists: found_playlists,
         }
     }

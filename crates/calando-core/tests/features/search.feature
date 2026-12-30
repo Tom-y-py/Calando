@@ -21,13 +21,16 @@ Feature: Search in the core
   "twenties" the 2020s. A decade word is also searched as text. A bare year
   such as "1985" is searched as text only, never against the year tag.
 
-  Results: tracks, albums and playlists (artists come with the artist page in
-  milestone 5), each in the library's own order: tracks by album artist, album,
-  disc and number, albums by Artist sort, playlists as in the sidebar. A
-  playlist matches by its name alone; folders are not searched. The top result
+  Results: tracks, albums, artists and playlists, each in the library's own
+  order: tracks by album artist, album, disc and number, albums by Artist sort,
+  artists by name in the order of rule 14 (an album artist's sort tag counts, a
+  guest's does not), playlists as in the sidebar. Every artist who has a page is
+  found, also a guest, who is only on others' albums. Under an artist's name
+  stand the numbers of their own albums and singles, or a guest's tracks. An artist and a
+  playlist match by their name alone; folders are not searched. The top result
   is the best match: a result whose whole title or whole artist name is the
-  search comes first; among equals an album comes before a playlist, and that
-  before a track; then the library order. Each result marks the parts of its title and artist (and of
+  search comes first; among equals an artist comes before an album, that before
+  a playlist, and that before a track; then the library order. Each result marks the parts of its title and artist (and of
   the file name it was found by) that matched, as byte ranges of the UTF-8
   text shown.
 
@@ -162,11 +165,15 @@ Feature: Search in the core
 
   Rule: The top result is the best match
 
-    Scenario: With no whole name, an album comes before a track
+    Scenario: With no whole name, an artist comes before an album and a track
       When I search for "davis"
-      Then the top result is the album "Kind of Blue"
+      Then the top result is the artist "Miles Davis"
       And the track results are "So What", "Blue in Green", "Freddie Freeloader", "Davis Cup"
       And the album results are "Kind of Blue", "Sessions"
+
+    Scenario: With no whole name and no artist, an album comes before a track
+      When I search for "blu"
+      Then the top result is the album "Blue Hour Sessions"
 
     Scenario: Album and track with the same whole name: the album comes first
       When I search for "post"
@@ -180,9 +187,9 @@ Feature: Search in the core
       And the album results are "Blue Hour Sessions", "Kind of Blue"
       And the track results are "Blue", "So What", "Blue in Green"
 
-    Scenario: A whole track artist comes before part of an album title
+    Scenario: A whole artist name comes before part of an album title
       When I search for "wynton kelly"
-      Then the top result is the track "Freddie Freeloader"
+      Then the top result is the artist "Wynton Kelly"
       And the album results are "The Wynton Kelly Songbook"
 
   Rule: The matching part is marked
@@ -198,6 +205,52 @@ Feature: Search in the core
     Scenario: Marks on an album
       When I search for "kind"
       Then the album result "Kind of Blue" marks "Kind" in its title and nothing in its artist
+
+  Rule: Artists are found by name
+
+    Scenario Outline: A search finds the artist
+      When I search for "<search>"
+      Then the artist results are <artists>
+
+      Examples:
+        | search      | artists                                                                       |
+        | miles       | "Miles Davis"                                                                 |
+        | davis miles | "Miles Davis"                                                                 |
+        | bjork       | "Björk"                                                                       |
+        | wynton      | "Wynton Kelly"                                                                |
+        | t           | "Jazz Trio", "Joni Mitchell", "Post Office", "The Racquets", "Wynton Kelly"   |
+        | davis blue  | nothing                                                                       |
+        | electronic  | nothing                                                                       |
+
+    Scenario: What stands under the name
+      When I search for "miles"
+      Then the artist result "Miles Davis" says "2 albums"
+      When I search for "wynton"
+      Then the artist result "Wynton Kelly" says "1 track"
+
+    Scenario Outline: "Various artists" and joined names are no artists, two spellings are one
+      Given these tracks too:
+        | title | artist   | album | album artist    | file       |
+        | Swim  | Ann, Bob | Sea   |                 | sea/1.flac |
+        | Dive  | ANN      | Hits  | Various Artists | va/1.flac  |
+        | Float | Ann      | Hits  | Various Artists | va/2.flac  |
+      When I search for "<search>"
+      Then the artist results are <artists>
+
+      Examples:
+        | search  | artists |
+        | ann     | "Ann"   |
+        | ann bob | nothing |
+        | various | nothing |
+
+    Scenario: An artist with an album of the same name comes first
+      Given a track "Song" by "Post" on an album
+      When I search for "post"
+      Then the top result is the artist "Post"
+
+    Scenario: Marks in an artist's name, accents included
+      When I search for "bjork"
+      Then the artist result "Björk" marks "Björk"
 
   Rule: Playlists are found by name
 

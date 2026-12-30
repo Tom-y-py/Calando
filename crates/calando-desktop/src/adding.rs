@@ -1,5 +1,6 @@
 //! Adding tracks to a playlist, by the menus or by dragging them onto the sidebar, and moving
-//! playlists into folders (docs/design.md sections 8 and 14).
+//! playlists into folders (docs/design.md sections 8 and 14). The list that asks which playlist
+//! also asks which copy of a duplicate, and which of several artists.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -9,9 +10,10 @@ use calando_core::control::{Command, CoreHandle};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::grid::Cards;
+use crate::listed;
 use crate::{
     Adding, AppWindow, PickRow, Question, Source, ask, say, with_album, with_artist, with_grid,
-    with_list, with_playlists, with_search,
+    with_list, with_listed, with_playlists, with_queue, with_search,
 };
 
 /// Lines of the picker that are no playlist or folder.
@@ -25,6 +27,8 @@ enum Purpose {
     Move(i64),
     /// A copy of a duplicate, to open its folder or to copy its path.
     Copy(Vec<PathBuf>, fn(&AppWindow, &Path)),
+    /// An artist of several, to open the page.
+    Artist(Vec<String>),
 }
 
 thread_local! {
@@ -105,6 +109,11 @@ pub fn connect(app: &AppWindow, core: &Rc<CoreHandle>) {
                     act(&app, file);
                 }
             }
+            Some(Purpose::Artist(names)) => {
+                if let Some(name) = names.get(line.max(0) as usize) {
+                    listed::open_named(&app, name);
+                }
+            }
             None => {}
         }
     });
@@ -123,15 +132,25 @@ pub fn pick_copy(
     at: (f32, f32),
     act: fn(&AppWindow, &Path),
 ) {
-    let rows = (lines.iter().zip(0..)).map(|(line, n)| PickRow {
+    let rows = pick_rows(&lines);
+    show_picker(app, Purpose::Copy(files, act), "Which copy?", rows, at);
+}
+
+/// Asks which of a track's or album's artists to open.
+pub fn pick_artist(app: &AppWindow, names: Vec<String>, at: (f32, f32)) {
+    let rows = pick_rows(&names);
+    show_picker(app, Purpose::Artist(names), "Go to artist", rows, at);
+}
+
+fn pick_rows(lines: &[String]) -> Vec<PickRow> {
+    let row = |(line, n): (&String, i32)| PickRow {
         id: n,
         name: line.into(),
         spoken: line.into(),
         depth: 0,
         place: n,
-    });
-    let rows = rows.collect();
-    show_picker(app, Purpose::Copy(files, act), "Which copy?", rows, at);
+    };
+    lines.iter().zip(0..).map(row).collect()
 }
 
 fn show_picker(
@@ -162,35 +181,50 @@ fn send_move(app: &AppWindow, core: &CoreHandle, moved: Option<(Command, Option<
     }
 }
 
-/// The tracks a row or card stands for, with the name to drag them by.
-fn tracks_from(source: Source, index: i32) -> (String, Vec<PathBuf>) {
-    let row = index.max(0) as usize;
-    let card = |cards| {
-        with_grid(|g| {
-            let album = g.album_at(cards, row).map(|a| &g.albums()[a]);
-            album.map(|a| a.tracks.clone())
-        })
-        .flatten()
-    };
-    let one = |track: Option<Option<usize>>| track.flatten().map(|t| vec![t]);
-    let tracks = match source {
+/// The place among the grid's albums of the album a card is of.
+pub fn album_at(source: Source, index: i32) -> Option<usize> {
+    let card = |cards| with_grid(|g| g.album_at(cards, index.max(0) as usize)).flatten();
+    match source {
         Source::LibraryCard => card(Cards::Library),
         Source::SearchCard => card(Cards::Search),
-        Source::Album => with_album(|a| a.playable()),
-        Source::AlbumTrack => one(with_album(|a| match a.is_missing(row) {
+        Source::ArtistCard => with_artist(|a| a.album_at(index)).flatten(),
+        _ => None,
+    }
+}
+
+/// The track list number of the track a row is of, unless its file is gone, or of the one playing.
+pub fn track_at(source: Source, index: i32) -> Option<usize> {
+    let row = index.max(0) as usize;
+    match source {
+        Source::AlbumTrack => with_album(|a| match a.is_missing(row) {
             true => None,
             false => a.track_of(row),
-        })),
+        }),
+        Source::ArtistTrack => with_artist(|a| a.top_track(row)),
+        Source::ListTrack => with_list(|l| l.track_of(row)),
+        Source::SearchTrack => with_search(|s| s.track_of(row)),
+        Source::PlaylistTrack => with_playlists(|p| p.entry(row).and_then(|e| e.track)),
+        Source::Playing => with_queue(|q| q.now_playing()),
+        _ => None,
+    }
+    .flatten()
+}
+
+/// The tracks a row or card stands for, with the name to drag them by.
+fn tracks_from(source: Source, index: i32) -> (String, Vec<PathBuf>) {
+    let artist = |found| {
+        let name = with_listed(|l| l.name(found, index.max(0) as usize)).flatten();
+        name.map(|name| listed::tracks_of(&name))
+    };
+    let tracks = match source {
+        Source::Album => with_album(|a| a.playable()),
         Source::Artist => with_artist(|a| a.all()),
-        Source::ArtistTrack => one(with_artist(|a| a.top_track(row))),
-        Source::ArtistCard => with_grid(|g| {
-            let album = with_artist(|a| a.album_at(index))??;
-            Some(g.albums()[album].tracks.clone())
-        })
-        .flatten(),
-        Source::ListTrack => one(with_list(|l| l.track_of(row))),
-        Source::SearchTrack => one(with_search(|s| s.track_of(row))),
-        Source::PlaylistTrack => one(with_playlists(|p| p.entry(row).and_then(|e| e.track))),
+        Source::LibraryArtist => artist(false),
+        Source::SearchArtist => artist(true),
+        _ => match album_at(source, index) {
+            Some(album) => with_grid(|g| g.albums()[album].tracks.clone()),
+            None => track_at(source, index).map(|t| vec![t]),
+        },
     };
     let tracks = tracks.unwrap_or_default();
     with_grid(|g| {

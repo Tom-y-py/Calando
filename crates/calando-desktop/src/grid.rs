@@ -10,6 +10,7 @@ use calando_core::control::{self, Album, Command, Sort, Start};
 use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::art::{Cache, Loaded, Loader};
+use crate::listed::is_photo;
 use crate::rows::AlbumLookup;
 use crate::{AppWindow, Card, GridRow};
 
@@ -79,6 +80,9 @@ pub struct Grid {
     playing: Option<usize>,
     cache: Cache,
     loader: Loader,
+    /// Artists' photos, on a thread of their own: they are in the music folders, which can be on
+    /// a slow or sleeping disk.
+    photos: Loader,
     /// Art whose thumbnail file was not there yet; asked again after Thumbnails ready.
     missing: HashSet<String>,
     /// Art whose thumbnail file cannot be read: shown as no art until a scan makes it again.
@@ -97,10 +101,12 @@ pub struct Grid {
     found_art: Vec<String>,
     /// The art of the artist page: its top tracks and its cards on screen.
     artist_art: Vec<String>,
+    /// The photos of the artist cards on screen.
+    listed_art: Vec<String>,
 }
 
 impl Grid {
-    pub fn new(app: &AppWindow, loader: Loader) -> Self {
+    pub fn new(app: &AppWindow, loader: Loader, photos: Loader) -> Self {
         let (library, search) = (View::new(), View::new());
         app.set_grid_rows(ModelRc::from(library.rows.clone()));
         app.set_search_grid_rows(ModelRc::from(search.rows.clone()));
@@ -114,6 +120,7 @@ impl Grid {
             playing: None,
             cache: Cache::default(),
             loader,
+            photos,
             missing: HashSet::new(),
             broken: HashSet::new(),
             on_screen: HashSet::new(),
@@ -124,6 +131,7 @@ impl Grid {
             playlist_art: Vec::new(),
             found_art: Vec::new(),
             artist_art: Vec::new(),
+            listed_art: Vec::new(),
         }
     }
 
@@ -153,6 +161,8 @@ impl Grid {
         self.lookup = Rc::new(AlbumLookup::new(&self.albums, tracks.len()));
         self.tracks = tracks;
         self.playing = None;
+        // An artist without a photo may have one now.
+        self.broken.retain(|key| !is_photo(key));
         self.library.order = control::sorted(&self.albums, &self.tracks, self.sort);
         self.rebuild(app, Cards::Library, false);
     }
@@ -244,8 +254,8 @@ impl Grid {
             year: album.year.map(|y| y.to_string()).unwrap_or_default().into(),
             art,
             art_state,
-            covers: ModelRc::default(),
             playing: self.playing == Some(a),
+            ..Card::default()
         }
     }
 
@@ -307,6 +317,7 @@ impl Grid {
             .chain(&self.playlist_art)
             .chain(&self.found_art)
             .chain(&self.artist_art)
+            .chain(&self.listed_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -323,6 +334,8 @@ impl Grid {
             })
             .collect();
         self.on_screen = on_screen.into_iter().collect();
+        let (photos, wanted) = wanted.into_iter().partition(|key| is_photo(key));
+        self.photos.want(photos);
         self.loader.want(wanted);
     }
 
@@ -353,6 +366,12 @@ impl Grid {
     /// The artist page shows this art: it is wanted as if on screen.
     pub fn set_artist_art(&mut self, hashes: Vec<String>) {
         self.artist_art = hashes;
+        self.want();
+    }
+
+    /// These artist cards are on screen, by their photos' keys.
+    pub fn set_listed_art(&mut self, keys: Vec<String>) {
+        self.listed_art = keys;
         self.want();
     }
 

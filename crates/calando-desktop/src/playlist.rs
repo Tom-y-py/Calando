@@ -184,6 +184,7 @@ impl Playlists {
             ),
             year: String::new(),
             folder,
+            initials: None,
             covers: self.covers_of(grid, node),
         }
     }
@@ -875,6 +876,7 @@ impl Rows for Lines {
                 Some(track) => control::artist_text(track).into(),
                 None => entry.artists.join(", ").into(),
             },
+            artist_link: track.is_some_and(|t| !control::artists_of_track(t).is_empty()),
             album: entry
                 .track
                 .map(|n| self.lookup.title(n))

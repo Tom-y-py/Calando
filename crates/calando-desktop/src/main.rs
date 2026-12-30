@@ -7,6 +7,7 @@ mod grid;
 mod history;
 mod info;
 mod list;
+mod listed;
 mod nowplaying;
 mod playlist;
 mod problems;
@@ -30,7 +31,7 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, TopRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
+    export { AppWindow, Input, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
@@ -38,6 +39,7 @@ use artist::ArtistView;
 use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
+use listed::Listed;
 use nowplaying::NowPlaying;
 use playlist::Playlists;
 use problems::Problems;
@@ -64,14 +66,15 @@ enum Page {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tab {
     Albums,
+    Artists,
     Tracks,
 }
 
 fn tab_named(name: &str) -> Tab {
-    if name == "Tracks" {
-        Tab::Tracks
-    } else {
-        Tab::Albums
+    match name {
+        "Artists" => Tab::Artists,
+        "Tracks" => Tab::Tracks,
+        _ => Tab::Albums,
     }
 }
 
@@ -88,40 +91,51 @@ fn main() -> Result<(), slint::PlatformError> {
     let no_folders = config.music_folders.is_empty();
 
     let app = AppWindow::new()?;
-    let w = app.as_weak();
-    let loader = art::Loader::start(env.art_cache(), move |hash, loaded| {
-        let _ = w.upgrade_in_event_loop(move |app| {
-            let changed = with_grid(|g| g.art_loaded(&app, hash, loaded)).unwrap_or_default();
-            with_grid(|g| {
-                with_search(|s| {
-                    for hash in &changed {
-                        s.art_changed(&app, g, hash);
-                    }
+    let done = |w: Weak<AppWindow>| {
+        move |hash, loaded| {
+            let _ = w.upgrade_in_event_loop(move |app| {
+                let changed = with_grid(|g| g.art_loaded(&app, hash, loaded)).unwrap_or_default();
+                with_grid(|g| {
+                    with_search(|s| {
+                        for hash in &changed {
+                            s.art_changed(&app, g, hash);
+                        }
+                    });
+                    with_queue(|q| {
+                        for hash in &changed {
+                            q.art_changed(&app, g, hash);
+                        }
+                    });
+                    with_playlists(|p| {
+                        for hash in &changed {
+                            p.art_changed(&app, g, hash);
+                        }
+                    });
+                    with_artist(|a| {
+                        for hash in &changed {
+                            a.art_changed(g, hash);
+                        }
+                    });
+                    with_listed(|l| {
+                        for hash in &changed {
+                            l.art_changed(g, hash);
+                        }
+                    });
+                    with_now(|n| {
+                        for hash in &changed {
+                            n.art_changed(&app, g, hash);
+                        }
+                    })
                 });
-                with_queue(|q| {
-                    for hash in &changed {
-                        q.art_changed(&app, g, hash);
-                    }
-                });
-                with_playlists(|p| {
-                    for hash in &changed {
-                        p.art_changed(&app, g, hash);
-                    }
-                });
-                with_artist(|a| {
-                    for hash in &changed {
-                        a.art_changed(g, hash);
-                    }
-                });
-                with_now(|n| {
-                    for hash in &changed {
-                        n.art_changed(&app, g, hash);
-                    }
-                })
             });
-        });
-    });
-    GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
+        }
+    };
+    let loader = art::Loader::thumbnails(env.art_cache(), done(app.as_weak()));
+    let photo_tracks = listed::PhotoTracks::default();
+    let reader = listed::photo_reader(photo_tracks.clone(), config.music_folders.clone());
+    let photos = art::Loader::start(reader, done(app.as_weak()));
+    GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader, photos)));
+    LISTED.with(|l| *l.borrow_mut() = Some(Listed::new(&app)));
     ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
     ARTIST.with(|a| *a.borrow_mut() = Some(ArtistView::new(&app, config.music_folders.clone())));
     LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
@@ -131,13 +145,14 @@ fn main() -> Result<(), slint::PlatformError> {
     PROBLEMS.with(|p| *p.borrow_mut() = Some(Problems::new(&app, env.home.clone())));
     let (core, events) = control::start(config, env.library_database(), env.art_cache());
     let core = Rc::new(core);
-    forward_events(events, app.as_weak());
+    forward_events(events, app.as_weak(), photo_tracks);
 
     queue_callbacks(&app, &core);
     playlist_callbacks(&app, &core);
     files::callbacks(&app, &core);
     adding::connect(&app, &core);
     artist::connect(&app, &core);
+    listed::connect(&app, &core);
     problems::connect(&app, &core);
 
     let c = core.clone();
@@ -171,9 +186,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let tab = tab_named(&name);
         if tab == Tab::Tracks {
             show_list(&w.unwrap());
+        } else if tab == Tab::Artists {
+            show_artists(&w.unwrap());
         }
         INFO_ASKED.set(INFO_ASKED.get() + 1);
         NAV.with(|n| n.borrow_mut().page = Page::Library(tab));
+        listed::want_art();
     });
     let w = app.as_weak();
     app.on_set_list_sort(move |name| {
@@ -375,6 +393,7 @@ thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
     static ARTIST: RefCell<Option<ArtistView>> = const { RefCell::new(None) };
+    static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
@@ -392,6 +411,10 @@ struct Nav {
 
 fn with_artist<R>(f: impl FnOnce(&mut ArtistView) -> R) -> Option<R> {
     ARTIST.with(|a| a.borrow_mut().as_mut().map(f))
+}
+
+fn with_listed<R>(f: impl FnOnce(&mut Listed) -> R) -> Option<R> {
+    LISTED.with(|l| l.borrow_mut().as_mut().map(f))
 }
 
 fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
@@ -810,6 +833,7 @@ fn connect_search(app: &AppWindow, core: &Rc<control::CoreHandle>) {
         });
         app.set_search_tab(search::tab_name(tab).into());
         show_search_cards(tab);
+        listed::want_art();
         app.invoke_search_tab_changed();
     });
     let c = core.clone();
@@ -840,12 +864,19 @@ fn connect_search(app: &AppWindow, core: &Rc<control::CoreHandle>) {
                 open(&w.unwrap(), Page::Album(key));
             }
         }
+        Some(Opened::Artist(name)) => open(&w.unwrap(), Page::Artist(name)),
         Some(Opened::Playlist(id)) => open(&w.unwrap(), Page::Playlist(id)),
         Some(Opened::Play(command)) => c.send(command),
         None => {}
     });
     let c = core.clone();
     app.on_search_play_top(move || {
+        if let Some(Opened::Artist(name)) = with_search(|s| s.open_top()).flatten() {
+            if let Some(command) = listed::play(&name, Start::Whole) {
+                c.send(command);
+            }
+            return;
+        }
         let command = with_grid(|g| {
             with_playlists(|p| with_search(|s| s.play_top(g.albums(), g.tracks(), p)))
         });
@@ -948,10 +979,11 @@ fn search_edited(app: &AppWindow, text: &str) {
 
 /// Searches; gives whether the text is new.
 fn run_search(app: &AppWindow, text: &str) -> bool {
-    with_grid(|g| with_playlists(|p| with_search(|s| s.run(app, g, p, text))))
-        .flatten()
-        .flatten()
-        .unwrap_or(true)
+    let fresh = with_grid(|g| {
+        with_playlists(|p| with_listed(|l| with_search(|s| s.run(app, g, p, l, text))))
+    });
+    listed::want_art();
+    fresh.flatten().flatten().flatten().unwrap_or(true)
 }
 
 /// The results on screen, after the tracks or playlists changed.
@@ -981,10 +1013,18 @@ fn show_list(app: &AppWindow) {
     }
 }
 
+/// The Artists tab is about to show: its cards are made if they are not yet, and the plays
+/// counted, as its Play starts with the top tracks.
+fn show_artists(app: &AppWindow) {
+    with_grid(|g| with_listed(|l| l.show(app, g)));
+    app.invoke_artist_count();
+}
+
 /// The focus item and scroll position a Library tab keeps.
 fn tab_state(app: &AppWindow, tab: Tab) -> (i32, f32) {
     match tab {
         Tab::Albums => (app.get_grid_focus(), app.get_grid_scroll()),
+        Tab::Artists => (app.get_listed_focus(), app.get_listed_scroll()),
         Tab::Tracks => (app.get_list_focus(), app.get_list_scroll()),
     }
 }
@@ -1096,6 +1136,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
             let fresh = run_search(app, text);
             app.invoke_search_results_changed(fresh);
             show_search_cards(*tab);
+            app.invoke_artist_count();
             "search"
         }
         page => {
@@ -1111,6 +1152,10 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                 Page::Library(Tab::Tracks) => {
                     show_list(app);
                     "tracks"
+                }
+                Page::Library(Tab::Artists) => {
+                    show_artists(app);
+                    "artists"
                 }
                 Page::Album(_) => "album",
                 Page::Artist(_) => "artist",
@@ -1137,6 +1182,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         n.page = to.page;
         update_history_buttons(app, &n.history);
     });
+    listed::want_art();
 }
 
 /// The Library on the tab it shows, as it was left.
@@ -1327,7 +1373,11 @@ fn update_history_buttons(app: &AppWindow, history: &History<Page>) {
 
 /// Waits on the core's events on a thread of its own and hands each one to the window thread,
 /// so nothing runs while no event arrives.
-fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
+fn forward_events(
+    events: Receiver<Event>,
+    window: Weak<AppWindow>,
+    photo_tracks: listed::PhotoTracks,
+) {
     std::thread::spawn(move || {
         let mut tracks: Arc<Vec<Track>> = Arc::new(Vec::new());
         let mut current: Option<usize> = None;
@@ -1356,13 +1406,22 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     with_problems(|p| p.scanned(&app));
                 }),
                 Event::TrackListChanged(list) => {
+                    // The playing track under its new number, which TrackChanged confirms: with
+                    // none in between, the bottom bar's links would go and lose their focus.
+                    let playing = current.and_then(|n| tracks.get(n));
+                    let playing = playing.and_then(|t| list.iter().position(|l| l.path == t.path));
+                    let playing = playing.map_or(-1, |n| n as i32);
                     tracks = list.clone();
+                    // Before the window has it, so that no photo looked for by the older list is
+                    // taken as missing.
+                    *photo_tracks.lock().expect("photo tracks") = list.clone();
                     current = None;
                     Box::new(move |app| {
                         with_queue(|q| q.renumber_history(&list));
-                        app.set_current(-1);
-                        let shown =
-                            app.get_page() == "library" && app.get_library_tab() == "Tracks";
+                        app.set_current(playing);
+                        let shows =
+                            |tab: &str| app.get_page() == "library" && app.get_library_tab() == tab;
+                        let (shown, artists_shown) = (shows("Tracks"), shows("Artists"));
                         let selected = app.get_list_selected().max(0) as usize;
                         let select = with_grid(|g| {
                             g.set_tracks(&app, list.clone());
@@ -1374,6 +1433,8 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         if let Some(select) = select {
                             app.invoke_list_rows_changed(false, select);
                         }
+                        with_grid(|g| with_listed(|l| l.set_tracks(&app, g, artists_shown)));
+                        listed::want_art();
                         with_album(|a| a.set_current(&app, None));
                         with_grid(|g| with_artist(|a| a.set_current(&app, g, None)));
                         refresh_search(&app);
@@ -1394,6 +1455,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     let title = track.title.clone();
                     let artist = track.artists.join(", ");
                     let album = track.album.clone().unwrap_or_default();
+                    let artist_link = !control::artists_of_track(track).is_empty();
                     let window_title = window_title(track);
                     Box::new(move |app| {
                         app.set_current(number as i32);
@@ -1409,6 +1471,9 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_track_title(title.into());
                         app.set_track_artist(artist.into());
                         app.set_track_album(album.into());
+                        app.set_track_artist_link(artist_link);
+                        let on_album = with_grid(|g| g.album_of(number).is_some());
+                        app.set_track_album_link(on_album == Some(true));
                         app.set_length(length.as_secs_f32());
                         app.set_position(0.0);
                     })
@@ -1423,6 +1488,9 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                     with_playlists(|p| p.set_playing_from(&app, list));
                     with_album(|a| a.set_playing_from(&app, list));
                     with_artist(|a| a.set_playing_from(&app, artist));
+                    let plays = queue.playing.filter(|_| !stopped && !artist.is_empty());
+                    let plays = plays.is_some_and(|track| listed::is_on_page(artist, track));
+                    set_playing_artist(&app, plays.then_some(artist));
                     show_queue_panel(&app, Some(queue), Some(stopped));
                 }),
                 Event::HistoryChanged(played) => Box::new(move |app| {
@@ -1500,6 +1568,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         with_playlists(|p| p.set_current(&app, None));
                         with_list(|l| l.set_playing(None));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, None)));
+                        set_playing_artist(&app, None);
                         app.set_position(0.0);
                         app.set_length(0.0);
                         app.set_can_play(false);
@@ -1531,6 +1600,12 @@ fn window_title(track: &Track) -> String {
     } else {
         format!("{} - {} - Calando", track.title, track.artists.join(", "))
     }
+}
+
+/// The artist whose page the queue plays from: their cards are marked.
+fn set_playing_artist(app: &AppWindow, name: Option<&str>) {
+    with_listed(|l| l.set_playing(name));
+    with_grid(|g| with_search(|s| s.set_playing_artist(app, g, name)));
 }
 
 /// Previous, Play and Next are disabled with an empty queue; Next also at the end of the queue

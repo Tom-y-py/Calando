@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Input, Region, Source, Adding } from "theme.slint";
-import { FocusRing, IconButton, LinkText, MenuItem, RowArea, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
+import { ArtistName, FocusRing, IconButton, LinkText, MenuItem, RowArea, TextButton } from "widgets.slint";
 
 // One row of the album page's track list: a track, or a disc header when `disc` is set.
 export struct TrackRow {
@@ -8,6 +8,8 @@ export struct TrackRow {
     number: string,
     title: string,
     artist: string,
+    // The artist has a page.
+    artist-link: bool,
     time: string,
     // "4 minutes 23", for screen readers.
     spoken-time: string,
@@ -31,6 +33,7 @@ component TrackRowItem inherits Rectangle {
     callback key(KeyEvent) -> EventResult;
 
     property <bool> hovered: ta.has-hover;
+    property <bool> on-artist;
     property <string> name: (root.track.number == "" ? "" : root.track.number + ", ") + root.track.title + ", " + root.track.artist
         + ", " + (root.track.missing ? "file missing" : root.track.spoken-time)
         + (root.track.playing ? ", playing" : "");
@@ -59,6 +62,7 @@ component TrackRowItem inherits Rectangle {
     ta := RowArea {
         source: Source.album-track;
         index: root.index;
+        on-artist: root.on-artist;
         chosen => { fs.focus(); }
         menu(x, y) => { root.menu(x, y); }
         double-clicked => { root.play(); }
@@ -104,15 +108,13 @@ component TrackRowItem inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
-        if root.show-artist: Text {
-            horizontal-stretch: 1;
-            min-width: 0;
-            preferred-width: 0;
+        if root.show-artist: ArtistName {
             text: root.track.artist;
-            color: root.track.missing ? Theme.faint : Theme.muted;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
+            ink: root.track.missing ? Theme.faint : Theme.muted;
+            link: root.track.artist-link && !root.track.missing;
+            row-hovered: ta.has-hover;
+            pointer-x: ta.mouse-x;
+            changed over => { root.on-artist = self.over; }
         }
         Text {
             width: 80px;
@@ -184,7 +186,6 @@ export component AlbumPage inherits Rectangle {
     callback shuffle;
     callback add-to-queue;
     callback album-info;
-    callback open-artist;
     callback play-track(int);
     callback add-track(int);
     callback track-info(int);
@@ -441,7 +442,7 @@ export component AlbumPage inherits Rectangle {
                                 visible: root.artist-link;
                                 text: root.artist;
                                 name: "Go to artist " + root.artist;
-                                clicked => { root.open-artist(); }
+                                clicked => { Artists.open(Source.album, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
                                 focused => { root.focus-item = -5; }
                                 key(e) => { root.header-key(e) }
                             }
@@ -664,7 +665,18 @@ export component AlbumPage inherits Rectangle {
                         Adding.pick(Source.album, 0, more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
                     }
                     cancelled => { album-menu.close(); }
-                    moved(step) => { album-details.focus-it(); }
+                    moved(step) => { if step > 0 && album-go.visible { album-go.focus-it(); } else { album-details.focus-it(); } }
+                }
+                album-go := MenuItem {
+                    visible: Artists.known(Source.album, 0);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        album-menu.close();
+                        Artists.open(Source.album, 0, more-button.absolute-position.x, more-button.absolute-position.y + Theme.button + Theme.s0);
+                    }
+                    cancelled => { album-menu.close(); }
+                    moved(step) => { if step > 0 { album-details.focus-it(); } else { album-to-playlist.focus-it(); } }
                 }
                 album-details := MenuItem {
                     text: "Album info";
@@ -675,7 +687,7 @@ export component AlbumPage inherits Rectangle {
                         root.album-info();
                     }
                     cancelled => { album-menu.close(); }
-                    moved(step) => { album-to-playlist.focus-it(); }
+                    moved(step) => { if step < 0 && album-go.visible { album-go.focus-it(); } else { album-to-playlist.focus-it(); } }
                 }
             }
         }
@@ -712,7 +724,18 @@ export component AlbumPage inherits Rectangle {
                         Adding.pick(Source.album-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-add.focus-it(); } }
+                    moved(step) => { if step < 0 { menu-add.focus-it(); } else if menu-artist.visible { menu-artist.focus-it(); } else { menu-info.focus-it(); } }
+                }
+                menu-artist := MenuItem {
+                    visible: Artists.known(Source.album-track, root.menu-row);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Artists.open(Source.album-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
                 menu-info := MenuItem {
                     text: "Track info";
@@ -723,7 +746,7 @@ export component AlbumPage inherits Rectangle {
                         root.track-info(root.menu-row);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step > 0 { menu-add.focus-it(); } else { menu-playlist.focus-it(); } }
+                    moved(step) => { if step > 0 { menu-add.focus-it(); } else if menu-artist.visible { menu-artist.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
             }
         }

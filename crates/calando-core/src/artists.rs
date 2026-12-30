@@ -1,11 +1,12 @@
 //! What an artist's page holds and how it plays (docs/design.md section 4). The rules are in
 //! tests/features/artist.feature.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::albums::{
-    Album, UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_text, fold_case, most_common, title_key, trimmed,
+    Album, UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_keys, artist_text, fold_case, most_common,
+    sort_key, title_key, trimmed,
 };
 use crate::history::Span;
 use crate::scan::Track;
@@ -60,35 +61,144 @@ pub struct Artist {
     pub tracks: Vec<usize>,
 }
 
+/// An artist with a page, as lists and search results show them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListedArtist {
+    pub name: String,
+    /// Their own.
+    pub albums: usize,
+    pub singles: usize,
+    /// Tracks whose artist tag names them.
+    pub tracks: usize,
+}
+
+/// Every artist who has a page, in the order of rule 14. The Artists tab shows those with an
+/// album or single of their own.
+pub fn artists(albums: &[Album], tracks: &[Track]) -> Vec<ListedArtist> {
+    let mut found: HashMap<String, (ListedArtist, Vec<(String, usize)>)> = HashMap::new();
+    let spelled = |name: &str, spellings: &mut Vec<(String, usize)>| match spellings
+        .iter_mut()
+        .find(|(s, _)| s == name)
+    {
+        Some((_, count)) => *count += 1,
+        None => spellings.push((name.to_string(), 1)),
+    };
+    for track in tracks {
+        for name in artists_of_track(track) {
+            found.entry(fold_case(&name)).or_default().0.tracks += 1;
+        }
+        for name in &track.artists {
+            if let Some((_, spellings)) = found.get_mut(&fold_case(name)) {
+                spelled(name, spellings);
+            }
+        }
+    }
+    for album in albums {
+        for name in artists_of_album(album, tracks) {
+            let (artist, spellings) = found.entry(fold_case(&name)).or_default();
+            match is_single(album, tracks) {
+                true => artist.singles += 1,
+                false => artist.albums += 1,
+            }
+            if name == album.artist.trim() {
+                spelled(&album.artist, spellings);
+            }
+        }
+    }
+    let keys = artist_keys(albums);
+    let mut artists: Vec<(String, ListedArtist)> = (found.into_iter())
+        .map(|(folded, (artist, spellings))| {
+            let most = spellings.iter().map(|(_, count)| *count).max();
+            let name = spellings
+                .into_iter()
+                .find(|(_, count)| Some(*count) == most);
+            let name = name.map(|(name, _)| name.trim().to_string());
+            let name = name.unwrap_or_default();
+            (folded, ListedArtist { name, ..artist })
+        })
+        .collect();
+    artists.sort_by_cached_key(|(folded, artist)| {
+        let key = keys.get(folded).cloned();
+        (
+            key.unwrap_or_else(|| sort_key(&artist.name)),
+            folded.clone(),
+        )
+    });
+    artists.into_iter().map(|(_, artist)| artist).collect()
+}
+
+/// What stands under an artist's name: "12 albums, 3 singles and EPs", or "2 tracks" for one
+/// who is only on others' albums.
+pub fn artist_size(artist: &ListedArtist) -> String {
+    let own = counts(&[
+        (artist.albums, "album", "albums"),
+        (artist.singles, "single or EP", "singles and EPs"),
+    ]);
+    match own.is_empty() {
+        true => counts(&[(artist.tracks, "track", "tracks")]),
+        false => own,
+    }
+}
+
+/// The artists a track's tag names who have a page, each once.
+pub fn artists_of_track(track: &Track) -> Vec<String> {
+    with_page(track.artists.iter().map(String::as_str))
+}
+
+/// Whose own album it is: its artist's, or, when that is several names joined for lack of an
+/// album artist tag, each one's.
+pub fn artists_of_album(album: &Album, tracks: &[Track]) -> Vec<String> {
+    if album.compilation {
+        return Vec::new();
+    }
+    let single = (!is_joined(album, tracks)).then_some(album.artist.as_str());
+    let shared = (album.tracks.iter())
+        .map(|&t| &tracks[t])
+        .filter(|track| {
+            track.artists.len() > 1
+                && trimmed(&track.album_artist).is_none()
+                && fold_case(&artist_text(track)) == fold_case(&album.artist)
+        })
+        .flat_map(|track| track.artists.iter().map(String::as_str));
+    with_page(single.into_iter().chain(shared))
+}
+
+/// The names without the placeholders, each once.
+fn with_page<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = Vec::new();
+    names
+        .filter(|name| {
+            let folded = fold_case(name);
+            let new = !is_placeholder(&folded) && !seen.contains(&folded);
+            seen.push(folded);
+            new
+        })
+        .map(|name| name.trim().to_string())
+        .collect()
+}
+
+fn is_placeholder(folded: &str) -> bool {
+    folded.is_empty()
+        || [VARIOUS_ARTISTS, UNKNOWN_ARTIST]
+            .iter()
+            .any(|name| fold_case(name) == folded)
+}
+
 /// The page of the artist with this name, if there is one.
 pub fn artist(albums: &[Album], tracks: &[Track], name: &str, sort: ArtistSort) -> Option<Artist> {
     let wanted = fold_case(name);
-    if wanted.is_empty()
-        || [VARIOUS_ARTISTS, UNKNOWN_ARTIST]
-            .map(fold_case)
-            .contains(&wanted)
-    {
+    if is_placeholder(&wanted) {
         return None;
     }
     let by_artist = |t: usize| tracks[t].artists.iter().any(|a| fold_case(a) == wanted);
     let mut page = Artist::default();
     let mut spellings = Vec::new();
     for (i, album) in albums.iter().enumerate() {
-        // Shared: "Lena, Bo" is the artist of an album whose tracks name Lena and Bo.
-        let shared = || {
-            album.tracks.iter().any(|&t| {
-                let track = &tracks[t];
-                track.artists.len() > 1
-                    && trimmed(&track.album_artist).is_none()
-                    && fold_case(&artist_text(track)) == fold_case(&album.artist)
-                    && by_artist(t)
-            })
-        };
-        let named = fold_case(&album.artist) == wanted && !is_joined(album, tracks);
-        if named {
-            spellings.push(album.artist.clone());
-        }
-        if !album.compilation && (named || shared()) {
+        let own = artists_of_album(album, tracks);
+        if let Some(name) = own.iter().find(|name| fold_case(name) == wanted) {
+            if *name == album.artist.trim() {
+                spellings.push(album.artist.clone());
+            }
             match is_single(album, tracks) {
                 true => page.singles.push(i),
                 false => page.albums.push(i),
@@ -116,7 +226,10 @@ pub fn artist(albums: &[Album], tracks: &[Track], name: &str, sort: ArtistSort) 
         let theirs = albums[i].tracks.iter().filter(|&&t| by_artist(t));
         page.tracks.extend(theirs);
     }
-    let tagged = page.tracks.iter().flat_map(|&t| &tracks[t].artists);
+    // In the track list's order, so that a tie is not settled by how the page is sorted.
+    let mut numbers = page.tracks.clone();
+    numbers.sort();
+    let tagged = numbers.iter().flat_map(|&t| &tracks[t].artists);
     spellings.splice(0..0, tagged.filter(|a| fold_case(a) == wanted).cloned());
     if page.tracks.is_empty() {
         return None;
@@ -145,18 +258,19 @@ fn is_single(album: &Album, tracks: &[Track]) -> bool {
 
 /// "12 albums, 3 singles and EPs, 148 tracks", without the parts that are none.
 pub fn artist_totals(artist: &Artist) -> String {
-    let count = |n: usize, one: &str, many: &str| {
-        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
-    };
-    [
-        count(artist.albums.len(), "album", "albums"),
-        count(artist.singles.len(), "single or EP", "singles and EPs"),
-        count(artist.tracks.len(), "track", "tracks"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(", ")
+    counts(&[
+        (artist.albums.len(), "album", "albums"),
+        (artist.singles.len(), "single or EP", "singles and EPs"),
+        (artist.tracks.len(), "track", "tracks"),
+    ])
+}
+
+fn counts(parts: &[(usize, &str, &str)]) -> String {
+    (parts.iter())
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many }))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The artist's most played tracks, from the counts of a Plays counted event.

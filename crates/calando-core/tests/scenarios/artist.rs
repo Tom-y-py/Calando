@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use calando_core::Track;
 use calando_core::control::{
-    self, Album, Artist, ArtistPage, ArtistSort, Command, Event, Start, artist_photo,
-    artist_play_list, artist_totals, top_tracks,
+    self, Album, Artist, ArtistPage, ArtistSort, Command, Event, ListedArtist, Start, artist_photo,
+    artist_play_list, artist_size, artist_totals, top_tracks,
 };
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
@@ -28,6 +28,9 @@ pub(crate) struct ArtistTest {
     played: Vec<Vec<String>>,
     top: Vec<String>,
     photo: Option<PathBuf>,
+    /// The Artists tab.
+    listed: Vec<ListedArtist>,
+    leads_to: Vec<String>,
 }
 
 impl ArtistTest {
@@ -148,6 +151,73 @@ fn header_says(world: &mut Calando, want: String) {
 #[then(expr = "it is the page of {string}")]
 fn page_of(world: &mut Calando, want: String) {
     assert_eq!(world.artist.page().name, want);
+}
+
+#[when("the window asks for the Artists tab")]
+fn ask_for_tab(world: &mut Calando) {
+    let core = world.core.as_ref().map(|core| core.tracks.clone());
+    let test = &mut world.artist;
+    if let Some(tracks) = core {
+        test.tracks = tracks.to_vec();
+    }
+    test.listed = control::artists(&control::albums(&test.tracks), &test.tracks);
+    test.listed.retain(|a| a.albums + a.singles > 0);
+}
+
+#[then("it lists:")]
+fn tab_lists(world: &mut Calando, step: &Step) {
+    let listed = (world.artist.listed.iter()).map(|a| (a.name.clone(), artist_size(a)));
+    let want = table_rows(step);
+    let want = (want.iter()).map(|row| {
+        let text = |column| cell(row, column).to_string();
+        (text("artist"), text("under the name"))
+    });
+    assert_eq!(listed.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+}
+
+#[then(r#"its artists are the spec's artist_order without "Various artists" and "Unknown artist""#)]
+fn tab_is_the_specs(world: &mut Calando) {
+    let spec = crate::grouping::spec();
+    let order = spec["library"]["artist_order"].as_array();
+    let want: Vec<&str> = (order.expect("artist_order").iter())
+        .map(|name| name.as_str().expect("a name"))
+        .filter(|name| !["Various artists", "Unknown artist"].contains(name))
+        .collect();
+    let listed: Vec<&str> = (world.artist.listed.iter())
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(listed, want);
+}
+
+#[when(regex = r#"^the window asks which artists the (track|album) "([^"]*)" leads to$"#)]
+fn ask_where_it_leads(world: &mut Calando, kind: String, title: String) {
+    let test = &mut world.artist;
+    let albums = control::albums(&test.tracks);
+    test.leads_to = match kind.as_str() {
+        "track" => {
+            let track = test.tracks.iter().find(|t| t.title == title);
+            control::artists_of_track(track.expect("that track"))
+        }
+        _ => {
+            let album = albums.iter().find(|a| a.title == title);
+            control::artists_of_album(album.expect("that album"), &test.tracks)
+        }
+    };
+}
+
+#[then(regex = r"^it leads to (.+)$")]
+fn leads_to(world: &mut Calando, want: String) {
+    let test = &world.artist;
+    let want = match want.as_str() {
+        "nobody" => Vec::new(),
+        names => titles(names),
+    };
+    assert_eq!(test.leads_to, want);
+    let albums = control::albums(&test.tracks);
+    for name in &want {
+        let page = control::artist(&albums, &test.tracks, name, ArtistSort::Newest);
+        assert!(page.is_some(), "{name} has a page");
+    }
 }
 
 #[then("there is no such page")]

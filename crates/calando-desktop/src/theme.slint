@@ -44,9 +44,10 @@ export global Theme {
 // Regions in F6 order (docs/design.md section 1).
 export enum Region { top, sidebar, main, side-panel, status, player }
 
-// Where tracks to add to a playlist come from; the index that goes with it is the row's or the
+// What a menu or a link is about: where tracks to add to a playlist come from, and whose artist
+// to open; the index that goes with it is the row's or the
 // card's place there.
-export enum Source { library-card, search-card, album, album-track, list-track, search-track, playlist-track, artist, artist-track, artist-card }
+export enum Source { library-card, search-card, album, album-track, list-track, search-track, playlist-track, artist, artist-track, artist-card, library-artist, search-artist, playing }
 
 // Adding tracks to a playlist (docs/design.md section 14), from any page: by the menu, or by
 // dragging rows onto the sidebar.
@@ -64,12 +65,23 @@ export global Adding {
     in-out property <length> y;
 }
 
+// Opening the page of the artist of a row, a card or the track playing (docs/design.md section
+// 14).
+export global Artists {
+    // An artist there has a page to go to.
+    pure callback known(Source, int) -> bool;
+    // With several artists a list asks which one, at this place in the window.
+    callback open(Source, int, length, length);
+}
+
 export global Input {
     // Set by any key press and cleared by any click: the focus outline shows only while set.
     in-out property <bool> keyboard;
     in-out property <Region> region: Region.main;
     // A dialog is open: nothing behind it may take focus.
     in-out property <bool> modal;
+    // The list that asks which playlist or artist is open: it has the focus.
+    in-out property <bool> picking;
     callback back();
     callback forward();
 

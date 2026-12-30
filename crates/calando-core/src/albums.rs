@@ -147,7 +147,7 @@ pub fn album_artists(albums: &[Album]) -> Vec<String> {
 
 /// One sort key per artist (case folded), so all of an artist's albums stay together: the
 /// sort tag of the first of its albums that has one, else the name.
-fn artist_keys(albums: &[Album]) -> HashMap<String, (u8, String)> {
+pub(crate) fn artist_keys(albums: &[Album]) -> HashMap<String, (u8, String)> {
     let mut keys: HashMap<String, ((u8, String), bool)> = HashMap::new();
     for album in albums {
         let tagged = album.artist_sort.is_some() && album.artist != UNKNOWN_ARTIST;
@@ -423,7 +423,7 @@ fn track_order(a: &Track, b: &Track) -> Ordering {
 
 /// Rule 14: a leading "The " is ignored, and case and accents; Latin names first, then other
 /// scripts in Unicode order; "Various artists" and "Unknown artist" last.
-fn sort_key(name: &str) -> (u8, String) {
+pub(crate) fn sort_key(name: &str) -> (u8, String) {
     if name == VARIOUS_ARTISTS {
         return (2, String::new());
     }

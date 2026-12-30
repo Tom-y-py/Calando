@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Input, Region, Source, Adding } from "theme.slint";
-import { FocusRing, IconButton, MenuItem, NameField, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
+import { ArtistName, FocusRing, IconButton, MenuItem, NameField, TextButton } from "widgets.slint";
 import { Art } from "search.slint";
 
 // One track of the playlist page.
@@ -8,6 +8,8 @@ export struct PlaylistRow {
     number: string,
     title: string,
     artist: string,
+    // The artist has a page.
+    artist-link: bool,
     album: string,
     // "2026-12-28"
     added: string,
@@ -22,6 +24,8 @@ export struct PlaylistRow {
 
 component PlaylistRowItem inherits Rectangle {
     in property <PlaylistRow> track;
+    // Its place in the list.
+    in property <int> index;
     in property <bool> show-added;
     in property <bool> selected;
     // The rows hold the focus of the main area, so a selected row takes focus when selected.
@@ -68,9 +72,13 @@ component PlaylistRowItem inherits Rectangle {
     }
 
     ta := TouchArea {
+        mouse-cursor: artist.over ? pointer : default;
         clicked => {
             if !root.dragging {
                 fs.focus();
+                if artist.over {
+                    Artists.open(Source.playlist-track, root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
         }
         double-clicked => { root.play(); }
@@ -150,15 +158,12 @@ component PlaylistRowItem inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
-        Text {
-            horizontal-stretch: 1;
-            preferred-width: 0;
-            min-width: 0;
+        artist := ArtistName {
             text: root.track.missing ? "file missing" : root.track.artist;
-            color: root.quiet;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
+            ink: root.quiet;
+            link: root.track.artist-link && !root.track.missing;
+            row-hovered: ta.has-hover;
+            pointer-x: ta.mouse-x;
         }
         Text {
             horizontal-stretch: 1;
@@ -756,6 +761,7 @@ export component PlaylistPage inherits Rectangle {
                     width: parent.width;
                     height: root.line;
                     track: root.rows[self.i];
+                    index: self.i;
                     show-added: root.show-added;
                     // A slot past the end is about to go, and must not take focus with it.
                     selected: k < root.slots && self.i == root.selected;
@@ -923,7 +929,18 @@ export component PlaylistPage inherits Rectangle {
                         Adding.pick(Source.playlist-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
                     }
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step > 0 { track-remove.focus-it(); } else { track-add.focus-it(); } }
+                    moved(step) => { if step < 0 { track-add.focus-it(); } else if track-artist.visible { track-artist.focus-it(); } else { track-remove.focus-it(); } }
+                }
+                track-artist := MenuItem {
+                    visible: Artists.known(Source.playlist-track, root.menu-row);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Artists.open(Source.playlist-track, root.menu-row, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 { track-remove.focus-it(); } else { track-playlist.focus-it(); } }
                 }
                 track-remove := MenuItem {
                     text: "Remove from playlist";
@@ -937,6 +954,8 @@ export component PlaylistPage inherits Rectangle {
                     moved(step) => {
                         if step > 0 {
                             track-details.focus-it();
+                        } else if track-artist.visible {
+                            track-artist.focus-it();
                         } else {
                             track-playlist.focus-it();
                         }

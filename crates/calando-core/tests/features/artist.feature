@@ -24,6 +24,11 @@ Feature: The artist page
   Every section is sorted the same way: Newest and Oldest by year, albums
   without a year last in both; A-Z by title. Equal ones come by title.
 
+  Step 5.9: the Artists tab lists every artist with an own album, in the order
+  of rule 14, with the number of own albums and of singles and EPs. A track
+  leads ("Go to artist") to each artist its tag names, an album to its artist,
+  or, when several are joined for lack of an album artist tag, to each of them; each is named as the tag writes it.
+
   What Play, Shuffle and Enter on a top track do to the queue is Command
   PlayAlbum, checked in queue.feature; that the window sends it is checked by
   tools/ui-check.py.
@@ -38,7 +43,7 @@ Feature: The artist page
         | Hollow   | Lena Marsh          | Atlas        | Lena Marsh      | album         | 2010 | 1 | lena/atlas/1.flac    |
         | Sketch   | Lena Marsh          | Demos        | Lena Marsh      |               |      | 1 | lena/demos/1.flac    |
         | Attic    | Lena Marsh          | Attic Tapes  | Lena Marsh      |               |      | 1 | lena/attic/1.flac    |
-        | Zero     | Lena Marsh          | Zero         | Lena Marsh      |               | 2010 | 1 | lena/zero/1.flac     |
+        | Zero     | Lena Marsh          | Zero         | LENA MARSH      |               | 2010 | 1 | lena/zero/1.flac     |
         | Glow     | Lena Marsh          | Glow         | Lena Marsh      | single        | 2009 | 1 | lena/glow/1.flac     |
         | Embers   | Lena Marsh          | Embers EP    | Lena Marsh      | ep; live      | 2012 | 1 | lena/embers/1.flac   |
         | Duet     | Lena Marsh, Bo      | Together     |                 |               | 2015 | 1 | duo/together/1.flac  |
@@ -145,6 +150,55 @@ Feature: The artist page
         | single | album  |        | Albums          |
         | single |        |        | Singles and EPs |
 
+    Scenario: The Artists tab lists the artists with an album or single of their own
+      When the window asks for the Artists tab
+      Then it lists:
+        | artist     | under the name              |
+        | Bo         | 2 albums                    |
+        | Lena Marsh | 6 albums, 2 singles and EPs |
+
+    Scenario: The Artists tab with one of each
+      Given a library of these releases:
+        | title | artist | album | album artist | type   | year | n | file     |
+        | One   | Dee    | Uno   | Dee          |        | 2001 | 1 | d/1.flac |
+        | Two   | Eve    | Due   | Eve          | single | 2002 | 1 | e/1.flac |
+      When the window asks for the Artists tab
+      Then it lists:
+        | artist | under the name |
+        | Dee    | 1 album        |
+        | Eve    | 1 single or EP |
+
+    Scenario Outline: Where "Go to artist" leads from a track
+      When the window asks which artists the track "<title>" leads to
+      Then it leads to <artists>
+
+      Examples:
+        | title  | artists               |
+        | Hollow | "Lena Marsh"          |
+        | Duet   | "Lena Marsh", "Bo"    |
+        | Answer | "Bo", "Lena Marsh"    |
+        | Fall   | "Lena Marsh feat. Bo" |
+        | No Name | nobody               |
+
+    Scenario Outline: Where the artist of an album leads
+      When the window asks which artists the album "<title>" leads to
+      Then it leads to <artists>
+
+      Examples:
+        | title       | artists            |
+        | Tides       | "Lena Marsh"       |
+        | Together    | "Lena Marsh", "Bo" |
+        | Bo Alone    | "Bo"               |
+        | Summer Hits | nobody             |
+        | Found       | nobody             |
+
+    Scenario: A track naming the same artist twice, and "Various Artists"
+      Given a library of these releases:
+        | title | artist                    | album | album artist | type | year | n | file     |
+        | Echo  | dee, Dee, Various Artists | Uno   | Dee          |      | 2001 | 1 | d/1.flac |
+      When the window asks which artists the track "Echo" leads to
+      Then it leads to "dee"
+
   Rule: What Play plays
 
     Play starts with the top tracks as they are shown, then plays the rest
@@ -196,6 +250,14 @@ Feature: The artist page
     Scenario: An artist found only on a compilation plays those tracks
       When the window asks how "Bo" plays in album order
       Then it plays "V1", "B2"
+
+  Rule: The Artists tab of the messy library
+
+    Scenario: The spec's album artists, without the two that are no artist
+      Given the music folder is a copy of the whole messy library
+      And the scan has finished
+      When the window asks for the Artists tab
+      Then its artists are the spec's artist_order without "Various artists" and "Unknown artist"
 
   Rule: Top tracks come from the play counts
 

@@ -21,6 +21,7 @@ Step 5.7 checks: the Library problems page, in a library of its own (--only prob
 Lost items: no search leaves an item that screen readers are told of but cannot read, in a
 library of its own (--only lost).
 Step 5.8 checks: the artist page, in a library of its own (--only artist).
+Step 5.9 checks: the Artists tab, artists in search, and every way to an artist's page (there too).
 Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
 counts, Enter and Down into the results without playing, one history entry per search, Back
 and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
@@ -148,7 +149,11 @@ def landmark_of(a):
 
 
 def focus_landmark(app):
-    return landmark_of(focused(app))
+    try:
+        return landmark_of(focused(app))
+    except GLib.Error:
+        # The item went while it was read, as a message does.
+        return None
 
 
 def focus_name(app):
@@ -564,9 +569,12 @@ def check_tracks(app):
     report("Shift+Tab from the cards passes Sort and reaches the tab bar on Albums",
            wait_for(lambda: focus_name(app) == "Albums", 2) and albums is not None
            and has(albums, Atspi.StateType.SELECTED), repr(focus_name(app)))
-    report("the tab bar has no Artists tab yet", tab(app, "Artists") is None)
     send(app, "Right")
-    report("Right on the tab bar switches to Tracks, focus staying on the tab bar",
+    report("Right on the tab bar switches to Artists, focus staying on the tab bar",
+           wait_for(lambda: focus_name(app) == "Artists" and card(app, ALBUM) is None
+                    and card(app, ARTIST) is not None, 3), repr(focus_name(app)))
+    send(app, "Right")
+    report("and Right again to Tracks",
            wait_for(lambda: focus_name(app) == "Tracks" and card(app, ALBUM) is None, 3),
            repr(focus_name(app)))
     tracks = tab(app, "Tracks")
@@ -631,13 +639,15 @@ def check_tracks(app):
     time.sleep(0.3)
     last, y = focus_name(app), focused_row_y(app)
     send(app, "ctrl+Page_Up")
-    report("Ctrl+Page Up shows the Albums tab, focus back on its tab bar where it left",
+    send(app, "ctrl+Page_Up")
+    report("Ctrl+Page Up twice shows the Albums tab, focus back on its tab bar where it left",
            wait_for(lambda: card(app, ALBUM) is not None and focus_name(app) == "Albums", 3),
            repr(focus_name(app)))
     send(app, "Tab")
     send(app, "Tab")
     report("the Albums tab kept its selected card",
            wait_for(lambda: focus_name(app) == start, 2), repr(focus_name(app)))
+    send(app, "ctrl+Page_Down")
     send(app, "ctrl+Page_Down")
     back = wait_for(lambda: focus_name(app) == last, 3)
     time.sleep(0.3)
@@ -648,7 +658,9 @@ def check_tracks(app):
     report("Shift+Tab from the list passes the four headers to the tab bar",
            wait_for(lambda: focus_name(app) == "Tracks", 2), repr(focus_name(app)))
     send(app, "Left")
-    report("Left on the tab bar goes back to Albums",
+    wait_for(lambda: focus_name(app) == "Artists", 2)
+    send(app, "Left")
+    report("Left twice on the tab bar goes back to Albums",
            wait_for(lambda: focus_name(app) == "Albums" and card(app, ALBUM) is not None, 3),
            repr(focus_name(app)))
     send(app, "Tab")
@@ -689,6 +701,7 @@ def check_search(app, music):
     field = search_field(app)
     focus_region(app, "Main area")
     send(app, "ctrl+Page_Down")
+    send(app, "ctrl+Page_Down")
     # The Tracks tab gets back its last focus item, its tab bar: Tab to a header, Down to a row.
     if wait_for(lambda: focus_name(app) == "Tracks", 2):
         send(app, "Tab")
@@ -713,7 +726,8 @@ def check_search(app, music):
            tracks_tab is not None and tracks_tab.get_name() == "Tracks, 4 results" and enabled(tracks_tab)
            and albums_tab is not None and albums_tab.get_name() == "Albums, 1 result" and enabled(albums_tab),
            f"{tracks_tab and tracks_tab.get_name()!r}, {albums_tab and albums_tab.get_name()!r}")
-    report("the results have no Artists tab yet", find(app, roles={"page tab"}, prefix="Artists") is None)
+    artists_tab = find(app, roles={"page tab"}, prefix="Artists")
+    report("without artists their tab is disabled", artists_tab is not None and not enabled(artists_tab))
     playlists_tab = find(app, roles={"page tab"}, prefix="Playlists")
     report("without playlists their tab is disabled", playlists_tab is not None and not enabled(playlists_tab))
     top = f"Top result: {ALBUM}, album, {ARTIST}"
@@ -752,6 +766,7 @@ def check_search(app, music):
     report("Alt+Left from the results: the Tracks tab with its row and scroll, field cleared",
            wait_for(lambda: focus_name(app) == tracks_row and field_text(field) == "", 3)
            and focused_row_y(app) == tracks_y, f"{focus_name(app)!r} at y {focused_row_y(app)}")
+    send(app, "ctrl+Page_Up")
     send(app, "ctrl+Page_Up")
     wait_for(lambda: card(app, ALBUM) is not None, 3)
     start_card = focus_name(app)
@@ -850,6 +865,13 @@ def check_search(app, music):
         report("a search for 'track'", False)
 
     if search_for(app, "guest"):
+        report("an artist comes before a track as the top result",
+               wait_for(lambda: find(app, name=f"Top result: {GUEST}, artist"), 2) is not None)
+        send(app, "Escape")
+    else:
+        report("a search for 'guest'", False)
+
+    if search_for(app, "19 guest"):
         albums_tab = find(app, roles={"page tab"}, prefix="Albums")
         report("a tab with no results is disabled: 'Albums, 0 results'",
                albums_tab is not None and albums_tab.get_name() == "Albums, 0 results"
@@ -863,7 +885,7 @@ def check_search(app, music):
         pause_now(app)
         send(app, "Escape")
     else:
-        report("a search for 'guest'", False)
+        report("a search for '19 guest'", False)
 
     if search_for(app, "xyz"):
         report("no results: \"Nothing found for 'xyz'\" and the file-name hint",
@@ -886,7 +908,7 @@ def check_search(app, music):
            wait_for(lambda: card(app, ALBUM) is not None, 3) and field_text(field) == "")
 
 
-RECENT = {"sweep", "filler", "track", "guest"}
+RECENT = {"sweep", "filler", "track", "19 guest"}
 
 
 def recent_items(app):
@@ -896,12 +918,12 @@ def recent_items(app):
 
 
 def check_recent(app):
-    # Remembered when focus moved into their results: 'sweep', 'filler', 'track', 'guest'; not
+    # Remembered when focus moved into their results: 'sweep', 'filler', 'track', '19 guest'; not
     # 'xyz', whose results focus never reached.
     field = search_field(app)
     send(app, "ctrl+l")
     report("the empty field shows the recent searches, newest first",
-           wait_for(lambda: recent_items(app) == ["guest", "track", "filler", "sweep"], 3),
+           wait_for(lambda: recent_items(app) == ["19 guest", "track", "filler", "sweep"], 3),
            str(recent_items(app)))
     named = find(app, name="Recent searches")
     # Slint gives a list to AT-SPI as a list box, as the Library's lists.
@@ -916,11 +938,11 @@ def check_recent(app):
     wait_for(lambda: recent_items(app) != [], 2)
     send(app, "Down")
     report("Down moves into the list",
-           wait_for(lambda: focus_name(app) == "guest", 2), repr(focus_name(app)))
+           wait_for(lambda: focus_name(app) == "19 guest", 2), repr(focus_name(app)))
     send(app, "Down")
     send(app, "Delete")
     report("Delete removes 'track'; focus on the next one",
-           wait_for(lambda: recent_items(app) == ["guest", "filler", "sweep"]
+           wait_for(lambda: recent_items(app) == ["19 guest", "filler", "sweep"]
                     and focus_name(app) == "filler", 3), f"{recent_items(app)}, {focus_name(app)!r}")
     send(app, "Down")
     send(app, "Return")
@@ -929,7 +951,7 @@ def check_recent(app):
            and has(field, Atspi.StateType.FOCUSED), repr(field_text(field)))
     send(app, "Escape")
     report("it is now the newest",
-           wait_for(lambda: recent_items(app) == ["sweep", "guest", "filler"], 3), str(recent_items(app)))
+           wait_for(lambda: recent_items(app) == ["sweep", "19 guest", "filler"], 3), str(recent_items(app)))
     for _ in range(4):
         send(app, "Down")
     report("Down past the last search reaches Clear", wait_for(lambda: focus_name(app) == "Clear", 2),
@@ -1672,6 +1694,7 @@ def check_queue(app):
     atspi.do_action(find(app, prefix="Library"), *atspi.OPERATE_ACTIONS)
     focus_region(app, "Main area")
     send(app, "ctrl+Page_Down")
+    send(app, "ctrl+Page_Down")
     if wait_for(lambda: focus_name(app) == "Tracks", 2):
         send(app, "Tab")
         send(app, "Down")
@@ -1696,6 +1719,7 @@ def check_queue(app):
            f"focus {focus_name(app)!r}")
     send(app, "F9")
     focus_region(app, "Main area")
+    send(app, "ctrl+Page_Up")
     send(app, "ctrl+Page_Up")
     wait_for(lambda: card(app, ALBUM) is not None, 3)
 
@@ -2109,6 +2133,8 @@ def check_dialogs(app):
     send(app, "Down")
     focus_becomes(app, "with Add to playlist", "Add to playlist")
     send(app, "Down")
+    focus_becomes(app, "and Go to artist", "Go to artist")
+    send(app, "Down")
     send(app, "Return")
     report("its Track info opens the dialog", wait_for(lambda: dialog(app, "Track info"), 3) is not None)
     send(app, "Escape")
@@ -2123,7 +2149,9 @@ def check_dialogs(app):
     send(app, "Return")
     focus_becomes(app, "the album menu opens on Add to playlist", "Add to playlist")
     send(app, "Down")
-    focus_becomes(app, "with Album info under it", "Album info")
+    focus_becomes(app, "with Go to artist under it", "Go to artist")
+    send(app, "Down")
+    focus_becomes(app, "and Album info", "Album info")
     send(app, "Return")
     report("Album info opens", wait_for(lambda: dialog(app, "Album info"), 3) is not None)
     report("Album info shows the album's format",
@@ -2338,13 +2366,13 @@ def check_now_playing_tab(app):
     report("the group: 'Now playing: Zinc Hours track by Delta Ash, from Zinc Hours, 2003'",
            wait_for(lambda: np_group(app) == "Now playing: Zinc Hours track by Delta Ash, from Zinc Hours, 2003", 2),
            repr(np_group(app)))
-    report("focus lands on 'Go to album Zinc Hours'",
-           wait_for(lambda: focus_name(app) == "Go to album Zinc Hours", 2), repr(focus_name(app)))
+    report("focus lands on 'Go to artist Delta Ash'",
+           wait_for(lambda: focus_name(app) == "Go to artist Delta Ash", 2), repr(focus_name(app)))
     report("after a one-track album Next up names a track of the library",
            (np_next(app) or "").startswith("Next up: ") and "Zinc Hours" not in np_next(app),
            repr(np_next(app)))
 
-    # Tab order: tab bar, close, album link, Next up, Show queue, then out of the panel.
+    # Tab order: tab bar, close, artist link, album link, Next up, Show queue, then out of the panel.
     focus_region(app, "Main area")
     album_action(app, "Quiet Field", "Add to queue")
     album_action(app, "Amber Road", "Add to queue")
@@ -2354,11 +2382,11 @@ def check_now_playing_tab(app):
     focus_region(app, "Side panel")
     keys_until(app, "shift+Tab", lambda n: n == "Now playing", 6)
     seen = []
-    for _ in range(4):
+    for _ in range(5):
         send(app, "Tab")
         seen.append(focus_name(app))
-    report("Tab order: tab bar, close, album link, Next up, Show queue",
-           seen == ["Close side panel", "Go to album Zinc Hours", "Next up: Amber Road track, Echo Birch", "Show queue"],
+    report("Tab order: tab bar, close, artist link, album link, Next up, Show queue",
+           seen == ["Close side panel", "Go to artist Delta Ash", "Go to album Zinc Hours", "Next up: Amber Road track, Echo Birch", "Show queue"],
            repr(seen))
     send(app, "Tab")
     report("the next Tab leaves the panel", wait_for(lambda: not focused_in_panel(app), 2), repr(focus_name(app)))
@@ -2405,7 +2433,7 @@ def check_now_playing_tab(app):
     focus_region(app, "Main area")
     send(app, "ctrl+Page_Down")
     report("in the main area Ctrl+Page Down still switches the Library tabs",
-           wait_for(lambda: has(find(landmark(app, "Main area"), roles={"page tab"}, name="Tracks"),
+           wait_for(lambda: has(find(landmark(app, "Main area"), roles={"page tab"}, name="Artists"),
                                 Atspi.StateType.SELECTED), 2)
            and panel_tab_selected(app, "Now playing"))
     send(app, "ctrl+Page_Up")
@@ -2833,6 +2861,8 @@ def check_playlist_rows(app):
     send(app, "Down")
     focus_becomes(app, "with Add to playlist", "Add to playlist")
     send(app, "Down")
+    focus_becomes(app, "Go to artist", "Go to artist")
+    send(app, "Down")
     focus_becomes(app, "and Remove from playlist", "Remove from playlist")
     send(app, "Escape")
     focus_becomes(app, "Escape closes it, focus back on the row", "1, Sweep part 2,")
@@ -3136,6 +3166,11 @@ def check_adding(app):
     drag_to(app, "2, Sweep part 3,", "Focus, playlist")
     tree_has(app, "a track dragged onto a playlist is added", "Focus, playlist, 4 tracks")
     rows_become(app, "and stays where it was", 2, 3, 1)
+
+    focus_region(app, "Main area")
+    row = focus_name(app)
+    go_to_artist(app, "Track menu")
+    artist_from(app, "Go to artist in a playlist row's menu", ARTIST, row)
 
     focus_region(app, "Main area")
     send(app, "Home")
@@ -3806,7 +3841,7 @@ def run_lost(home, env):
             seed_many_playlists(home / "calando" / "library.db")
 
 
-ANA, BO, CY = "Ana Test", "Bo Other", "Cy Old"
+ANA, BO, CY, DI, ED = "Ana Test", "Bo Other", "Cy Old", "Di Duo", "Ed Guest"
 # Newest first; the release type is a tag of its own.
 ANA_ALBUMS = [("Eight", 2008), ("Seven", 2007), ("Six", 2006), ("Five", 2005), ("Four", 2004),
               ("Three", 2003), ("Two", 2002), ("One", 2001)]
@@ -4249,6 +4284,267 @@ def check_other_artists(app, pid):
            and listed(app, "Top tracks") is None)
 
 
+def make_duo(music):
+    """An artist with an album, a guest with none, and tracks without an artist, one of them without
+    an album too."""
+    write_flac(FOLDER / "04 Sweep part 4.flac", music / "bare.flac", "Bare track")
+    write_flac(FOLDER / "04 Sweep part 4.flac", music / "half" / "half.flac", "Half track", album="Half album")
+    write_release(music, DI, "Duo album", 1996, [("Duo track", [DI, ED])], DI)
+
+
+def artist_from(app, step, opened, back):
+    """The artist's page shows; Back goes to where the way in was."""
+    report(step, wait_for(lambda: artist_title(app, opened), 3) is not None, repr(focus_name(app)))
+    on_page_play(app, "with focus on Play")
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to it", back)
+
+
+def to_library(app):
+    focus_region(app, "Sidebar")
+    keys_until(app, "Up", lambda n: n.startswith("Library"), 12)
+    send(app, "Return")
+    wait_for(lambda: tab(app, "Artists"), 3)
+    focus_region(app, "Main area")
+
+
+def menu_names(app, menu):
+    found = find(app, roles=LIST_ROLES, name=menu)
+    return [a.get_name() for a in atspi.find_all(found, roles={"list item"})] if found else []
+
+
+def go_to_artist(app, menu, *names):
+    """Through the menu of the row or card with focus; with several artists, the list asks."""
+    send(app, "Menu")
+    wait_for(lambda: "Go to artist" in menu_names(app, menu), 2)
+    keys_until(app, "Down", lambda n: n == "Go to artist", 6)
+    send(app, "Return")
+    for name in names:
+        keys_until(app, "Down", lambda n: n == name, 3)
+        send(app, "Return")
+
+
+def check_artists_tab(app):
+    to_library(app)
+    send(app, "ctrl+Page_Down")
+    report("Ctrl+Page Down goes from Albums to Artists",
+           wait_for(lambda: has(tab(app, "Artists"), Atspi.StateType.SELECTED), 3))
+    send(app, "Home")
+    want = [f"{ANA}, 9 albums, 1 single or EP", f"{BO}, 1 album", f"{ARTIST}, 1 album", f"{CY}, 2 albums", f"{DI}, 1 album"]
+    plain = lambda: (focus_name(app) or "").removesuffix(", playing")
+    names = [plain()]
+    for _ in range(len(want)):
+        send(app, "Right")
+        names.append(plain())
+    report("the artists with albums of their own, by name, with no guest and no Various artists",
+           names == want + want[-1:], str(names))
+    report("no sort button there", find(landmark(app, "Main area"), prefix="Sort by") is None)
+    box = extents(card(app, ANA))
+    red = lambda x, y: all(abs(a - b) < 12 for a, b in zip(pixel(box.x + x, box.y + y), (0xCC, 0x44, 0x44)))
+    middle = box.width // 2
+    report("a photo shows on the card", wait_for(lambda: red(middle, middle), 5), str(pixel(box.x + middle, box.y + middle)))
+    corner = (box.width - 160) // 2 + 6
+    report("cut round", not red(corner, corner), str(pixel(box.x + corner, box.y + corner)))
+    send(app, "Return")
+    artist_from(app, "Enter on a card opens the artist page", DI, f"{DI},")
+    report("on the Artists tab", has(tab(app, "Artists"), Atspi.StateType.SELECTED))
+    send(app, "Menu")
+    want = ["Play", "Shuffle", "Add to queue", "Add to playlist"]
+    report("a card's menu", wait_for(lambda: menu_names(app, "Artist menu") == want, 2), str(menu_names(app, "Artist menu")))
+    send(app, "Escape")
+    focus_becomes(app, "Escape returns to the card", f"{DI},")
+    send(app, "Home")
+    send(app, "shift+Return")
+    report("Shift+Enter plays the artist, from the top track", title_becomes(app, "One a"), repr(playing_title(app)))
+    report("and marks the card", wait_for(lambda: (focus_name(app) or "").endswith(", playing"), 3), repr(focus_name(app)))
+    pause_now(app)
+    send(app, "ctrl+Page_Down")
+    report("Ctrl+Page Down goes on to Tracks",
+           wait_for(lambda: has(tab(app, "Tracks"), Atspi.StateType.SELECTED), 3))
+    send(app, "ctrl+Page_Up")
+    focus_becomes(app, "Ctrl+Page Up comes back, to the same card", f"{ANA},")
+
+
+def check_found_artists(app):
+    send(app, "ctrl+l")
+    clear_field(app)
+    type_text(app, "ana test")
+    send(app, "Return")
+    focus_becomes(app, "an artist is the top result", f"Top result: {ANA}, artist")
+    send(app, "Return")
+    artist_from(app, "Enter opens the artist page", ANA, f"Top result: {ANA}, artist")
+    keys_until(app, "Down", lambda n: n.startswith(f"{ANA}, "), 6)
+    focus_becomes(app, "Down from the last track goes to the artists found", f"{ANA}, 9 albums")
+    send(app, "Down")
+    report("and on to the albums", wait_for(lambda: f", {ANA}, " in (focus_name(app) or ""), 2), repr(focus_name(app)))
+    go_to_artist(app, "Album menu")
+    artist_from(app, "Go to artist in the menu of an album found", ANA, "Eight,")
+    send(app, "Up")
+    focus_becomes(app, "Up goes back to the artists", f"{ANA}, 9 albums")
+    send(app, "Return")
+    artist_from(app, "Enter on the card opens the artist page", ANA, f"{ANA}, 9 albums")
+
+    send(app, "ctrl+l")
+    clear_field(app)
+    type_text(app, ED.lower())
+    send(app, "Return")
+    focus_becomes(app, "a guest with no album is found", f"Top result: {ED}, artist")
+    send(app, "Down")
+    row = focus_name(app)
+    report("with the track they are on", "Duo track" in (row or ""), repr(row))
+    go_to_artist(app, "Track menu", DI)
+    artist_from(app, "Go to artist in its menu asks which one", DI, row)
+    artists = find(app, roles={"page tab"}, prefix="Artists")
+    report("the tab counts them", artists is not None and artists.get_name() == "Artists, 1 result",
+           repr(artists and artists.get_name()))
+    if artists is not None:
+        atspi.do_action(artists, *atspi.OPERATE_ACTIONS)
+    guest = wait_for(lambda: card(app, ED), 3)
+    report("and shows them", guest is not None and guest.get_name() == f"{ED}, 1 track", repr(guest and guest.get_name()))
+    if guest is not None:
+        atspi.do_action(guest, *atspi.OPERATE_ACTIONS)
+        artist_from(app, "a card there opens the page", ED, f"{ED},")
+
+
+def check_links(app):
+    """From the rows of the Tracks tab, an album, the bottom bar and Now playing."""
+    to_library(app)
+    if card(app, "Bo album") is None:
+        send(app, "ctrl+Page_Up")
+        send(app, "ctrl+Page_Up")
+    report("the album opens", open_album(app, "Duo album"))
+    send(app, "shift+Tab")
+    focus_becomes(app, "its artist is a link", f"Go to artist {DI}")
+    send(app, "Return")
+    artist_from(app, "which opens the page", DI, f"Go to artist {DI}")
+    page_action(app, "Play")
+    title_becomes(app, "Duo track")
+    # The title can change a moment before Play turns into Pause.
+    wait_for(lambda: player_button(app, "Pause"), 3)
+    pause_now(app)
+    keys_until(app, "Tab", lambda n: n.startswith("1, Duo track"), 8)
+    go_to_artist(app, "Track menu", ED)
+    artist_from(app, "Go to artist in a track's menu opens the chosen one", ED, "1, Duo track")
+
+    to_library(app)
+    send(app, "Home")
+    keys_until(app, "Right", lambda n: n.startswith("Bo album,"), 20)
+    go_to_artist(app, "Album menu")
+    artist_from(app, "Go to artist in an album card's menu", BO, "Bo album,")
+    keys_until(app, "Right", lambda n: n.startswith("Mix,"), 20) or keys_until(app, "Left", lambda n: n.startswith("Mix,"), 20)
+    send(app, "Menu")
+    wait_for(lambda: menu_names(app, "Album menu"), 2)
+    report("a compilation's menu has none", focus_name(app) == "Play" and "Go to artist" not in menu_names(app, "Album menu"),
+           str(menu_names(app, "Album menu")))
+    send(app, "Escape")
+
+    both = f"Go to artist {DI}, {ED}"
+
+    def pick_from_link(step, name):
+        """The list asks which artist; focus stays on the link, as it does with an album's."""
+        send(app, "Return")
+        report(f"{step}: with two artists the list asks",
+               wait_for(lambda: menu_names(app, "Go to artist") == [DI, ED], 2), str(menu_names(app, "Go to artist")))
+        if focus_name(app) != name:
+            keys_until(app, "Down", lambda n: n == name, 3)
+        send(app, "Return")
+        report("and opens the chosen one", wait_for(lambda: artist_title(app, name), 3) is not None)
+        focus_becomes(app, "focus stays on the link", both)
+        send(app, "alt+Left")
+        report("Back shows the Library", wait_for(lambda: card(app, "Mix"), 3) is not None)
+
+    focus_region(app, "Player")
+    album_link = "Go to album Duo album"
+    report("the bottom bar links the album", keys_until(app, "shift+Tab", lambda n: n == album_link, 6), repr(focus_name(app)))
+    send(app, "Return")
+    report("which opens it", wait_for(lambda: album_page(app, "Duo album"), 3) is not None)
+    send(app, "alt+Left")
+    wait_for(lambda: card(app, "Mix"), 3)
+    send(app, "shift+Tab")
+    focus_becomes(app, "and the artist before it", both)
+    pick_from_link("the bottom bar", ED)
+
+    if side_panel(app) is None:
+        send(app, "F9")
+        wait_for(lambda: side_panel(app) is not None, 2)
+    focus_region(app, "Side panel")
+    send(app, "ctrl+Page_Down")
+    focus_becomes(app, "Now playing starts on the artist", both)
+    pick_from_link("Now playing", DI)
+    focus_region(app, "Side panel")
+    send(app, "ctrl+Page_Up")
+    send(app, "F9")
+
+    focus_region(app, "Main area")
+    send(app, "ctrl+Page_Down")
+    send(app, "ctrl+Page_Down")
+    wait_for(lambda: has(tab(app, "Tracks"), Atspi.StateType.SELECTED), 3)
+    send(app, "Home")
+    keys_until(app, "Down", lambda n: "Bo track" in n, 20)
+    row = focus_name(app)
+    go_to_artist(app, "Track menu")
+    artist_from(app, "Go to artist on the Tracks tab", BO, row)
+    box = extents(focused(app))
+    # The artist's column starts a little under half way.
+    xtest.move_pointer(box.x + int(box.width * 0.44) + 12, box.y + box.height // 2)
+    time.sleep(0.3)
+    if not has(frame(app), Atspi.StateType.ACTIVE):
+        raise NotActive("a click on an artist's name")
+    xtest.click_button(1)
+    xtest.move_pointer(0, 0)
+    artist_from(app, "a click on the artist's name in a row", BO, row)
+
+    to_row = lambda title: (send(app, "Home"), keys_until(app, "Down", lambda n: n.startswith(title), 30))
+    to_row("Bare track")
+    send(app, "Menu")
+    wait_for(lambda: menu_names(app, "Track menu"), 2)
+    report("a track without an artist has no Go to artist",
+           menu_names(app, "Track menu") == ["Add to queue", "Add to playlist", "Track info"], str(menu_names(app, "Track menu")))
+    send(app, "Escape")
+    def back_to_duo():
+        send(app, "ctrl+Left")
+        # More than 3 seconds in, the first press only restarts the track.
+        if not title_becomes(app, "Duo track", 1):
+            send(app, "ctrl+Left")
+            title_becomes(app, "Duo track")
+        wait_for(lambda: player_button(app, "Pause"), 3)
+        pause_now(app)
+        focus_region(app, "Main area")
+
+    # One link going is another case than both: Slint takes the focus at another moment.
+    for title, link in (("Half track", both), ("Bare track", both), ("Bare track", album_link)):
+        to_row(title)
+        send(app, "q")
+        focus_region(app, "Player")
+        report(f"focus on {link!r}", keys_until(app, "shift+Tab", lambda n: n == link, 6), repr(focus_name(app)))
+        send(app, "ctrl+Right")
+        title_becomes(app, title)
+        report(f"{title} has no such link: focus goes to Pause",
+               wait_for(lambda: focus_name(app) in ("Pause", "Play"), 2), repr(focus_name(app)))
+        send(app, "shift+Tab")
+        focus_becomes(app, "and keys still work", "Previous")
+        back_to_duo()
+
+    to_row("Half track")
+    send(app, "q")
+    focus_region(app, "Player")
+    keys_until(app, "shift+Tab", lambda n: n == both, 6)
+    send(app, "Return")
+    focus_becomes(app, "the list asks which artist", DI)
+    atspi.do_action(player_button(app, "Next"), *atspi.OPERATE_ACTIONS)
+    title_becomes(app, "Half track")
+    focus_becomes(app, "the link goes meanwhile: the list keeps the focus", DI)
+    send(app, "Escape")
+    left = wait_for(lambda: focus_landmark(app) == "Player" and focus_name(app), 2)
+    report("closed, focus is still in the bottom bar", left, repr(focus_name(app)))
+    send(app, "Tab")
+    report("and keys work", wait_for(lambda: focus_name(app) not in (left, None), 2), repr(focus_name(app)))
+    back_to_duo()
+    send(app, "ctrl+Page_Up")
+    send(app, "ctrl+Page_Up")
+    wait_for(lambda: card(app, "Bo album"), 3)
+
+
 def check_choices_kept(app):
     report("the artist page opens after a restart", open_artist(app, "One", ANA))
     report("the sort is kept", to_item(app, "Sort by: Oldest"), repr(focus_name(app)))
@@ -4281,6 +4577,11 @@ def run_artist(home, env):
                 check_artist_order(app)
                 check_artist_changes(app, music, xtest.window_of(proc.pid))
                 check_other_artists(app, proc.pid)
+                make_duo(music)
+                time.sleep(6)
+                check_artists_tab(app)
+                check_found_artists(app)
+                check_links(app)
             elif run == "again":
                 check_choices_kept(app)
                 for _ in range(3):

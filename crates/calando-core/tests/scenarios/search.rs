@@ -204,11 +204,59 @@ fn album_results(world: &mut Calando, list: String) {
     assert_eq!(titles, quoted(&list));
 }
 
+#[then(expr = "the artist results are {}")]
+fn artist_results(world: &mut Calando, list: String) {
+    let results = &world.search.results;
+    let names: Vec<&str> = (results.artists.iter())
+        .map(|h| h.artist.name.as_str())
+        .collect();
+    assert_eq!(names, quoted(&list));
+}
+
+#[then(regex = r#"^the artist result "([^"]*)" (says|marks) "([^"]*)"$"#)]
+fn artist_result(world: &mut Calando, name: String, what: String, want: String) {
+    let results = &world.search.results;
+    let hit = (results.artists.iter())
+        .find(|h| h.artist.name == name)
+        .expect("that artist in the results");
+    let shown = match what.as_str() {
+        "says" => vec![control::artist_size(&hit.artist)],
+        _ => marked(&name, &hit.name_marks),
+    };
+    assert_eq!(shown, [want]);
+}
+
+#[given("these tracks too:")]
+fn these_tracks_too(world: &mut Calando, step: &Step) {
+    let optional = |text: &str| (!text.is_empty()).then(|| text.to_string());
+    let made = table_rows(step).into_iter().map(|row| Track {
+        artists: (cell(&row, "artist").split(", "))
+            .map(str::to_string)
+            .collect(),
+        album: optional(cell(&row, "album")),
+        album_artist: optional(cell(&row, "album artist")),
+        ..made_up_track(cell(&row, "file"), cell(&row, "title"), "")
+    });
+    world.search.tracks.extend(made);
+}
+
+#[given(expr = "a track {string} by {string} on an album")]
+fn track_by(world: &mut Calando, title: String, artist: String) {
+    let track = Track {
+        album: Some("Other".to_string()),
+        ..made_up_track("Other/1.flac", &title, &artist)
+    };
+    world.search.tracks.push(track);
+}
+
 #[then("there are no results")]
 fn no_results(world: &mut Calando) {
     let results = &world.search.results;
     assert!(
-        results.tracks.is_empty() && results.albums.is_empty() && results.playlists.is_empty(),
+        results.tracks.is_empty()
+            && results.albums.is_empty()
+            && results.artists.is_empty()
+            && results.playlists.is_empty(),
         "{results:?}"
     );
 }
@@ -218,10 +266,11 @@ fn no_top(world: &mut Calando) {
     assert_eq!(world.search.results.top, None);
 }
 
-#[then(regex = r#"^the top result is the (album|playlist|track) "([^"]*)"$"#)]
+#[then(regex = r#"^the top result is the (artist|album|playlist|track) "([^"]*)"$"#)]
 fn top_result(world: &mut Calando, kind: String, title: String) {
     let test = &world.search;
     let shown = match test.results.top {
+        Some(Top::Artist(a)) => ("artist", test.results.artists[a].artist.name.as_str()),
         Some(Top::Album(a)) => ("album", test.albums[a].title.as_str()),
         Some(Top::Playlist(id)) => ("playlist", test.playlist_name(id)),
         Some(Top::Track(n)) => ("track", test.track_title(n)),

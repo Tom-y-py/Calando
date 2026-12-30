@@ -20,7 +20,7 @@ export struct QueueRow {
 // What has the panel's focus, as `focus-item` counts it: -2 the close button, -1 the tab bar,
 // 0 the Now playing row, 1 a track of the column (the selected line), 2 the Clear button, 4 the
 // History button;
-// on the Now playing tab 10 the album link, 11 Next up, 12 Show queue.
+// on the Now playing tab 10 the album link, 11 Next up, 12 Show queue, 13 the artist link.
 
 component QueueTrack inherits Rectangle {
     in property <QueueRow> track;
@@ -637,6 +637,7 @@ export component SidePanel inherits Rectangle {
         y: Theme.s2;
         first: "Queue";
         second: "Now playing";
+        third: "";
         label: "Side panel tabs";
         region: Region.side-panel;
         current: root.tab == "queue" ? "Queue" : "Now playing";

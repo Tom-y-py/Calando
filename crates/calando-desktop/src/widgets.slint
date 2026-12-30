@@ -1,4 +1,4 @@
-import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
 
 export component FocusRing inherits Rectangle {
     in property <length> radius;
@@ -38,9 +38,12 @@ export component Tip inherits Rectangle {
 export component RowArea inherits TouchArea {
     in property <Source> source;
     in property <int> index;
+    // The pointer is on the artist's name, which is a link.
+    in property <bool> on-artist;
     callback chosen;
     callback menu(length, length);
 
+    mouse-cursor: root.on-artist ? pointer : default;
     property <length> press-x;
     property <length> press-y;
     property <bool> dragged;
@@ -48,6 +51,9 @@ export component RowArea inherits TouchArea {
     clicked => {
         if !root.dragged {
             root.chosen();
+            if root.on-artist {
+                Artists.open(root.source, root.index, root.absolute-position.x + root.mouse-x, root.absolute-position.y + root.mouse-y);
+            }
         }
     }
     moved => {
@@ -527,6 +533,8 @@ export component TextButton inherits Rectangle {
     in property <bool> checkable;
     in property <bool> checked;
     in property <Region> region;
+    // A longer text is cut off.
+    in property <length> longest: 100000px;
     out property <bool> has-focus: fs.has-focus;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
@@ -538,7 +546,7 @@ export component TextButton inherits Rectangle {
 
     height: Theme.button;
     // Slint keeps the place of a hidden item in a layout.
-    width: !self.visible ? 0 : label.preferred-width + 2 * Theme.s3 + (root.has-icon ? Theme.icon + Theme.s1 : 0);
+    width: !self.visible ? 0 : min(root.longest, label.preferred-width + 2 * Theme.s3 + (root.has-icon ? Theme.icon + Theme.s1 : 0));
     border-radius: Theme.button / 2;
     background: root.primary
         ? (ta.pressed ? Theme.text : Theme.accent)
@@ -569,6 +577,7 @@ export component TextButton inherits Rectangle {
             font-size: Theme.font-body;
             font-weight: 700;
             vertical-alignment: center;
+            overflow: elide;
             accessible-role: none;
         }
     }
@@ -608,6 +617,10 @@ export component TextButton inherits Rectangle {
 // Text that opens a page. Slint 1.19 has no link role, so it is a button that looks like a link.
 export component LinkText inherits Rectangle {
     in property <string> text;
+    in property <Region> region: Region.main;
+    in property <color> ink: Theme.accent;
+    in property <length> font-size: Theme.font-subtitle;
+    out property <bool> has-focus: fs.has-focus;
     // What a screen reader hears.
     in property <string> name;
     callback clicked;
@@ -628,8 +641,8 @@ export component LinkText inherits Rectangle {
     label := Text {
         width: parent.width;
         text: root.text;
-        color: Theme.accent;
-        font-size: Theme.font-subtitle;
+        color: root.ink;
+        font-size: root.font-size;
         overflow: elide;
         accessible-role: none;
     }
@@ -637,7 +650,7 @@ export component LinkText inherits Rectangle {
         visible: ta.has-hover;
         y: parent.height - 1px;
         height: 1px;
-        background: Theme.accent;
+        background: root.ink;
     }
 
     ta := TouchArea {
@@ -652,7 +665,7 @@ export component LinkText inherits Rectangle {
         accessible-action-default => { root.clicked(); }
         focus-on-click: false;
         focus-gained => {
-            Input.region = Region.main;
+            Input.region = root.region;
             root.focused();
         }
         key-pressed(e) => {
@@ -668,6 +681,35 @@ export component LinkText inherits Rectangle {
         radius: Theme.radius-small;
         target-width: root.width;
         target-height: root.height;
+    }
+}
+
+// The artist's name in a track row: a click on it opens their page. The row's pointer area gets
+// the click, so dragging and the menu work there as on the rest of the row. The keyboard's way is
+// "Go to artist" in the menu.
+export component ArtistName inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.muted;
+    // There is a page to open.
+    in property <bool> link;
+    // The row's pointer area.
+    in property <bool> row-hovered;
+    in property <length> pointer-x;
+    // The pointer is on the name.
+    out property <bool> over: root.link && root.row-hovered && root.pointer-x >= root.x && root.pointer-x < root.x + label.width;
+
+    horizontal-stretch: 1;
+    min-width: 0;
+    preferred-width: 0;
+    label := Text {
+        x: 0;
+        width: min(self.preferred-width, parent.width);
+        height: parent.height;
+        text: root.text;
+        color: root.over ? Theme.accent : root.ink;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
 }
 
@@ -765,7 +807,8 @@ export component TabItem inherits Rectangle {
     callback key(KeyEvent) -> EventResult;
 
     height: Theme.button;
-    width: label.preferred-width + 2 * Theme.s2;
+    // Slint keeps the place of a hidden item in a layout.
+    width: self.visible ? label.preferred-width + 2 * Theme.s2 : 0;
     border-radius: Theme.radius-small;
     background: !root.enabled ? transparent : ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
 
@@ -820,15 +863,17 @@ export component TabItem inherits Rectangle {
     }
 }
 
-// The Library's tab bar (docs/design.md section 14): one Tab stop, Left and Right switch tabs.
-// The Artists tab comes with the artist page in milestone 5.
+// The Library's tab bar (docs/design.md section 14), and the side panel's with two tabs: one Tab
+// stop, Left and Right switch tabs.
 export component TabBar inherits Rectangle {
     in property <string> current;
     in property <string> first: "Albums";
-    in property <string> second: "Tracks";
+    in property <string> second: "Artists";
+    // Empty for none.
+    in property <string> third: "Tracks";
     in property <string> label: "Library tabs";
     in property <Region> region: Region.main;
-    out property <bool> has-focus: albums.has-focus || tracks.has-focus;
+    out property <bool> has-focus: one.has-focus || two.has-focus || three.has-focus;
     // `keys`: switched by Left or Right, so focus stays on the tab bar.
     callback switch(string, bool);
 
@@ -838,10 +883,12 @@ export component TabBar inherits Rectangle {
     accessible-label: root.label;
 
     public function focus-it() {
-        if root.current == root.second {
-            tracks.focus-it();
+        if root.current == root.first {
+            one.focus-it();
+        } else if root.current == root.second {
+            two.focus-it();
         } else {
-            albums.focus-it();
+            three.focus-it();
         }
     }
 
@@ -849,15 +896,20 @@ export component TabBar inherits Rectangle {
         if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
             return reject;
         }
-        if e.text == Key.RightArrow && root.current == root.first {
-            root.switch(root.second, true);
+        if e.text == Key.RightArrow {
+            if root.current == root.first {
+                root.switch(root.second, true);
+            } else if root.current == root.second && root.third != "" {
+                root.switch(root.third, true);
+            }
             return accept;
         }
-        if e.text == Key.LeftArrow && root.current == root.second {
-            root.switch(root.first, true);
-            return accept;
-        }
-        if e.text == Key.RightArrow || e.text == Key.LeftArrow {
+        if e.text == Key.LeftArrow {
+            if root.current == root.second {
+                root.switch(root.first, true);
+            } else if root.current != root.first {
+                root.switch(root.second, true);
+            }
             return accept;
         }
         reject
@@ -865,18 +917,26 @@ export component TabBar inherits Rectangle {
 
     row := HorizontalLayout {
         spacing: Theme.s1;
-        albums := TabItem {
+        one := TabItem {
             text: root.first;
             region: root.region;
             current: root.current == root.first;
             clicked => { root.switch(root.first, true); }
             key(e) => { root.key(e) }
         }
-        tracks := TabItem {
+        two := TabItem {
             text: root.second;
             region: root.region;
             current: root.current == root.second;
             clicked => { root.switch(root.second, true); }
+            key(e) => { root.key(e) }
+        }
+        three := TabItem {
+            visible: root.third != "";
+            text: root.third;
+            region: root.region;
+            current: self.visible && root.current == root.third;
+            clicked => { root.switch(root.third, true); }
             key(e) => { root.key(e) }
         }
     }

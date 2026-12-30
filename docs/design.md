@@ -933,7 +933,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 - **Track change:** the view updates and focus stays on the same link, now for the new track.
 - **Nothing playing:** the note-icon tile and "Nothing playing" in muted text.
 - **Lyrics:** nothing in v1; the space is only kept free.
-- **Tab order:** artist, album, Next up, Show queue. Until the artist page (milestone 5) the artist is plain text and the tab order starts at the album. Slint 1.19 has no link role, so "Go to album" is a button that looks like a link.
+- **Tab order:** artist, album, Next up, Show queue. Slint 1.19 has no link role, so "Go to artist" and "Go to album" are buttons that look like links.
 
 ### Playlists and folders (section 8)
 

@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
 import { FocusRing, IconButton, MenuItem, RowArea, Switch, TextButton, Tip } from "widgets.slint";
 import { AlbumCard, GridRow, SortButton, SortItem } from "grid.slint";
 import { Art, SectionHeading } from "search.slint";
@@ -1078,7 +1078,19 @@ export component ArtistPage inherits Rectangle {
                     }
                     first: false;
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step < 0 { track-add.focus-it(); } else if track-album.visible { track-album.focus-it(); } else { track-details.focus-it(); } }
+                    moved(step) => { if step < 0 { track-add.focus-it(); } else if track-artist.visible { track-artist.focus-it(); } else if track-album.visible { track-album.focus-it(); } else { track-details.focus-it(); } }
+                }
+                // Another artist of the track.
+                track-artist := MenuItem {
+                    visible: Artists.known(Source.artist-track, root.menu-item);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        track-menu.close();
+                        Artists.open(Source.artist-track, root.menu-item, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { track-menu.close(); }
+                    moved(step) => { if step > 0 && track-album.visible { track-album.focus-it(); } else if step > 0 { track-details.focus-it(); } else { track-to-playlist.focus-it(); } }
                 }
                 track-album := MenuItem {
                     visible: root.menu-item >= 0 && root.menu-item < root.tracks.length && root.tracks[root.menu-item].album-link;
@@ -1089,7 +1101,7 @@ export component ArtistPage inherits Rectangle {
                     }
                     first: false;
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step > 0 { track-details.focus-it(); } else { track-to-playlist.focus-it(); } }
+                    moved(step) => { if step > 0 { track-details.focus-it(); } else if track-artist.visible { track-artist.focus-it(); } else { track-to-playlist.focus-it(); } }
                 }
                 track-details := MenuItem {
                     text: "Track info";
@@ -1100,7 +1112,7 @@ export component ArtistPage inherits Rectangle {
                     }
                     first: false;
                     cancelled => { track-menu.close(); }
-                    moved(step) => { if step > 0 { track-add.focus-it(); } else if track-album.visible { track-album.focus-it(); } else { track-to-playlist.focus-it(); } }
+                    moved(step) => { if step > 0 { track-add.focus-it(); } else if track-album.visible { track-album.focus-it(); } else if track-artist.visible { track-artist.focus-it(); } else { track-to-playlist.focus-it(); } }
                 }
             }
         }
@@ -1184,7 +1196,19 @@ export component ArtistPage inherits Rectangle {
                     }
                     first: false;
                     cancelled => { card-menu.close(); }
-                    moved(step) => { if step > 0 { card-details.focus-it(); } else { card-add.focus-it(); } }
+                    moved(step) => { if step < 0 { card-add.focus-it(); } else if card-artist.visible { card-artist.focus-it(); } else { card-details.focus-it(); } }
+                }
+                // Another artist's album.
+                card-artist := MenuItem {
+                    visible: Artists.known(Source.artist-card, root.menu-item);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        card-menu.close();
+                        Artists.open(Source.artist-card, root.menu-item, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { card-menu.close(); }
+                    moved(step) => { if step > 0 { card-details.focus-it(); } else { card-to-playlist.focus-it(); } }
                 }
                 card-details := MenuItem {
                     text: "Album info";
@@ -1195,7 +1219,7 @@ export component ArtistPage inherits Rectangle {
                     }
                     first: false;
                     cancelled => { card-menu.close(); }
-                    moved(step) => { if step > 0 { card-play.focus-it(); } else { card-to-playlist.focus-it(); } }
+                    moved(step) => { if step > 0 { card-play.focus-it(); } else if card-artist.visible { card-artist.focus-it(); } else { card-to-playlist.focus-it(); } }
                 }
             }
         }

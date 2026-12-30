@@ -1,8 +1,8 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Input, Region, Source, Adding } from "theme.slint";
+import { Theme, Input, Region, Source, Adding, Artists } from "theme.slint";
 import { FocusRing, MenuItem, TabBar } from "widgets.slint";
 
-// One card: an album, or a playlist or folder with its size as `artist`. `pos` is its place in
+// One card: an album, or an artist, playlist or folder with its size as `artist`. `pos` is its place in
 // the grid's sort order.
 export struct Card {
     pos: int,
@@ -15,6 +15,9 @@ export struct Card {
     art-state: int,
     covers: [image],
     playing: bool,
+    // An artist: a round photo, or the initials.
+    round: bool,
+    initials: string,
 }
 
 export struct GridRow {
@@ -84,9 +87,17 @@ export component AlbumCard inherits Rectangle {
         Rectangle {
             width: 160px;
             height: 160px;
-            border-radius: Theme.radius-card;
-            clip: true;
-            background: Theme.hover;
+            border-radius: root.card.round ? 80px : Theme.radius-card;
+            clip: !root.card.round;
+            // Rust cut the photo round.
+            background: root.card.round && root.card.art-state == 2 ? transparent : Theme.hover;
+            if root.card.round && root.card.art-state != 2: Text {
+                text: root.card.initials;
+                color: Theme.muted;
+                font-size: 52px;
+                font-weight: 700;
+                accessible-role: none;
+            }
             if root.card.art-state == 2: Image {
                 source: root.card.art;
                 width: 160px;
@@ -105,7 +116,7 @@ export component AlbumCard inherits Rectangle {
                     accessible-role: none;
                 }
             }
-            if root.card.art-state == 0 || root.card.art-state == 4: Image {
+            if (root.card.art-state == 0 && !root.card.round) || root.card.art-state == 4: Image {
                 source: root.card.art-state == 4
                     ? @image-url("/usr/share/icons/Adwaita/symbolic/places/folder-symbolic.svg")
                     : @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
@@ -278,13 +289,13 @@ export component SortButton inherits Rectangle {
     }
 }
 
-// The Library's Albums tab (docs/design.md sections 2 and 14). The Artists tab comes in
-// milestone 5. Without `header` it is the search results' Albums tab, under the results' own
-// heading and tabs.
+// The Library's Albums tab, or with `artists` its Artists tab (docs/design.md sections 2 and 14).
+// Without `header` it is that tab of the search results, under the results' own heading and tabs.
 export component AlbumGrid inherits Rectangle {
     in property <bool> header: true;
     // The cards are playlists and folders.
     in property <bool> playlists;
+    in property <bool> artists;
     in property <[GridRow]> rows;
     in property <int> count;
     in property <string> sort: "Artist";
@@ -314,6 +325,9 @@ export component AlbumGrid inherits Rectangle {
     // With `playlists`: the card at this place, and where in the window to ask for the folder.
     callback move-to-folder(int, length, length);
 
+    property <bool> albums: !root.playlists && !root.artists;
+    property <Source> source: root.artists ? (root.header ? Source.library-artist : Source.search-artist)
+        : root.header ? Source.library-card : Source.search-card;
     property <length> card-width: 160px + 2 * Theme.s1;
     property <length> card-height: 256px;
     property <length> gap: Theme.s3;
@@ -465,7 +479,7 @@ export component AlbumGrid inherits Rectangle {
             }
             tabs := TabBar {
                 y: (parent.height - self.height) / 2;
-                current: "Albums";
+                current: root.artists ? "Artists" : "Albums";
                 switch(name, keys) => { root.switch-tab(name, keys); }
                 changed has-focus => {
                     if self.has-focus {
@@ -476,6 +490,7 @@ export component AlbumGrid inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             sort-button := SortButton {
+                visible: root.albums;
                 y: (parent.height - self.height) / 2;
                 sort: root.sort;
                 clicked => {
@@ -522,7 +537,7 @@ export component AlbumGrid inherits Rectangle {
                                 root.card-focused();
                             }
                             key(e) => {
-                                if e.text == "i" && !root.playlists && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                                if e.text == "i" && root.albums && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
                                     root.info(card.pos);
                                     return accept;
                                 }
@@ -586,7 +601,7 @@ export component AlbumGrid inherits Rectangle {
             border-color: Theme.line;
             border-radius: Theme.radius-small;
             accessible-role: AccessibleRole.list;
-            accessible-label: root.playlists ? "Playlist menu" : "Album menu";
+            accessible-label: root.playlists ? "Playlist menu" : root.artists ? "Artist menu" : "Album menu";
             VerticalLayout {
                 padding: Theme.s0;
                 menu-play := MenuItem {
@@ -597,7 +612,7 @@ export component AlbumGrid inherits Rectangle {
                         root.play(root.menu-pos);
                     }
                     cancelled => { card-menu.close(); }
-                    moved(step) => { if step > 0 { menu-shuffle.focus-it(); } else if root.playlists { menu-playlist.focus-it(); } else { menu-info.focus-it(); } }
+                    moved(step) => { if step > 0 { menu-shuffle.focus-it(); } else if root.albums { menu-info.focus-it(); } else { menu-playlist.focus-it(); } }
                 }
                 menu-shuffle := MenuItem {
                     text: "Shuffle";
@@ -622,7 +637,7 @@ export component AlbumGrid inherits Rectangle {
                 menu-playlist := MenuItem {
                     text: root.playlists ? "Move to folder" : "Add to playlist";
                     first: false;
-                    moved(step) => { if step < 0 { menu-add.focus-it(); } else if root.playlists { menu-play.focus-it(); } else { menu-info.focus-it(); } }
+                    moved(step) => { if step < 0 { menu-add.focus-it(); } else if menu-artist.visible { menu-artist.focus-it(); } else if root.albums { menu-info.focus-it(); } else { menu-play.focus-it(); } }
                     activated => {
                         card-menu.close();
                         let x = root.absolute-position.x + root.menu-x;
@@ -630,17 +645,28 @@ export component AlbumGrid inherits Rectangle {
                         if root.playlists {
                             root.move-to-folder(root.menu-pos, x, y);
                         } else {
-                            Adding.pick(root.header ? Source.library-card : Source.search-card, root.menu-pos, x, y);
+                            Adding.pick(root.source, root.menu-pos, x, y);
                         }
                     }
                     cancelled => { card-menu.close(); }
                 }
+                menu-artist := MenuItem {
+                    visible: root.albums && Artists.known(root.source, root.menu-pos);
+                    text: "Go to artist";
+                    first: false;
+                    activated => {
+                        card-menu.close();
+                        Artists.open(root.source, root.menu-pos, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+                    }
+                    cancelled => { card-menu.close(); }
+                    moved(step) => { if step > 0 { menu-info.focus-it(); } else { menu-playlist.focus-it(); } }
+                }
                 menu-info := MenuItem {
-                    visible: !root.playlists;
+                    visible: root.albums;
                     text: "Album info";
                     key: "Ctrl+I";
                     first: false;
-                    moved(step) => { if step > 0 { menu-play.focus-it(); } else { menu-playlist.focus-it(); } }
+                    moved(step) => { if step > 0 { menu-play.focus-it(); } else if menu-artist.visible { menu-artist.focus-it(); } else { menu-playlist.focus-it(); } }
                     activated => {
                         card-menu.close();
                         root.info(root.menu-pos);

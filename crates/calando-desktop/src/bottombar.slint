@@ -1,5 +1,5 @@
-import { Theme, Input, Region } from "theme.slint";
-import { FocusRing, IconButton, Tip, TextButton } from "widgets.slint";
+import { Theme, Input, Region, Source, Artists } from "theme.slint";
+import { FocusRing, IconButton, LinkText, Tip, TextButton } from "widgets.slint";
 
 export global Format {
     // "1:23"
@@ -20,6 +20,7 @@ component Bar inherits Rectangle {
     out property <float> drag-value;
     out property <bool> hovered: ta.has-hover && root.enabled;
     out property <length> pointer-x: ta.mouse-x;
+    out property <bool> has-focus: fs.has-focus;
     callback moved(float);
     callback released(float);
     callback key(KeyEvent) -> EventResult;
@@ -102,6 +103,7 @@ component SeekBar inherits HorizontalLayout {
     in property <float> position;
     in property <float> length;
     in property <bool> enabled;
+    out property <bool> has-focus: bar.has-focus;
     callback seek(float);
 
     property <float> shown: bar.dragging ? bar.drag-value : root.position;
@@ -177,6 +179,14 @@ component TrackInfo inherits Rectangle {
     in property <string> title;
     in property <string> artist;
     in property <string> album;
+    // They have a page to open.
+    in property <bool> artist-link;
+    in property <bool> album-link;
+    callback open-album;
+    // A hidden link can still say it has focus just before Slint takes it away.
+    out property <bool> has-focus: (artist-button.has-focus && root.artist-shown) || (album-button.has-focus && root.album-shown);
+    out property <bool> artist-shown: root.has-track && root.artist-link && root.artist != "";
+    out property <bool> album-shown: root.has-track && root.album-link && root.album != "";
 
     property <string> by: root.artist == "" ? "" : " by " + root.artist;
     property <string> from: root.album == "" ? "" : ", from " + root.album;
@@ -212,6 +222,13 @@ component TrackInfo inherits Rectangle {
                 height: 24px;
                 accessible-role: none;
             }
+            // Skipped by Tab and screen readers: the album link does the same.
+            TouchArea {
+                enabled: root.has-track && root.album-link;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { root.open-album(); }
+                pointer-event(e) => { Input.pointer(e); }
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -224,12 +241,37 @@ component TrackInfo inherits Rectangle {
                 overflow: elide;
                 accessible-role: none;
             }
-            if root.has-track: Text {
-                text: root.second-line;
-                color: Theme.muted;
-                font-size: Theme.font-small;
-                overflow: elide;
-                accessible-role: none;
+            HorizontalLayout {
+                visible: root.has-track;
+                height: self.visible ? self.preferred-height : 0;
+                artist-button := LinkText {
+                    visible: root.artist-shown;
+                    text: root.artist;
+                    name: "Go to artist " + root.artist;
+                    region: Region.player;
+                    ink: Theme.muted;
+                    font-size: Theme.font-small;
+                    clicked => { Artists.open(Source.playing, 0, self.absolute-position.x, self.absolute-position.y); }
+                }
+                // What is no link: the dash, and names without a page.
+                Text {
+                    text: (root.artist-shown ? "" : root.artist) + (root.artist != "" && root.album != "" ? " - " : "")
+                        + (root.album-shown ? "" : root.album);
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                album-button := LinkText {
+                    visible: root.album-shown;
+                    text: root.album;
+                    name: "Go to album " + root.album;
+                    region: Region.player;
+                    ink: Theme.muted;
+                    font-size: Theme.font-small;
+                    clicked => { root.open-album(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
         }
     }
@@ -257,6 +299,9 @@ export component BottomBar inherits Rectangle {
     in property <int> volume: 100;
     in property <bool> muted;
     in property <string> panel-tab;
+    in property <bool> artist-link;
+    in property <bool> album-link;
+    callback open-album;
     callback previous;
     callback play-pause;
     callback next;
@@ -275,6 +320,28 @@ export component BottomBar inherits Rectangle {
         }
     }
 
+    property <bool> others-focused: shuffle-button.has-focus || previous-button.has-focus || play.has-focus || next-button.has-focus
+        || repeat-button.has-focus || seek-bar.has-focus || now-button.has-focus || queue-button.has-focus || mute-button.has-focus || volume-bar.has-focus;
+
+    // A link went while the list it opened was asking: the list keeps the focus until it closes.
+    property <bool> link-lost;
+    property <bool> picking: Input.picking;
+    changed picking => {
+        if !root.picking && root.link-lost {
+            root.link-lost = false;
+            root.link-hidden(false);
+        }
+    }
+
+    // Slint drops the focus of a hidden item, which leaves every key dead.
+    function link-hidden(shown: bool) {
+        if !shown && root.picking {
+            root.link-lost = true;
+        } else if !shown && !info.has-focus && !root.others-focused && Input.region == Region.player && !Input.modal {
+            root.focus-start();
+        }
+    }
+
     height: Theme.bottombar-height;
     background: Theme.raised-bg;
     accessible-role: region;
@@ -289,8 +356,13 @@ export component BottomBar inherits Rectangle {
         padding-right: Theme.s3;
         spacing: Theme.s4;
 
-        TrackInfo {
+        info := TrackInfo {
             width: 28%;
+            artist-link: root.artist-link;
+            album-link: root.album-link;
+            open-album => { root.open-album(); }
+            changed artist-shown => { root.link-hidden(self.artist-shown); }
+            changed album-shown => { root.link-hidden(self.album-shown); }
             has-track: root.has-track;
             art: root.art;
             has-art: root.has-art;
@@ -316,7 +388,7 @@ export component BottomBar inherits Rectangle {
                     region: Region.player;
                     clicked => { root.toggle-shuffle(); }
                 }
-                IconButton {
+                previous-button := IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-backward-symbolic.svg");
                     name: "Previous";
@@ -340,7 +412,7 @@ export component BottomBar inherits Rectangle {
                     region: Region.player;
                     clicked => { root.play-pause(); }
                 }
-                IconButton {
+                next-button := IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/media-skip-forward-symbolic.svg");
                     name: "Next";
@@ -349,7 +421,7 @@ export component BottomBar inherits Rectangle {
                     region: Region.player;
                     clicked => { root.next(); }
                 }
-                IconButton {
+                repeat-button := IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: root.repeat == "one"
                         ? @image-url("/usr/share/icons/Adwaita/symbolic/status/media-playlist-repeat-song-symbolic.svg")
@@ -362,7 +434,7 @@ export component BottomBar inherits Rectangle {
                     clicked => { root.cycle-repeat(); }
                 }
             }
-            SeekBar {
+            seek-bar := SeekBar {
                 position: root.position;
                 length: root.length;
                 enabled: root.has-track;
@@ -374,7 +446,7 @@ export component BottomBar inherits Rectangle {
             width: 28%;
             alignment: end;
             spacing: Theme.s1;
-            IconButton {
+            now-button := IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("/usr/share/icons/Adwaita/symbolic/mimetypes/audio-x-generic-symbolic.svg");
                 name: "Now playing";
@@ -383,7 +455,7 @@ export component BottomBar inherits Rectangle {
                 region: Region.player;
                 clicked => { root.show-tab("now-playing"); }
             }
-            IconButton {
+            queue-button := IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-list-symbolic.svg");
                 name: "Queue";
@@ -392,7 +464,7 @@ export component BottomBar inherits Rectangle {
                 region: Region.player;
                 clicked => { root.show-tab("queue"); }
             }
-            IconButton {
+            mute-button := IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: root.muted || root.volume == 0
                     ? @image-url("/usr/share/icons/Adwaita/symbolic/status/audio-volume-muted-symbolic.svg")
@@ -406,7 +478,7 @@ export component BottomBar inherits Rectangle {
                 region: Region.player;
                 clicked => { root.toggle-mute(); }
             }
-            Bar {
+            volume-bar := Bar {
                 y: (parent.height - self.height) / 2;
                 width: 96px;
                 value: root.volume;

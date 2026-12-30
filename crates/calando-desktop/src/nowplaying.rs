@@ -47,6 +47,7 @@ impl NowPlaying {
             info.playing = true;
             info.title = track.title.as_str().into();
             info.artist = artist.as_str().into();
+            info.artist_link = !control::artists_of_track(track).is_empty();
             info.album = match year {
                 Some(year) => format!("{name} - {year}"),
                 None => name.clone(),

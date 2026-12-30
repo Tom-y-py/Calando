@@ -30,14 +30,14 @@ pub use crate::albums::{
 };
 pub use crate::art::{read_big as read_big_art, read_photo};
 pub use crate::artists::{
-    Artist, ArtistPage, ArtistSort, artist, artist_photo, artist_play_list, artist_totals,
-    top_tracks,
+    Artist, ArtistPage, ArtistSort, ListedArtist, artist, artist_photo, artist_play_list,
+    artist_size, artist_totals, artists, artists_of_album, artists_of_track, top_tracks,
 };
 pub use crate::details::{Details, album_format, read as details};
 pub use crate::history::Span;
 pub use crate::playlists::{Entry, Kind, Node};
 pub use crate::search::{
-    AlbumHit, Index as SearchIndex, PlaylistHit, Results as SearchResults, Top, TrackHit,
+    AlbumHit, ArtistHit, Index as SearchIndex, PlaylistHit, Results as SearchResults, Top, TrackHit,
 };
 
 /// `docs/design.md` section 5: the last 10 searches are kept.

@@ -9,7 +9,7 @@ use calando_core::control::{self, Album, Command, Start};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::grid::Grid;
-use crate::{AppWindow, TrackRow, artist};
+use crate::{AppWindow, TrackRow};
 
 /// Big art in the album header (docs/design.md section 11).
 const HEADER_ART: u32 = 220;
@@ -60,7 +60,7 @@ impl AlbumPage {
         self.art_hash = art_hash;
         app.set_album_title(album.title.as_str().into());
         app.set_album_artist(album.artist.as_str().into());
-        app.set_album_artist_link(artist::find(grid, &album.artist).is_some());
+        app.set_album_artist_link(!control::artists_of_album(&album, tracks).is_empty());
         app.set_album_year(album.year.map(|y| y.to_string()).unwrap_or_default().into());
         app.set_album_totals(control::totals(&album, tracks).into());
         let first = album
@@ -149,6 +149,7 @@ impl AlbumPage {
                     .into(),
                 title: track.title.as_str().into(),
                 artist: control::artist_text(track).into(),
+                artist_link: !control::artists_of_track(track).is_empty(),
                 time: time(track.length).into(),
                 spoken_time: spoken_time(track.length).into(),
                 playing: self.current == Some(t),

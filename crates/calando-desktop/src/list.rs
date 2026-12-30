@@ -71,6 +71,7 @@ impl Rows for ListRows {
         Some(ListRow {
             title: track.title.as_str().into(),
             artist: control::artist_text(track).into(),
+            artist_link: !control::artists_of_track(track).is_empty(),
             album: self.lookup.title(t),
             time: time(track.length).into(),
             spoken_time: spoken_time(track.length).into(),

@@ -140,10 +140,12 @@ impl ArtistView {
 
     /// A new track list, with the page on screen or not. False when its artist is gone.
     pub fn refresh(&mut self, app: &AppWindow, grid: &Grid, shown: bool) -> bool {
-        let Some(name) = self.page.as_ref().map(|p| p.name.clone()) else {
+        // Also with no page: the artist cards play by the counts too.
+        self.renumber(grid.tracks());
+        self.tracks = grid.tracks().clone();
+        let Some(name) = self.name() else {
             return false;
         };
-        self.renumber(grid.tracks());
         if !self.show(app, grid, &name) {
             self.page = None;
             self.top.clear();
@@ -237,6 +239,7 @@ impl ArtistView {
                     size: album.artist.clone(),
                     year: album.year.map(|y| y.to_string()).unwrap_or_default(),
                     folder: false,
+                    initials: None,
                     covers: album.art.iter().map(|art| art.hash.clone()).collect(),
                 }
             };
@@ -246,6 +249,10 @@ impl ArtistView {
         app.set_artist_singles_count(self.shelves[1].count());
         app.set_artist_appears_count(self.shelves[2].count());
         app.invoke_artist_cards_changed(false);
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.page.as_ref().map(|p| p.name.clone())
     }
 
     /// The top tracks the page shows, as track numbers.
@@ -429,6 +436,15 @@ impl ArtistView {
             .unwrap_or_default()
     }
 
+    /// The same for any artist, as their page would be when opened.
+    pub fn list_of(&self, grid: &Grid, name: &str) -> Option<Vec<usize>> {
+        let page = control::artist(grid.albums(), grid.tracks(), name, self.choices.sort)?;
+        let top = self.counts.as_ref().map(|c| control::top_tracks(&page, c));
+        let mut top = top.unwrap_or_default();
+        top.truncate(SHORT_LIST);
+        Some(control::artist_play_list(&page, &top, self.choices.in_order, None).0)
+    }
+
     /// Play: Pause while this artist plays, Resume when paused on them, else from the start.
     fn play_pause(&self, app: &AppWindow) -> Option<Command> {
         if app.get_artist_has_current() {
@@ -471,14 +487,14 @@ impl ArtistView {
 }
 
 /// The first letters of the first two words.
-fn initials(name: &str) -> String {
+pub fn initials(name: &str) -> String {
     let first = |word: &str| word.chars().find(|c| c.is_alphanumeric());
     let letters = name.split_whitespace().filter_map(first).take(2);
     letters.flat_map(char::to_uppercase).collect()
 }
 
 /// Cuts a square picture round: Slint's software renderer clips to rectangles only.
-fn round(mut pixels: Vec<u8>, size: u32) -> Vec<u8> {
+pub fn round(mut pixels: Vec<u8>, size: u32) -> Vec<u8> {
     let middle = size as f32 / 2.0;
     for (n, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (
@@ -512,14 +528,6 @@ fn choose(core: &CoreHandle, change: impl FnOnce(&mut ArtistPage)) {
 }
 
 pub fn connect(app: &AppWindow, core: &Rc<CoreHandle>) {
-    let w = app.as_weak();
-    app.on_open_album_artist(move || {
-        let app = w.unwrap();
-        let name = app.get_album_artist();
-        if let Some(page) = with_grid(|g| find(g, &name)).flatten() {
-            open(&app, Page::Artist(page.name));
-        }
-    });
     let (c, w) = (core.clone(), app.as_weak());
     app.on_artist_count(move || {
         let span = span_named(&w.unwrap().get_artist_span());
