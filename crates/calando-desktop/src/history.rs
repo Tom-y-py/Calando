@@ -44,7 +44,7 @@ impl<P> History<P> {
 
     /// Drops the visits to pages `keep` says are gone, then any visit to the same page as its
     /// neighbour, so Back and Forward never step from a page to itself.
-    pub fn retain(&mut self, current: &P, keep: impl Fn(&P) -> bool)
+    pub fn retain(&mut self, current: &P, mut keep: impl FnMut(&P) -> bool)
     where
         P: PartialEq,
     {

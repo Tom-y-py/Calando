@@ -95,6 +95,8 @@ pub struct Grid {
     playlist_art: Vec<String>,
     /// The covers of the playlists the search found.
     found_art: Vec<String>,
+    /// The art of the artist page: its top tracks and its cards on screen.
+    artist_art: Vec<String>,
 }
 
 impl Grid {
@@ -121,6 +123,7 @@ impl Grid {
             now_art: Vec::new(),
             playlist_art: Vec::new(),
             found_art: Vec::new(),
+            artist_art: Vec::new(),
         }
     }
 
@@ -303,6 +306,7 @@ impl Grid {
             .chain(&self.now_art)
             .chain(&self.playlist_art)
             .chain(&self.found_art)
+            .chain(&self.artist_art)
             .chain(&self.library.on_screen)
             .chain(&self.search.on_screen)
             .cloned()
@@ -343,6 +347,12 @@ impl Grid {
     /// The search page shows these covers of playlists: they are wanted as if on screen.
     pub fn set_found_art(&mut self, hashes: Vec<String>) {
         self.found_art = hashes;
+        self.want();
+    }
+
+    /// The artist page shows this art: it is wanted as if on screen.
+    pub fn set_artist_art(&mut self, hashes: Vec<String>) {
+        self.artist_art = hashes;
         self.want();
     }
 
@@ -453,7 +463,13 @@ impl Grid {
     }
 
     pub fn album_of(&self, track: usize) -> Option<&Album> {
-        self.albums.get(*self.lookup.of_track.get(track)?)
+        self.albums.get(self.album_place(track)?)
+    }
+
+    /// The place in `albums` of the album this track is on.
+    pub fn album_place(&self, track: usize) -> Option<usize> {
+        let place = *self.lookup.of_track.get(track)?;
+        (place != usize::MAX).then_some(place)
     }
 
     pub fn lookup(&self) -> Rc<AlbumLookup> {

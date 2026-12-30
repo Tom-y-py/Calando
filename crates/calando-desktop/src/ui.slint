@@ -3,6 +3,7 @@ import { BottomBar, StatusStrip } from "bottombar.slint";
 import { IconButton, MenuButton, MenuItem, SearchField, SidebarItem, Tip } from "widgets.slint";
 import { AlbumGrid, Card, GridRow } from "grid.slint";
 import { AlbumPage, TrackRow } from "album.slint";
+import { ArtistPage, TopRow } from "artist.slint";
 import { TrackList, ListRow } from "tracks.slint";
 import { InfoDialog, ConfirmDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
@@ -14,7 +15,7 @@ import { Picker, PickRow } from "picker.slint";
 import { SidePanel, QueueRow } from "queue.slint";
 import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup }
+export { Input, Region, Source, Adding, Card, GridRow, TrackRow, TopRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -24,7 +25,7 @@ export component AppWindow inherits Window {
     // The selected card, -1 while the sort button has the grid's focus, -2 the tab bar.
     out property <int> grid-focus: grid.focus-item;
     out property <length> grid-scroll: grid.scroll;
-    // The page in the main area: "library", "album", "search", "playlist", "folder" or
+    // The page in the main area: "library", "album", "artist", "search", "playlist", "folder" or
     // "problems".
     in-out property <string> page: "library";
     // The Library's tab: "Albums" or "Tracks".
@@ -36,7 +37,9 @@ export component AppWindow inherits Window {
     out property <int> list-selected: tracks.selected;
     out property <length> list-scroll: tracks.scroll;
     in property <string> album-title;
-    in property <string> album-byline;
+    in property <string> album-artist;
+    in property <bool> album-artist-link;
+    in property <string> album-year;
     in property <string> album-totals;
     in property <image> album-art;
     in property <int> album-art-state;
@@ -45,6 +48,27 @@ export component AppWindow inherits Window {
     in property <bool> album-has-current;
     out property <int> album-focus: album.focus-item;
     out property <length> album-scroll: album.scroll;
+    in property <string> artist-name;
+    in property <string> artist-totals;
+    in property <string> artist-initials;
+    in property <image> artist-photo;
+    in property <bool> artist-has-photo;
+    in property <bool> artist-has-plays;
+    in property <[TopRow]> artist-tracks;
+    in property <bool> artist-has-more;
+    in property <bool> artist-expanded;
+    in property <string> artist-span: "This month";
+    in property <bool> artist-in-order;
+    in property <string> artist-sort: "Newest";
+    in property <[GridRow]> artist-albums-rows;
+    in property <int> artist-albums-count;
+    in property <[GridRow]> artist-singles-rows;
+    in property <int> artist-singles-count;
+    in property <[GridRow]> artist-appears-rows;
+    in property <int> artist-appears-count;
+    in property <bool> artist-has-current;
+    out property <int> artist-focus: artist.focus-item;
+    out property <length> artist-scroll: artist.scroll;
     // Focus is in the main area, so a page opened or restored takes it.
     out property <bool> main-focused: Input.region == Region.main;
     in-out property <bool> dialog-open;
@@ -161,6 +185,27 @@ export component AppWindow inherits Window {
     callback album-shuffle;
     callback album-add;
     callback album-info;
+    callback open-album-artist;
+    callback artist-play-pause;
+    callback artist-shuffle;
+    callback artist-add-to-queue;
+    callback artist-toggle-order;
+    callback artist-toggle-expanded;
+    callback artist-set-span(string);
+    callback artist-set-sort(string);
+    callback artist-play-track(int);
+    callback artist-add-track(int);
+    callback artist-track-info(int);
+    callback artist-open-track-album(int);
+    callback artist-open-card(int);
+    callback artist-play-card(int);
+    callback artist-shuffle-card(int);
+    callback artist-add-card(int);
+    callback artist-card-info(int);
+    callback artist-columns-changed(int);
+    callback artist-cards-shown(int, int, int);
+    // Asks the core for the play counts its top tracks are made from.
+    callback artist-count;
     callback play-track(int);
     callback add-track(int);
     callback track-info(int);
@@ -497,6 +542,8 @@ export component AppWindow inherits Window {
         Input.region = Region.main;
         if root.page == "album" {
             album.focus-last();
+        } else if root.page == "artist" {
+            artist.focus-last();
         } else if root.page == "search" {
             results.focus-last();
         } else if root.page == "playlist" {
@@ -524,7 +571,7 @@ export component AppWindow inherits Window {
     public function show-page(page: string, item: int, scroll: length, fresh: bool) {
         // A menu of the page holds focus in the main area's place, and would give it back to the
         // page that goes.
-        let in-menu = playlist.menu-open || folder.menu-open || grid.menu-open || album.menu-open
+        let in-menu = playlist.menu-open || folder.menu-open || grid.menu-open || album.menu-open || artist.menu-open
             || tracks.menu-open || results.menu-open || problems-page.menu-open || (picker.is-open && !root.picker-in-tree);
         let take = (Input.region == Region.main || in-menu) && !root.modal;
         playlist.finish-rename();
@@ -535,6 +582,7 @@ export component AppWindow inherits Window {
         folder.close-menus();
         grid.close-menus();
         album.close-menus();
+        artist.close-menus();
         tracks.close-menus();
         results.close-menus();
         problems-page.close-menus();
@@ -576,6 +624,15 @@ export component AppWindow inherits Window {
             } else {
                 album.restore(item, scroll, take);
             }
+        } else if page == "artist" {
+            if fresh {
+                artist.reset();
+                if take {
+                    artist.focus-start();
+                }
+            } else {
+                artist.restore(item, scroll, take);
+            }
         } else {
             root.library-tab = "Albums";
             grid.restore(item, scroll, take);
@@ -616,6 +673,19 @@ export component AppWindow inherits Window {
     // Rust made the album page's rows again for the same album.
     public function album-rows-changed() {
         album.rows-changed();
+    }
+
+    // `row` is where the focused top track went, or -1.
+    public function artist-tracks-changed(row: int) {
+        artist.tracks-changed(row);
+    }
+
+    public function artist-to-first-cards() {
+        artist.to-first-cards();
+    }
+
+    public function artist-cards-changed(new-width: bool) {
+        artist.cards-changed(new-width);
     }
 
     // Rust made the search results again: `fresh` for new text, else after a rescan.
@@ -696,7 +766,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(e) => {
             Input.keyboard = true;
             // While the menu is open its items get every key, Escape included.
-            if menu.is-open || grid.menu-open || album.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || folder.menu-open || problems-page.menu-open || picker.is-open || new-menu.is-open || tree.menu-open || tree-over.menu-open || root.modal {
+            if menu.is-open || grid.menu-open || album.menu-open || artist.menu-open || tracks.menu-open || results.menu-open || playlist.menu-open || folder.menu-open || problems-page.menu-open || picker.is-open || new-menu.is-open || tree.menu-open || tree-over.menu-open || root.modal {
                 return reject;
             }
             // In a narrow window the panel covers the page like a menu, so Escape in it closes it
@@ -1223,11 +1293,56 @@ export component AppWindow inherits Window {
                         row-of(i) => { root.problem-row(i) }
                         top-of(i) => { root.problem-top(i) }
                     }
+                    artist := ArtistPage {
+                        visible: root.page == "artist";
+                        active: self.visible;
+                        name: root.artist-name;
+                        playing: root.playing;
+                        totals: root.artist-totals;
+                        initials: root.artist-initials;
+                        photo: root.artist-photo;
+                        has-photo: root.artist-has-photo;
+                        has-plays: root.artist-has-plays;
+                        tracks: root.artist-tracks;
+                        has-more: root.artist-has-more;
+                        expanded: root.artist-expanded;
+                        span: root.artist-span;
+                        in-order: root.artist-in-order;
+                        sort: root.artist-sort;
+                        albums-rows: root.artist-albums-rows;
+                        albums-count: root.artist-albums-count;
+                        singles-rows: root.artist-singles-rows;
+                        singles-count: root.artist-singles-count;
+                        appears-rows: root.artist-appears-rows;
+                        appears-count: root.artist-appears-count;
+                        has-current: root.artist-has-current;
+                        play-pause => { root.artist-play-pause(); }
+                        shuffle => { root.artist-shuffle(); }
+                        add-to-queue => { root.artist-add-to-queue(); }
+                        toggle-order => { root.artist-toggle-order(); }
+                        toggle-expanded => { root.artist-toggle-expanded(); }
+                        set-span(name) => { root.artist-set-span(name); }
+                        set-sort(name) => { root.artist-set-sort(name); }
+                        play-track(i) => { root.artist-play-track(i); }
+                        add-track(i) => { root.artist-add-track(i); }
+                        track-info(i) => { root.artist-track-info(i); }
+                        open-track-album(i) => { root.artist-open-track-album(i); }
+                        open-card(i) => { root.artist-open-card(i); }
+                        play-card(i) => { root.artist-play-card(i); }
+                        shuffle-card(i) => { root.artist-shuffle-card(i); }
+                        add-card(i) => { root.artist-add-card(i); }
+                        card-info(i) => { root.artist-card-info(i); }
+                        columns-changed(i) => { root.artist-columns-changed(i); }
+                        cards-shown(section, first, last) => { root.artist-cards-shown(section, first, last); }
+                    }
                     album := AlbumPage {
                         visible: root.page == "album";
                         active: self.visible;
                         title: root.album-title;
-                        byline: root.album-byline;
+                        artist: root.album-artist;
+                        artist-link: root.album-artist-link;
+                        year: root.album-year;
+                        open-artist => { root.open-album-artist(); }
                         totals: root.album-totals;
                         art: root.album-art;
                         art-state: root.album-art-state;

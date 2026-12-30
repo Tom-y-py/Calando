@@ -15,6 +15,8 @@ pub const RESTART_AFTER: Duration = Duration::from_secs(3);
 pub struct Queue {
     pub added: Vec<PathBuf>,
     pub from_name: String,
+    /// The name is an artist's, not that of an album or playlist.
+    pub from_artist: bool,
     pub from: Vec<PathBuf>,
     /// The list track that plays now, or the last one that played while a hand-added track
     /// plays.
@@ -78,6 +80,7 @@ impl Queue {
             return None;
         }
         self.from_name = name;
+        self.from_artist = false;
         self.from = list;
         self.goes_on = false;
         self.after = None;

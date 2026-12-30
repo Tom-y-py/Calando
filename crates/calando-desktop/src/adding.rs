@@ -10,8 +10,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::grid::Cards;
 use crate::{
-    Adding, AppWindow, PickRow, Question, Source, ask, say, with_album, with_grid, with_list,
-    with_playlists, with_search,
+    Adding, AppWindow, PickRow, Question, Source, ask, say, with_album, with_artist, with_grid,
+    with_list, with_playlists, with_search,
 };
 
 /// Lines of the picker that are no playlist or folder.
@@ -181,6 +181,13 @@ fn tracks_from(source: Source, index: i32) -> (String, Vec<PathBuf>) {
             true => None,
             false => a.track_of(row),
         })),
+        Source::Artist => with_artist(|a| a.all()),
+        Source::ArtistTrack => one(with_artist(|a| a.top_track(row))),
+        Source::ArtistCard => with_grid(|g| {
+            let album = with_artist(|a| a.album_at(index))??;
+            Some(g.albums()[album].tracks.clone())
+        })
+        .flatten(),
         Source::ListTrack => one(with_list(|l| l.track_of(row))),
         Source::SearchTrack => one(with_search(|s| s.track_of(row))),
         Source::PlaylistTrack => one(with_playlists(|p| p.entry(row).and_then(|e| e.track))),

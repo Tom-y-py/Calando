@@ -162,11 +162,27 @@ fn decoded(art: &Art) -> Option<image::DynamicImage> {
     if hash(&bytes) != art.hash {
         return None;
     }
+    decode(&bytes)
+}
+
+/// An artist's photo from its file, cut to a square of `size` px, RGBA row by row.
+pub fn read_photo(path: &Path, size: u32) -> Option<Vec<u8>> {
+    let photo = decode(&read_image(path)?)?;
+    let (width, height) = (photo.width(), photo.height());
+    // Cut before it is resized: a long thin image grown to `size` wide would fill the memory.
+    let side = width.min(height);
+    let photo = photo
+        .crop_imm((width - side) / 2, (height - side) / 2, side, side)
+        .resize_exact(size, size, FilterType::Triangle);
+    Some(photo.to_rgba8().into_raw())
+}
+
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_SIDE);
     limits.max_image_height = Some(MAX_IMAGE_SIDE);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
-    let mut reader = ImageReader::new(Cursor::new(&bytes))
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     reader.limits(limits);

@@ -8,6 +8,7 @@ mod albums;
 pub mod art;
 #[cfg(not(feature = "test-internals"))]
 mod art;
+mod artists;
 pub mod config;
 pub mod control;
 mod convert;

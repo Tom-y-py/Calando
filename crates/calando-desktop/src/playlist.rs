@@ -182,6 +182,7 @@ impl Playlists {
                 if folder { "Folder" } else { "Playlist" },
                 self.size(node)
             ),
+            year: String::new(),
             folder,
             covers: self.covers_of(grid, node),
         }

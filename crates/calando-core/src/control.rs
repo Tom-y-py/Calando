@@ -28,7 +28,11 @@ pub use crate::albums::{
     Album, Sort, TrackSort, artist_text, group as albums, key as album_key, length_text, sorted,
     sorted_tracks, totals,
 };
-pub use crate::art::read_big as read_big_art;
+pub use crate::art::{read_big as read_big_art, read_photo};
+pub use crate::artists::{
+    Artist, ArtistPage, ArtistSort, artist, artist_photo, artist_play_list, artist_totals,
+    top_tracks,
+};
 pub use crate::details::{Details, album_format, read as details};
 pub use crate::history::Span;
 pub use crate::playlists::{Entry, Kind, Node};
@@ -60,6 +64,13 @@ pub enum Command {
     /// Plays an album or playlist. After its last track the whole library follows, shuffled,
     /// unless repeat is on.
     PlayAlbum {
+        name: String,
+        tracks: Vec<usize>,
+        start: Start,
+    },
+    /// The same for an artist's tracks, so that the queue does not take a self-titled album for
+    /// its artist.
+    PlayArtist {
         name: String,
         tracks: Vec<usize>,
         start: Start,
@@ -101,6 +112,8 @@ pub enum Command {
     SetVolume(u8),
     /// Silences the sound and keeps the volume, or brings it back.
     SetMute(bool),
+    /// The choices that hold for all artist pages.
+    SetArtistPage(ArtistPage),
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
@@ -193,6 +206,9 @@ pub enum Event {
         volume: u8,
         muted: bool,
     },
+    /// Sent at the start when something other than the defaults was ever chosen, and after every
+    /// change.
+    ArtistPageChanged(ArtistPage),
     Playing,
     Paused,
     Stopped,
@@ -260,6 +276,8 @@ pub struct QueueView {
     /// stay in the queue but are not shown.
     pub next_in_queue_places: Vec<usize>,
     pub next_from_name: String,
+    /// The name is an artist's.
+    pub next_from_artist: bool,
     pub next_from: Vec<usize>,
     /// The same for `next_from`.
     pub next_from_places: Vec<usize>,
@@ -444,6 +462,13 @@ struct Core {
     /// Whether the database holds `tracks`; when it does not, the next scan saves even if
     /// nothing changed on disk.
     stored: bool,
+    /// The tracks whose files the next scan reads even if they have not changed.
+    read_again: HashSet<PathBuf>,
+    artist_page: ArtistPage,
+    /// The choices of the artist pages changed since they were last stored.
+    artist_page_changed: bool,
+    /// A save of them failed and was reported; the next failures are not.
+    artist_page_unsaved: bool,
     hold: Option<ScanHold>,
     /// The running scan, with the flag that stops it.
     scan: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
@@ -537,6 +562,10 @@ impl Core {
             library_problems: Vec::new(),
             problems: Arc::new(Vec::new()),
             stored: true,
+            read_again: HashSet::new(),
+            artist_page: ArtistPage::default(),
+            artist_page_changed: false,
+            artist_page_unsaved: false,
             hold,
             scan: None,
             scanning: false,
@@ -616,6 +645,7 @@ impl Core {
                         self.save_queue();
                     }
                     self.store_volume();
+                    self.store_artist_page();
                     self.store_recent_searches();
                     if let Some((stop, scan)) = self.scan.take() {
                         stop.store(true, Ordering::Relaxed);
@@ -644,6 +674,11 @@ impl Core {
                     self.send(Event::TrackListChanged(self.tracks.clone()));
                 }
                 self.ignored = stored.ignored;
+                self.read_again = stored.read_again;
+                if let Some(page) = stored.artist_page {
+                    self.artist_page = page;
+                    self.send(Event::ArtistPageChanged(page));
+                }
                 self.library_problems = problems::find(&self.tracks, &stored.found);
                 self.found = stored.found;
                 self.history = stored.history;
@@ -694,6 +729,20 @@ impl Core {
             Ok(()) => (self.volume_changed, self.volume_unsaved) = (false, false),
             Err(message) => {
                 if !std::mem::replace(&mut self.volume_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
+            }
+        }
+    }
+
+    fn store_artist_page(&mut self) {
+        if !self.stored || !self.artist_page_changed {
+            return;
+        }
+        match self.database.save_artist_page(self.artist_page) {
+            Ok(()) => (self.artist_page_changed, self.artist_page_unsaved) = (false, false),
+            Err(message) => {
+                if !std::mem::replace(&mut self.artist_page_unsaved, true) {
                     self.send(Event::Error(message));
                 }
             }
@@ -899,6 +948,7 @@ impl Core {
             next_in_queue,
             next_in_queue_places,
             next_from_name: self.queue.from_name.clone(),
+            next_from_artist: self.queue.from_artist,
             next_from,
             next_from_places,
             next_up: self.queue.next_up().and_then(|p| self.number_of(p)),
@@ -932,6 +982,7 @@ impl Core {
             return;
         }
         self.store_volume();
+        self.store_artist_page();
         self.store_recent_searches();
         let lists = (&self.queue.added, &self.queue.from, &self.queue.places);
         let changed = self
@@ -1000,17 +1051,12 @@ impl Core {
                 name,
                 tracks,
                 start,
-            } => {
-                let first = match start {
-                    Start::At(first) => first,
-                    Start::Whole | Start::Shuffled => 0,
-                };
-                if let Some(list) = self.list(&name, &tracks, first)
-                    && let Some(path) = self.queue.start_album(name, list, start)
-                {
-                    self.play(&path);
-                }
-            }
+            } => self.play_whole(name, &tracks, start, false),
+            Command::PlayArtist {
+                name,
+                tracks,
+                start,
+            } => self.play_whole(name, &tracks, start, true),
             Command::Pause => {
                 self.resume_when_back = false;
                 if self.state == State::Playing {
@@ -1127,6 +1173,13 @@ impl Core {
                 self.volume = volume.min(100);
                 self.volume_changed = true;
                 self.apply_volume();
+            }
+            Command::SetArtistPage(page) => {
+                if page != self.artist_page {
+                    self.artist_page = page;
+                    self.artist_page_changed = true;
+                    self.send(Event::ArtistPageChanged(page));
+                }
             }
             Command::SetMute(muted) => {
                 self.muted = muted;
@@ -1371,6 +1424,7 @@ impl Core {
         self.scanning = true;
         let stop = Arc::new(AtomicBool::new(false));
         let stored = self.stored;
+        let read_again = self.read_again.clone();
         let newer_database = self.newer_database;
         let (folders, known, known_found, database, art_cache, input, events, hold) = (
             self.music_folders.clone(),
@@ -1403,9 +1457,18 @@ impl Core {
                     sent_partial = true;
                     let _ = input.send(Input::Partial(tracks));
                 };
+                // A track without a stamp is read again.
+                let mut read_from = known.clone();
+                if !read_again.is_empty() {
+                    for track in Arc::make_mut(&mut read_from) {
+                        if read_again.contains(&track.path) {
+                            track.stamp = None;
+                        }
+                    }
+                }
                 let Some(library) = scan::rescan(
                     &folders,
-                    &known,
+                    &read_from,
                     &known_found.encodings,
                     PARTIAL_EVERY,
                     progress,
@@ -1434,7 +1497,7 @@ impl Core {
                     ))
                 } else if newer_database {
                     Ok(())
-                } else if changed || found != known_found || !stored {
+                } else if changed || found != known_found || !stored || !read_again.is_empty() {
                     database.save(&library.tracks, &found).map(|first_seen| {
                         for (track, first_seen) in library.tracks.iter_mut().zip(first_seen) {
                             track.first_seen_ms = Some(first_seen);
@@ -1491,8 +1554,22 @@ impl Core {
         self.scan = Some((stop, thread));
     }
 
+    fn play_whole(&mut self, name: String, tracks: &[usize], start: Start, artist: bool) {
+        let first = match start {
+            Start::At(first) => first,
+            Start::Whole | Start::Shuffled => 0,
+        };
+        if let Some(list) = self.list(&name, tracks, first)
+            && let Some(path) = self.queue.start_album(name, list, start)
+        {
+            self.queue.from_artist = artist;
+            self.play(&path);
+        }
+    }
+
     /// The scan still runs until its thumbnails are made: a scan asked for meanwhile waits.
     fn scanned(&mut self, library: Library, problems: Vec<Problem>, send_list: bool) {
+        self.read_again.clear();
         let failed = library.failed.len();
         self.found = Found {
             failed: library.failed,

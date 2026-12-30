@@ -8,6 +8,7 @@ use rusqlite::{
     params_from_iter,
 };
 
+use crate::artists::{ArtistPage, ArtistSort};
 use crate::control::Repeat;
 use crate::history::{self, Play, Played, Span};
 use crate::playlists::{self, Node, Refused};
@@ -158,6 +159,20 @@ pub const SCHEMA: &[&str] = &[
     CREATE INDEX plays_by_track ON plays (track_id);
     ALTER TABLE queue_state ADD COLUMN heard_ns INTEGER NOT NULL DEFAULT 0;
 ",
+    // The release type tag, for artist pages. Stored tracks are read again for it, marked by
+    // `read_again` and not by losing their stamps: those tell a moved file from a new one.
+    "
+    ALTER TABLE queue_state ADD COLUMN from_artist INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tracks ADD COLUMN release_type TEXT;
+    ALTER TABLE tracks ADD COLUMN read_again INTEGER NOT NULL DEFAULT 0;
+    UPDATE tracks SET read_again = 1 WHERE position IS NOT NULL;
+    CREATE TABLE artist_page (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        in_order INTEGER NOT NULL,
+        span TEXT NOT NULL,
+        sort TEXT NOT NULL
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -179,6 +194,10 @@ pub(crate) struct Stored {
     /// Newest first.
     pub recent_searches: Vec<String>,
     pub playlists: Vec<Node>,
+    /// The tracks whose files the next scan reads even if they have not changed.
+    pub read_again: HashSet<PathBuf>,
+    /// The choices of the artist pages, if any were made.
+    pub artist_page: Option<ArtistPage>,
     /// Set, with nothing else, when a newer Calando made the database: why it cannot be used.
     pub newer: Option<String>,
 }
@@ -320,6 +339,29 @@ impl Database {
         saved.map_err(|e| {
             format!(
                 "Could not save the volume in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    pub(crate) fn save_artist_page(&self, page: ArtistPage) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            db.execute(
+                "INSERT OR REPLACE INTO artist_page (only_row, in_order, span, sort) VALUES (1, ?, ?, ?)",
+                params![page.in_order, page.span.name(), page.sort.name()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the artist page choices in the library database {}: {e}",
                 self.path.display()
             )
         })
@@ -626,8 +668,30 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
         volume,
         recent_searches,
         playlists: playlists::read(db)?,
+        read_again: db
+            .prepare("SELECT path FROM tracks WHERE read_again AND position IS NOT NULL")?
+            .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
+            .collect::<Result<_, _>>()?,
+        artist_page: read_artist_page(db)?,
         newer: None,
     })
+}
+
+fn read_artist_page(db: &Connection) -> rusqlite::Result<Option<ArtistPage>> {
+    let row = db
+        .query_row("SELECT in_order, span, sort FROM artist_page", [], |row| {
+            Ok((
+                row.get::<_, bool>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .optional()?;
+    Ok(row.map(|(in_order, span, sort)| ArtistPage {
+        in_order,
+        span: Span::from_name(&span).unwrap_or_default(),
+        sort: ArtistSort::from_name(&sort).unwrap_or_default(),
+    }))
 }
 
 const ADDED: &str = "added";
@@ -660,7 +724,7 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> 
     let state = db
         .query_row(
             "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-                    goes_on, heard_ns
+                    goes_on, heard_ns, from_artist
              FROM queue_state",
             [],
             |row| {
@@ -674,16 +738,28 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> 
                     row.get::<_, bool>(6)?,
                     row.get::<_, bool>(7)?,
                     row.get::<_, i64>(8)?,
+                    row.get::<_, bool>(9)?,
                 ))
             },
         )
         .optional()?;
-    let Some((from_name, at, added, playing, position_ns, repeat, shuffle, goes_on, heard_ns)) =
-        state
+    let Some((
+        from_name,
+        at,
+        added,
+        playing,
+        position_ns,
+        repeat,
+        shuffle,
+        goes_on,
+        heard_ns,
+        from_artist,
+    )) = state
     else {
         return Ok((queue, Duration::ZERO, Duration::ZERO));
     };
     queue.from_name = from_name;
+    queue.from_artist = from_artist;
     queue.at = at
         .and_then(|at| usize::try_from(at).ok())
         .filter(|&at| at < queue.from.len());
@@ -735,8 +811,8 @@ fn write_queue(
     t.execute(
         "INSERT OR REPLACE INTO queue_state
          (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-          goes_on, heard_ns)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          goes_on, heard_ns, from_artist)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             queue.from_name,
             queue.at.map(|at| at as i64),
@@ -747,6 +823,7 @@ fn write_queue(
             queue.shuffle,
             queue.goes_on,
             nanos(heard),
+            queue.from_artist,
         ],
     )?;
     t.commit()
@@ -769,7 +846,7 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
         "SELECT id, path, title, album, number, length_ns, album_artist, disc, compilation,
                 modified_ns, size, embedded_art, folder_art_path, folder_art_hash,
                 folder_art_modified_ns, folder_art_size, has_title, year, album_artist_sort,
-                artist_sort, first_seen_ms
+                artist_sort, first_seen_ms, release_type
          FROM tracks WHERE position IS NOT NULL ORDER BY position",
     )?;
     let rows = tracks.query_map([], |row| {
@@ -803,6 +880,7 @@ fn read_tracks(db: &Connection) -> rusqlite::Result<Vec<Track>> {
                 genres: Vec::new(),
                 album_artist_sort: row.get(18)?,
                 artist_sort: row.get(19)?,
+                release_type: row.get(21)?,
                 first_seen_ms: row.get(20)?,
             },
         ))
@@ -832,7 +910,7 @@ const TRACK_COLUMNS: &str = "title = ?2, album = ?3, number = ?4, length_ns = ?5
     album_artist = ?6, disc = ?7, compilation = ?8, modified_ns = ?9, size = ?10, position = ?11,
     embedded_art = ?12, folder_art_path = ?13, folder_art_hash = ?14,
     folder_art_modified_ns = ?15, folder_art_size = ?16, has_title = ?17, year = ?18,
-    album_artist_sort = ?19, artist_sort = ?20";
+    album_artist_sort = ?19, artist_sort = ?20, release_type = ?21, read_again = 0";
 
 /// Stores the list in three passes: tracks still at their path keep their row; a new path
 /// takes over a row whose file is gone when they are the only match for each other (a moved
@@ -907,7 +985,7 @@ fn write_tracks(
             }
         }
         let mut take_over = t.prepare(&format!(
-            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?21 RETURNING id, first_seen_ms"
+            "UPDATE tracks SET path = ?1, {TRACK_COLUMNS} WHERE id = ?22 RETURNING id, first_seen_ms"
         ))?;
         let mut unscanned: HashMap<PathBuf, i64> = t
             .prepare("SELECT path, id FROM tracks WHERE unscanned")?
@@ -952,8 +1030,8 @@ fn write_tracks(
                                  compilation, modified_ns, size, position, embedded_art,
                                  folder_art_path, folder_art_hash, folder_art_modified_ns,
                                  folder_art_size, has_title, year, album_artist_sort,
-                                 artist_sort, first_seen_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 artist_sort, release_type, first_seen_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING id, first_seen_ms",
         )?;
         let mut clear_artists = t.prepare("DELETE FROM track_artists WHERE track_id = ?")?;
@@ -1020,6 +1098,7 @@ fn values(track: &Track, position: usize) -> Vec<Value> {
         track.year.into(),
         track.album_artist_sort.clone().into(),
         track.artist_sort.clone().into(),
+        track.release_type.clone().into(),
     ]
 }
 
@@ -1080,6 +1159,7 @@ mod tests {
             genres: vec!["Rock".to_string(), "Pop".to_string()],
             album_artist_sort: Some("Artist, Album".to_string()),
             artist_sort: Some("One, The".to_string()),
+            release_type: Some("ep; live".to_string()),
             first_seen_ms: None,
         }
     }

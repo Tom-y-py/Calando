@@ -26,11 +26,28 @@ pub fn counts(heard: Duration, length: Duration) -> bool {
 }
 
 /// The time a play count covers. Months and years begin at midnight, local time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Span {
+    #[default]
     Month,
     Year,
     AllTime,
+}
+
+impl Span {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Span::Month => "month",
+            Span::Year => "year",
+            Span::AllTime => "all",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Span::Month, Span::Year, Span::AllTime]
+            .into_iter()
+            .find(|s| s.name() == name)
+    }
 }
 
 /// One playing of the queue's track, from its start until another starts.

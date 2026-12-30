@@ -48,6 +48,8 @@ pub struct Track {
     /// Spec rule 14: the sort tags, used in place of the names when sorting.
     pub album_artist_sort: Option<String>,
     pub artist_sort: Option<String>,
+    /// The release type tag, in lower case, several values joined with "; ": "ep; live".
+    pub release_type: Option<String>,
     /// When a scan first saw the file, in milliseconds since 1970; kept when the file is
     /// retagged or moved. None until the database has stored the track.
     pub first_seen_ms: Option<i64>,
@@ -406,6 +408,7 @@ struct Tags {
     genres: Vec<Text>,
     album_artist_sort: Option<Text>,
     artist_sort: Option<Text>,
+    release_type: Option<String>,
 }
 
 #[derive(Debug)]
@@ -536,6 +539,13 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
         ..Tags::default()
     };
     for frame in tag {
+        if let Frame::UserText(frame) = frame
+            && frame
+                .description
+                .eq_ignore_ascii_case("MusicBrainz Album Type")
+        {
+            tags.release_type = release_type(frame.content.split('\0'));
+        }
         // lofty reads TDRC, and a v2.3 TYER it upgrades, as a timestamp; "0000" gives year 0.
         if let Frame::Timestamp(frame) = frame
             && frame.id().as_str() == "TDRC"
@@ -581,6 +591,16 @@ fn id3v2_tags(tag: &Id3v2Tag) -> Tags {
 fn is_flag(value: &str) -> bool {
     let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// Picard writes several types as several values, other taggers as one text.
+fn release_type<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
+    let types: Vec<String> = values
+        .flat_map(|value| value.split([';', '/']))
+        .map(|kind| kind.trim().to_lowercase())
+        .filter(|kind| !kind.is_empty())
+        .collect();
+    (!types.is_empty()).then(|| types.join("; "))
 }
 
 /// Spec rule 15: "1995" and "2003-05-12" give a year; "0000" and other text do not.
@@ -649,6 +669,7 @@ fn generic_tags(file: &TaggedFile) -> Tags {
             .get_string(ItemKey::TrackArtistSortOrder)
             .filter(|s| !s.is_empty())
             .map(unicode),
+        release_type: release_type(tag.get_strings(ItemKey::MusicBrainzReleaseType)),
     }
 }
 
@@ -718,6 +739,7 @@ fn finish_folder(
                 .as_ref()
                 .map(|s| s.decode(encoding)),
             artist_sort: file.tags.artist_sort.as_ref().map(|s| s.decode(encoding)),
+            release_type: file.tags.release_type,
             first_seen_ms: None,
             path: file.path,
         });

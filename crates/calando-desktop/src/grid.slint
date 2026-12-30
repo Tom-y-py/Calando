@@ -24,6 +24,8 @@ export struct GridRow {
 export component AlbumCard inherits Rectangle {
     in property <Card> card;
     in property <bool> selected;
+    // Drawn as the selected card.
+    in property <bool> marked: root.selected;
     // The grid holds the focus of the main area, so a selected card takes focus when made or
     // selected.
     in property <bool> in-main;
@@ -43,7 +45,7 @@ export component AlbumCard inherits Rectangle {
     width: 160px + 2 * Theme.s1;
     height: 256px;
     border-radius: Theme.radius-card;
-    background: root.hovered ? Theme.hover : root.selected ? Theme.selected : transparent;
+    background: root.hovered ? Theme.hover : root.marked ? Theme.selected : transparent;
 
     changed request => {
         if root.selected {
@@ -209,7 +211,7 @@ export component AlbumCard inherits Rectangle {
     }
 }
 
-component SortItem inherits MenuItem {
+export component SortItem inherits MenuItem {
     in property <string> name;
     in property <string> current;
     callback chosen;
@@ -218,11 +220,16 @@ component SortItem inherits MenuItem {
     activated => { root.chosen(); }
 }
 
-component SortButton inherits Rectangle {
+export component SortButton inherits Rectangle {
     in property <string> sort;
+    in property <string> label: "Sort: " + root.sort;
+    // What a screen reader hears.
+    in property <string> name: "Sort by: " + root.sort;
     callback clicked;
+    callback focused;
+    // Keys the button does not take itself.
+    callback key(KeyEvent) -> EventResult;
     out property <bool> has-focus: fs.has-focus;
-    property <string> label: "Sort: " + root.sort;
 
     height: Theme.button;
     width: text.preferred-width + 2 * Theme.s2;
@@ -248,16 +255,19 @@ component SortButton inherits Rectangle {
 
     fs := FocusScope {
         accessible-role: button;
-        accessible-label: "Sort by: " + root.sort;
+        accessible-label: root.name;
         accessible-action-default => { root.clicked(); }
         focus-on-click: false;
-        focus-gained => { Input.region = Region.main; }
+        focus-gained => {
+            Input.region = Region.main;
+            root.focused();
+        }
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
                 root.clicked();
                 return accept;
             }
-            reject
+            root.key(e)
         }
     }
 

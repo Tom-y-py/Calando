@@ -306,7 +306,7 @@ pub fn totals(album: &Album, tracks: &[Track]) -> String {
 }
 
 /// Album titles sort with case and accents ignored; unlike artists, "The" counts.
-fn title_key(title: &str) -> String {
+pub(crate) fn title_key(title: &str) -> String {
     title
         .trim()
         .to_lowercase()
@@ -396,7 +396,7 @@ pub(crate) fn fold_case(text: &str) -> String {
 }
 
 /// The spelling most tracks use; the first one seen on a tie.
-fn most_common(spellings: &[String]) -> String {
+pub(crate) fn most_common(spellings: &[String]) -> String {
     let count = |s: &String| spellings.iter().filter(|t| *t == s).count();
     let mut best = &spellings[0];
     for spelling in spellings {

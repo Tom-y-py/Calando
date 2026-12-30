@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Input, Region, Source, Adding } from "theme.slint";
-import { FocusRing, IconButton, MenuItem, RowArea, TextButton } from "widgets.slint";
+import { FocusRing, IconButton, LinkText, MenuItem, RowArea, TextButton } from "widgets.slint";
 
 // One row of the album page's track list: a track, or a disc header when `disc` is set.
 export struct TrackRow {
@@ -158,8 +158,10 @@ component TrackRowItem inherits Rectangle {
 // The album page (docs/design.md sections 2 and 14).
 export component AlbumPage inherits Rectangle {
     in property <string> title;
-    // "Various artists - 1998"
-    in property <string> byline;
+    in property <string> artist;
+    // The artist has a page of their own.
+    in property <bool> artist-link;
+    in property <string> year;
     in property <string> totals;
     in property <image> art;
     // 0: no art (the note tile), 1: still loading (a plain muted square), 2: shown.
@@ -174,7 +176,7 @@ export component AlbumPage inherits Rectangle {
     // The row in `rows` that is selected; disc headers are never selected.
     in-out property <int> selected: 0;
     // What had the page's focus last: -1 Play, -2 Add to queue, -3 the album menu button,
-    // -4 Shuffle, else `selected`.
+    // -4 Shuffle, -5 the artist link, else `selected`.
     out property <int> focus-item: -1;
     out property <length> scroll: -sv.content-y;
     out property <bool> menu-open: album-menu.is-open || track-menu.is-open || missing-menu.is-open;
@@ -182,6 +184,7 @@ export component AlbumPage inherits Rectangle {
     callback shuffle;
     callback add-to-queue;
     callback album-info;
+    callback open-artist;
     callback play-track(int);
     callback add-track(int);
     callback track-info(int);
@@ -210,6 +213,8 @@ export component AlbumPage inherits Rectangle {
             more-button.focus-it();
         } else if root.focus-item == -4 {
             shuffle-button.focus-it();
+        } else if root.focus-item == -5 && root.artist-link {
+            artist-button.focus-it();
         } else if root.focus-item >= 0 && root.rows.length > 0 {
             root.focus-row(root.focus-item);
         } else {
@@ -430,11 +435,23 @@ export component AlbumPage inherits Rectangle {
                                 }
                             }
                         }
-                        Text {
-                            text: root.byline;
-                            color: Theme.text;
-                            font-size: Theme.font-subtitle;
-                            accessible-role: text;
+                        HorizontalLayout {
+                            alignment: start;
+                            artist-button := LinkText {
+                                visible: root.artist-link;
+                                text: root.artist;
+                                name: "Go to artist " + root.artist;
+                                clicked => { root.open-artist(); }
+                                focused => { root.focus-item = -5; }
+                                key(e) => { root.header-key(e) }
+                            }
+                            Text {
+                                text: (root.artist-link ? "" : root.artist) + (root.year == "" ? "" : " - " + root.year);
+                                color: Theme.text;
+                                font-size: Theme.font-subtitle;
+                                accessible-role: text;
+                                accessible-label: root.artist + (root.year == "" ? "" : " - " + root.year);
+                            }
                         }
                         Text {
                             text: root.totals;

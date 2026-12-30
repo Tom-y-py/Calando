@@ -1,5 +1,6 @@
-//! Cards of playlists and folders (docs/design.md sections 5 and 8), in rows as wide as the main
-//! area allows: what a folder's page holds, and the playlists a search found.
+//! Cards of playlists, folders and an artist's albums (docs/design.md sections 4, 5 and 8), in
+//! rows as wide as the main area allows: what a folder's page holds, the playlists a search
+//! found, and the sections of an artist's page.
 
 use std::rc::Rc;
 
@@ -15,8 +16,10 @@ const FOLDER: i32 = 4;
 pub struct Item {
     pub id: i64,
     pub name: String,
-    /// "Playlist, 42 tracks"
+    /// "Playlist, 42 tracks", or an album's artist
     pub size: String,
+    /// An album's; empty for others.
+    pub year: String,
     pub folder: bool,
     /// Art of four albums, or of one.
     pub covers: Vec<String>,
@@ -123,7 +126,7 @@ impl Shelf {
             pos: pos as i32,
             title: item.name.as_str().into(),
             artist: item.size.as_str().into(),
-            year: "".into(),
+            year: item.year.as_str().into(),
             art,
             art_state,
             covers: ModelRc::from(Rc::new(VecModel::from(covers))),

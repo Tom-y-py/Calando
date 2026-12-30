@@ -605,9 +605,76 @@ export component TextButton inherits Rectangle {
     }
 }
 
+// Text that opens a page. Slint 1.19 has no link role, so it is a button that looks like a link.
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    // What a screen reader hears.
+    in property <string> name;
+    callback clicked;
+    callback focused;
+    // Keys the link does not take itself.
+    callback key(KeyEvent) -> EventResult;
+
+    // Slint keeps the place of a hidden item in a layout.
+    min-width: 0;
+    preferred-width: self.visible ? label.preferred-width : 0;
+    max-width: self.preferred-width;
+    height: label.preferred-height;
+
+    public function focus-it() {
+        fs.focus();
+    }
+
+    label := Text {
+        width: parent.width;
+        text: root.text;
+        color: Theme.accent;
+        font-size: Theme.font-subtitle;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Rectangle {
+        visible: ta.has-hover;
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.accent;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    fs := FocusScope {
+        accessible-role: button;
+        accessible-label: root.name;
+        accessible-action-default => { root.clicked(); }
+        focus-on-click: false;
+        focus-gained => {
+            Input.region = Region.main;
+            root.focused();
+        }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
 // An on/off setting: its name with a switch after it.
 export component Switch inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     in property <bool> checked;
     in property <Region> region;
     callback toggled;
@@ -672,6 +739,10 @@ export component Switch inherits Rectangle {
             }
             root.key(e)
         }
+    }
+
+    if root.tip != "": Tooltip {
+        Tip { text: root.tip; }
     }
 
     if fs.has-focus && Input.keyboard: FocusRing {

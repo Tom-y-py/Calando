@@ -1,6 +1,7 @@
 mod adding;
 mod album;
 mod art;
+mod artist;
 mod files;
 mod grid;
 mod history;
@@ -15,6 +16,7 @@ mod search;
 mod shelf;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,10 +30,11 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
+    export { AppWindow, Input, Source, Adding, Card, GridRow, TrackRow, TopRow, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
+use artist::ArtistView;
 use grid::{Cards, Grid};
 use history::{History, Visit};
 use list::TrackList;
@@ -46,6 +49,8 @@ use search::{Opened, Search};
 enum Page {
     Library(Tab),
     Album(AlbumKey),
+    /// By name.
+    Artist(String),
     /// A playlist or a folder.
     Playlist(i64),
     /// The search results for this text, on this tab.
@@ -103,6 +108,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         p.art_changed(&app, g, hash);
                     }
                 });
+                with_artist(|a| {
+                    for hash in &changed {
+                        a.art_changed(g, hash);
+                    }
+                });
                 with_now(|n| {
                     for hash in &changed {
                         n.art_changed(&app, g, hash);
@@ -113,6 +123,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     GRID.with(|g| *g.borrow_mut() = Some(Grid::new(&app, loader)));
     ALBUM.with(|a| *a.borrow_mut() = Some(AlbumPage::new(&app)));
+    ARTIST.with(|a| *a.borrow_mut() = Some(ArtistView::new(&app, config.music_folders.clone())));
     LIST.with(|l| *l.borrow_mut() = Some(TrackList::new(&app)));
     SEARCH.with(|s| *s.borrow_mut() = Some(Search::new(&app)));
     QUEUE.with(|q| *q.borrow_mut() = Some(QueuePanel::new(&app)));
@@ -126,6 +137,7 @@ fn main() -> Result<(), slint::PlatformError> {
     playlist_callbacks(&app, &core);
     files::callbacks(&app, &core);
     adding::connect(&app, &core);
+    artist::connect(&app, &core);
     problems::connect(&app, &core);
 
     let c = core.clone();
@@ -362,6 +374,7 @@ const MALLOC_ARENAS: libc::c_int = 2;
 thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
     static ALBUM: RefCell<Option<AlbumPage>> = const { RefCell::new(None) };
+    static ARTIST: RefCell<Option<ArtistView>> = const { RefCell::new(None) };
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Option<QueuePanel>> = const { RefCell::new(None) };
@@ -375,6 +388,10 @@ thread_local! {
 struct Nav {
     history: History<Page>,
     page: Page,
+}
+
+fn with_artist<R>(f: impl FnOnce(&mut ArtistView) -> R) -> Option<R> {
+    ARTIST.with(|a| a.borrow_mut().as_mut().map(f))
 }
 
 fn with_grid<R>(f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
@@ -982,6 +999,7 @@ fn leaving(app: &AppWindow) -> Visit<Page> {
     let (focus, scroll) = match page {
         Page::Library(tab) => tab_state(app, tab),
         Page::Album(_) => (app.get_album_focus(), app.get_album_scroll()),
+        Page::Artist(_) => (app.get_artist_focus(), app.get_artist_scroll()),
         Page::Search(..) => (app.get_search_focus(), app.get_search_scroll()),
         Page::Playlist(_) if app.get_page() == "folder" => {
             (app.get_folder_focus(), app.get_folder_scroll())
@@ -1013,6 +1031,11 @@ fn open(app: &AppWindow, page: Page) {
     {
         return;
     }
+    if let Page::Artist(name) = &page
+        && with_grid(|g| artist::find(g, name)).flatten().is_none()
+    {
+        return;
+    }
     if let Page::Playlist(id) = page
         && with_playlists(|p| p.has(id)) != Some(true)
     {
@@ -1023,7 +1046,11 @@ fn open(app: &AppWindow, page: Page) {
     let (focus, scroll) = match page {
         // The Library's tabs keep their own focus item and scroll position.
         Page::Library(tab) => tab_state(app, tab),
-        Page::Album(_) | Page::Search(..) | Page::Playlist(_) | Page::Problems(..) => (0, 0.0),
+        Page::Album(_)
+        | Page::Artist(_)
+        | Page::Search(..)
+        | Page::Playlist(_)
+        | Page::Problems(..) => (0, 0.0),
     };
     arrive(
         app,
@@ -1036,7 +1063,7 @@ fn open(app: &AppWindow, page: Page) {
     );
 }
 
-/// Shows the page of a visit. An album or playlist no longer in the library shows the Library
+/// Shows the page of a visit. An album, artist or playlist no longer in the library shows the Library
 /// instead.
 fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
     let mut to = to;
@@ -1047,6 +1074,11 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         if shown.is_none() {
             to = library_visit(app);
         }
+    }
+    if let Page::Artist(name) = &to.page
+        && with_grid(|g| with_artist(|a| a.open(app, g, name))).flatten() != Some(true)
+    {
+        to = library_visit(app);
     }
     if let Page::Playlist(id) = to.page
         && with_grid(|g| with_playlists(|p| p.show(app, g, id))).flatten() != Some(true)
@@ -1081,6 +1113,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
                     "tracks"
                 }
                 Page::Album(_) => "album",
+                Page::Artist(_) => "artist",
                 Page::Playlist(id) if with_playlists(|p| p.is_folder(*id)) == Some(true) => {
                     "folder"
                 }
@@ -1259,15 +1292,27 @@ fn refresh_album_page(app: &AppWindow) {
     }
 }
 
-/// Visits to albums and playlists that are gone go from the history.
+/// The same for an artist's page.
+fn refresh_artist_page(app: &AppWindow) {
+    let shown = NAV.with(|n| matches!(n.borrow().page, Page::Artist(_)));
+    let found = with_grid(|g| with_artist(|a| a.refresh(app, g, shown))).flatten();
+    if shown && found != Some(true) {
+        arrive(app, library_visit(app), false);
+    }
+}
+
+/// Visits to albums, artists and playlists that are gone go from the history.
 fn prune_history(app: &AppWindow) {
     with_grid(|g| {
         NAV.with(|n| {
             let mut n = n.borrow_mut();
             let current = n.page.clone();
+            let mut artists = HashMap::new();
             n.history.retain(&current, |p| match p {
                 Page::Library(_) | Page::Search(..) | Page::Problems(..) => true,
                 Page::Album(key) => album::find(g, key).is_some(),
+                Page::Artist(name) => *(artists.entry(name.clone()))
+                    .or_insert_with(|| artist::find(g, name).is_some()),
                 Page::Playlist(id) => with_playlists(|p| p.has(*id)) == Some(true),
             });
             update_history_buttons(app, &n.history);
@@ -1330,10 +1375,12 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                             app.invoke_list_rows_changed(false, select);
                         }
                         with_album(|a| a.set_current(&app, None));
+                        with_grid(|g| with_artist(|a| a.set_current(&app, g, None)));
                         refresh_search(&app);
                         with_playlists(|p| p.set_current(&app, None));
                         refresh_playlist_page(&app);
                         refresh_album_page(&app);
+                        refresh_artist_page(&app);
                         prune_history(&app);
                     })
                 }
@@ -1353,6 +1400,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         with_grid(|g| g.set_playing(&app, Some(number)));
                         with_list(|l| l.set_playing(Some(number)));
                         with_album(|a| a.set_current(&app, Some(number)));
+                        with_grid(|g| with_artist(|a| a.set_current(&app, g, Some(number))));
                         with_playlists(|p| p.set_current(&app, Some(number)));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, Some(number))));
                         if app.get_playing() {
@@ -1368,16 +1416,27 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                 Event::ProblemsChanged(list) => Box::new(move |app| problems::changed(&app, list)),
                 Event::QueueChanged(queue) => Box::new(move |app| {
                     show_queue(&app, &queue, stopped);
-                    with_playlists(|p| p.set_playing_from(&app, &queue.next_from_name));
-                    with_album(|a| a.set_playing_from(&app, &queue.next_from_name));
+                    let (artist, list) = match queue.next_from_artist {
+                        true => (queue.next_from_name.as_str(), ""),
+                        false => ("", queue.next_from_name.as_str()),
+                    };
+                    with_playlists(|p| p.set_playing_from(&app, list));
+                    with_album(|a| a.set_playing_from(&app, list));
+                    with_artist(|a| a.set_playing_from(&app, artist));
                     show_queue_panel(&app, Some(queue), Some(stopped));
                 }),
                 Event::HistoryChanged(played) => Box::new(move |app| {
                     with_queue(|q| q.set_history(played));
                     show_queue_panel(&app, None, None);
                 }),
-                // Nothing asks for counts before Home and the artist page.
-                Event::PlaysCounted(..) => continue,
+                Event::PlaysCounted(span, counts) => Box::new(move |app| {
+                    with_grid(|g| with_artist(|a| a.counted(&app, g, span, counts)));
+                    artist::want_art(&app);
+                }),
+                Event::ArtistPageChanged(choices) => Box::new(move |app| {
+                    with_grid(|g| with_artist(|a| a.set_choices(&app, g, choices)));
+                    artist::want_art(&app);
+                }),
                 Event::VolumeChanged { volume, muted } => Box::new(move |app| {
                     app.set_volume(volume.into());
                     app.set_muted(muted);
@@ -1437,6 +1496,7 @@ fn forward_events(events: Receiver<Event>, window: Weak<AppWindow>) {
                         app.set_current(-1);
                         with_grid(|g| g.set_playing(&app, None));
                         with_album(|a| a.set_current(&app, None));
+                        with_grid(|g| with_artist(|a| a.set_current(&app, g, None)));
                         with_playlists(|p| p.set_current(&app, None));
                         with_list(|l| l.set_playing(None));
                         with_grid(|g| with_search(|s| s.set_playing(&app, g, None)));

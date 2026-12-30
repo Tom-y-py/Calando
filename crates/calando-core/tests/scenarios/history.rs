@@ -101,7 +101,7 @@ fn shown(world: &mut Calando) -> Vec<String> {
         .collect()
 }
 
-fn titles(text: &str) -> Vec<String> {
+pub(crate) fn titles(text: &str) -> Vec<String> {
     let parts = text.split('"').skip(1).step_by(2);
     parts.map(str::to_string).collect()
 }
@@ -149,11 +149,25 @@ fn history_stays_empty(world: &mut Calando, secs: u64) {
 
 #[then(regex = r"^the play counts for (this month|this year|all time) are (.+)$")]
 fn play_counts(world: &mut Calando, span: String, want: String) {
-    let span = match span.as_str() {
+    let counts = counted(world, span_named(&span));
+    let tracks = &world.core().tracks;
+    let counts: Vec<String> = (counts.iter())
+        .map(|&(n, plays)| format!("\"{}\" {plays}", tracks[n].title))
+        .collect();
+    let want = if want == "empty" { "" } else { &want };
+    assert_eq!(counts.join(", "), want);
+}
+
+pub(crate) fn span_named(name: &str) -> Span {
+    match name {
         "this month" => Span::Month,
         "this year" => Span::Year,
-        _ => Span::AllTime,
-    };
+        "all time" => Span::AllTime,
+        other => panic!("no time span {other:?}"),
+    }
+}
+
+pub(crate) fn counted(world: &mut Calando, span: Span) -> Vec<(usize, usize)> {
     world.core().handle.send(Command::CountPlays(span));
     let event = world.core().wait_for(
         Duration::from_secs(10),
@@ -162,12 +176,7 @@ fn play_counts(world: &mut Calando, span: String, want: String) {
     let Some(Event::PlaysCounted(_, counts)) = event else {
         panic!("no Plays counted event");
     };
-    let tracks = &world.core().tracks;
-    let counts: Vec<String> = (counts.iter())
-        .map(|&(n, plays)| format!("\"{}\" {plays}", tracks[n].title))
-        .collect();
-    let want = if want == "empty" { "" } else { &want };
-    assert_eq!(counts.join(", "), want);
+    counts.to_vec()
 }
 
 #[given(regex = r"^it is (\d+-\d+-\d+ \d+:\d+)$")]
@@ -214,9 +223,12 @@ fn restart_from_version_12(world: &mut Calando) {
     world.restart_core_with(|_| {
         let db = rusqlite::Connection::open(&path).expect("open the database");
         db.execute_batch(
-            "DROP TABLE plays; ALTER TABLE queue_state DROP COLUMN heard_ns;
+            "DROP TABLE artist_page; ALTER TABLE queue_state DROP COLUMN from_artist;
+             ALTER TABLE tracks DROP COLUMN release_type;
+             ALTER TABLE tracks DROP COLUMN read_again;
+             DROP TABLE plays; ALTER TABLE queue_state DROP COLUMN heard_ns;
              PRAGMA user_version = 12;",
         )
-        .expect("take schema step 13 back");
+        .expect("take schema steps 13 and 14 back");
     });
 }

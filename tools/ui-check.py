@@ -20,6 +20,7 @@ buttons 8 and 9 over each region, and a page opened from the sidebar.
 Step 5.7 checks: the Library problems page, in a library of its own (--only problems).
 Lost items: no search leaves an item that screen readers are told of but cannot read, in a
 library of its own (--only lost).
+Step 5.8 checks: the artist page, in a library of its own (--only artist).
 Step 4.8 checks: the search results page (focus kept while typing, the heading and tab
 counts, Enter and Down into the results without playing, one history entry per search, Back
 and Forward onto it and from an opened album with text, tab, focus and scroll, leaving
@@ -3805,6 +3806,503 @@ def run_lost(home, env):
             seed_many_playlists(home / "calando" / "library.db")
 
 
+ANA, BO, CY = "Ana Test", "Bo Other", "Cy Old"
+# Newest first; the release type is a tag of its own.
+ANA_ALBUMS = [("Eight", 2008), ("Seven", 2007), ("Six", 2006), ("Five", 2005), ("Four", 2004),
+              ("Three", 2003), ("Two", 2002), ("One", 2001)]
+
+
+def write_release(music, artist, album, year, titles, album_artist=None, kind=None):
+    for n, (title, track_artist) in enumerate(titles, 1):
+        path = music / (album_artist or artist) / album / f"{n:02} {title}.flac"
+        write_flac(FOLDER / "04 Sweep part 4.flac", path, title, track_artist, album)
+        f = FLAC(path)
+        f["albumartist"] = album_artist or artist
+        f["date"] = str(year)
+        f["tracknumber"] = str(n)
+        if kind:
+            f["RELEASETYPE"] = kind
+        f.save()
+
+
+def make_artists(home, music):
+    shutil.copytree(FOLDER, music)
+    for album, year in ANA_ALBUMS:
+        titles = ["One a", "One b"] if album == "One" else [f"{album} track"]
+        write_release(music, ANA, album, year, [(t, ANA) for t in titles])
+    write_release(music, ANA, "Solo", 2009, [("Solo track", ANA)], kind="single")
+    write_release(music, "", "Mix", 2010, [("Mix by Ana", ANA), ("Mix by Bo", BO)], "Various Artists")
+    write_release(music, BO, "Bo album", 1999, [("Bo track", BO)])
+    write_release(music, CY, "Cy album", 1998, [("Cy track", CY)])
+    write_release(music, CY, CY, 1997, [("Cy again", CY)])
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0xCC4444:s=400x300",
+                    "-frames:v", "1", str(music / ANA / "artist.jpg")], check=True)
+
+
+def seed_plays(database):
+    """Seven of Ana's tracks this month, one of hers and Cy's only years ago, none of Bo's."""
+    db = sqlite3.connect(database)
+    ids = dict(db.execute("SELECT title, id FROM tracks WHERE position IS NOT NULL"))
+    now, years_ago = int(time.time() * 1000), int((time.time() - 800 * 86400) * 1000)
+    month = ["One a", "One b", "Two track", "Three track", "Four track", "Five track", "Six track"]
+    plays = [(t, now) for i, t in enumerate(month) for _ in range(len(month) + 1 - i)]
+    for title, when in plays + [("Mix by Ana", years_ago), ("Cy track", years_ago)]:
+        db.execute("INSERT INTO plays (track_id, played_ms) VALUES (?, ?)", (ids[title], when))
+    db.commit()
+    db.close()
+
+
+def artist_title(app, name):
+    found = find(app, prefix=f"{name}, artist, ")
+    return found.get_name() if found else None
+
+
+def listed(app, name):
+    """The names in this list of the artist page; None when there is no such list."""
+    try:
+        found = find(landmark(app, "Main area"), roles=LIST_ROLES, name=name)
+        return [a.get_name() for a in atspi.find_all(found, roles={"list item"})] if found else None
+    except GLib.Error:
+        return None
+
+
+def first_words(names):
+    return [n.split(", ")[0] for n in names or []]
+
+
+def top_titles(app):
+    return [n.split(", ")[1] for n in listed(app, "Top tracks") or []]
+
+
+def open_artist(app, album, name):
+    """Through the artist's name on one of their albums' pages."""
+    if not open_album(app, album):
+        return False
+    link = wait_for(lambda: button(app, f"Go to artist {name}"), 3)
+    if link is None:
+        return False
+    atspi.do_action(link, *atspi.OPERATE_ACTIONS)
+    return wait_for(lambda: artist_title(app, name), 3) is not None
+
+
+def main_buttons(app, name):
+    return find(landmark(app, "Main area"), roles=BUTTON | {"toggle button"}, name=name)
+
+
+def to_item(app, prefix):
+    """Tab from the page's Play to an item: only what is on screen can be found otherwise."""
+    focus_region(app, "Main area")
+    keys_until(app, "shift+Tab", lambda n: n in ("Play", "Pause"), 14)
+    return (focus_name(app) or "").startswith(prefix) or keys_until(app, "Tab", lambda n: n.startswith(prefix), 14)
+
+
+def to_top_track(app, n):
+    """Each list keeps its selected item as its Tab stop, so its first is found with Home."""
+    to_item(app, "Top tracks from")
+    for key in ["Tab", "Home"] + ["Down"] * (n - 1):
+        send(app, key)
+    return wait_for(lambda: focus_starts(app, f"{n}, "), 2)
+
+
+def to_first_album(app):
+    to_item(app, "Sort by")
+    for key in ("Tab", "Home"):
+        send(app, key)
+
+
+def walk_albums(app, count):
+    """The names of the cards under Albums, met with Right from the first one."""
+    to_first_album(app)
+    names = [focus_name(app)]
+    for _ in range(count - 1):
+        send(app, "Right")
+        wait_for(lambda: focus_name(app) != names[-1], 2)
+        names.append(focus_name(app))
+    return names
+
+
+def page_action(app, name):
+    if main_buttons(app, name) is None:
+        to_item(app, "")
+    found = wait_for(lambda: main_buttons(app, name), 3)
+    if found is not None:
+        atspi.do_action(found, *atspi.OPERATE_ACTIONS)
+    return found is not None
+
+
+def check_artist_page(app, music):
+    focus_region(app, "Main area")
+    report("the test album's page opens", open_album(app, "One"))
+    focus_becomes(app, "start focus on Play", "Play")
+    send(app, "shift+Tab")
+    focus_becomes(app, "Shift+Tab goes to the artist's name", f"Go to artist {ANA}")
+    send(app, "Return")
+    header = f"{ANA}, artist, 8 albums, 1 single or EP, 11 tracks"
+    report("Enter opens the artist page, with the totals in its name",
+           wait_for(lambda: artist_title(app, ANA) == header, 3), repr(artist_title(app, ANA)))
+    on_page_play(app, "start focus on Play")
+    box = extents(landmark(app, "Main area"))
+    photo = lambda: pixel(box.x + 24 + 110, box.y + 24 + 110)
+    report("the photo shows", wait_for(lambda: all(abs(a - b) < 12 for a, b in zip(photo(), (0xCC, 0x44, 0x44))), 3),
+           str(photo()))
+    want = ["One a", "One b", "Two track", "Three track", "Four track"]
+    report("five top tracks, most played first", wait_for(lambda: top_titles(app) == want, 3), str(top_titles(app)))
+    report("a row reads place, title, album, length",
+           (listed(app, "Top tracks") or [""])[0] == "1, One a, One, 30 seconds", str(listed(app, "Top tracks")))
+    albums = [a for a, _ in ANA_ALBUMS]
+    order = ["Shuffle", "Albums in order", "Artist menu", "Top tracks from: This month",
+             "1, One a, One, 30 seconds", "Show 10 top tracks", "Sort by: Newest", f"Eight, {ANA}, 2008",
+             f"Solo, {ANA}, 2009", "Mix, Various artists, 2010"]
+    seen = []
+    for _ in order:
+        send(app, "Tab")
+        wait_for(lambda: focus_name(app) != (seen[-1] if seen else "Play"), 2)
+        seen.append(focus_name(app))
+    report("Tab order, with one stop for each list", seen == order, str(seen))
+    for want in reversed(order[:-1]):
+        send(app, "shift+Tab")
+        wait_for(lambda: focus_name(app) == want, 2)
+        if focus_name(app) != want:
+            report("and the same back", False, f"{focus_name(app)!r}, not {want!r}")
+            break
+    else:
+        report("and the same back", True)
+
+    names = walk_albums(app, len(albums))
+    report("Albums, newest first", names == [f"{a}, {ANA}, {y}" for a, y in ANA_ALBUMS], str(names))
+    to_item(app, "Show 10 top tracks")
+    send(app, "Return")
+    report("Show 10 shows the rest and keeps focus, as Show 5",
+           wait_for(lambda: focus_name(app) == "Show 5 top tracks" and len(top_titles(app)) == 7, 3),
+           f"{focus_name(app)!r}, {top_titles(app)}")
+    send(app, "Up")
+    focus_becomes(app, "Up goes to the last top track", "7, Six track")
+    send(app, "Down")
+    focus_becomes(app, "Down from it goes on into Albums", "Eight,")
+    send(app, "Up")
+    focus_becomes(app, "Up goes back to the last top track", "7, Six track")
+    send(app, "Home")
+    focus_becomes(app, "Home goes to the first", "1, One a")
+    send(app, "Up")
+    on_page_play(app, "Up from it goes to Play")
+    send(app, "Down")
+    focus_becomes(app, "Down from Play goes to the top tracks", "1, One a")
+    to_item(app, "Eight,")
+    send(app, "End")
+    focus_becomes(app, "End goes to the last album", "One,")
+    send(app, "Down")
+    focus_becomes(app, "Down goes on into Singles and EPs", "Solo,")
+    send(app, "Down")
+    focus_becomes(app, "and into Appears on", "Mix,")
+    send(app, "Down")
+    focus_becomes(app, "Down on the last row stays", "Mix,")
+    send(app, "Return")
+    report("Enter on a card opens the album", wait_for(lambda: album_page(app, "Mix"), 3) is not None)
+    report("Various artists is no link", button(app, "Go to artist Various artists") is None
+           and find(app, name="Various artists - 2010") is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the card", "Mix,")
+    send(app, "Up")
+    send(app, "Up")
+    report("Up goes through the sections, to the last row of Albums",
+           wait_for(lambda: (focus_name(app) or "").split(",")[0] in albums, 2), repr(focus_name(app)))
+
+
+def check_artist_playing(app):
+    page_action(app, "Play")
+    title = "the page's Play starts with the top track"
+    report(title, title_becomes(app, "One a"), repr(playing_title(app)))
+    report("and turns into Pause", wait_for(lambda: main_buttons(app, "Pause"), 3) is not None)
+    report("the playing row says so", wait_for(lambda: "1, One a, One, 30 seconds, playing" in (listed(app, "Top tracks") or []), 3),
+           str(listed(app, "Top tracks")))
+    if side_panel(app) is None:
+        send(app, "F9")
+        wait_for(lambda: side_panel(app) is not None, 2)
+    report("the queue says Next from the artist",
+           wait_for(lambda: from_heading(app) == f"Next from: {ANA}", 3), repr(from_heading(app)))
+    report("with the rest of the artist's tracks", wait_for(lambda: from_count(app) == 10, 3), str(from_count(app)))
+    upcoming = [title_of(r) for r in from_rows(app)][:6]
+    report("the other top tracks first, all seven of the open list", upcoming == ["One b", "Two track", "Three track", "Four track", "Five track", "Six track"], str(upcoming))
+    page_action(app, "Pause")
+    report("Pause pauses", wait_for(lambda: player_button(app, "Play"), 3) is not None)
+
+    to_top_track(app, 2)
+    send(app, "q")
+    queued = lambda: [title_of(r) for r in added_rows(app)]
+    report("Q on a top track queues it", wait_for(lambda: queued() == ["One b"], 3), str(queued()))
+    send(app, "Down")
+    send(app, "Return")
+    report("Enter on the third top track plays it", title_becomes(app, "Two track"), repr(playing_title(app)))
+    report("and keeps what was queued", queued() == ["One b"], str(queued()))
+    want = ["Three track", "Four track", "Five track", "Six track"]
+    report("then goes on with the top tracks after it",
+           wait_for(lambda: [title_of(r) for r in from_rows(app)][:4] == want, 3), str(from_rows(app)[:4]))
+    focus_becomes(app, "focus stays on the row", "3, Two track")
+
+    shuffle_is = lambda state: player_button(app, f"Shuffle, {state}")
+    page_action(app, "Shuffle")
+    report("Shuffle turns shuffle on", wait_for(lambda: shuffle_is("on"), 3))
+    report("and keeps what was queued", queued() == ["One b"], str(queued()))
+    to_item(app, "Solo,")
+    send(app, "shift+Return")
+    report("Shift+Enter on a card plays the album", title_becomes(app, "Solo track"), repr(playing_title(app)))
+    to_top_track(app, 3)
+    send(app, "q")
+    wait_for(queued, 3)
+    atspi.do_action(shuffle_is("off"), *atspi.OPERATE_ACTIONS)
+    report("with shuffle on and a track queued", wait_for(lambda: shuffle_is("on"), 3) and len(queued()) == 1,
+           str(queued()))
+    report("the page's button is Play again", wait_for(lambda: to_item(app, "Play"), 3), repr(focus_name(app)))
+    send(app, "Return")
+    report("Play starts with the top track", title_becomes(app, "One a"), repr(playing_title(app)))
+    report("turns shuffle off and empties Next in queue",
+           wait_for(lambda: shuffle_is("off") and not queued(), 3), str(queued()))
+    page_action(app, "Pause")
+
+
+def pixel(x, y):
+    """The colour at a point of the screen."""
+    shot = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "x11grab", "-video_size", "2x2", "-i",
+                           f"{os.environ['DISPLAY']}+{x},{y}", "-frames:v", "1", "-f", "rawvideo",
+                           "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    return tuple(shot[:3])
+
+
+def check_artist_scroll(app):
+    """A track that ends is counted: the page must stay as it is, and where the user scrolled it.
+    The new order shows when the page is opened again."""
+    to_top_track(app, 7)
+    send(app, "Return")
+    title_becomes(app, "Six track")
+    main = landmark(app, "Main area")
+    for _ in range(12):
+        wheel_over(app, main, 5)
+    xtest.move_pointer(0, 0)
+    away = lambda: main_buttons(app, "Shuffle") is None and main_buttons(app, "Show 5 top tracks") is None
+    report("the page is scrolled away from the top tracks", away())
+    report("the track plays to its end", wait_for(lambda: playing_title(app) not in ("Six track", None), 40),
+           repr(playing_title(app)))
+    pause_now(app)
+    time.sleep(1)
+    report("the page stays where it was", away())
+    send(app, "Up")
+    focus_becomes(app, "and focus on the seventh row", "6, Five track")
+    to_item(app, "Mix,")
+    send(app, "Return")
+    wait_for(lambda: album_page(app, "Mix"), 3)
+    send(app, "alt+Left")
+    focus_becomes(app, "opened again", "Mix,")
+    report("the track is sixth", to_top_track(app, 6) and focus_starts(app, "6, Six track"), repr(focus_name(app)))
+    pause_now(app)
+
+
+def check_artist_menus(app):
+    to_top_track(app, 3)
+    send(app, "Menu")
+    items = lambda name: [a.get_name() for a in atspi.find_all(find(app, name=name), roles={"list item"})]
+    want = ["Add to queue", "Add to playlist", "Go to album", "Track info"]
+    report("a top track's menu", wait_for(lambda: find(app, name="Track menu") is not None and items("Track menu") == want, 2))
+    keys_until(app, "Down", lambda n: n == "Go to album", 4)
+    send(app, "Return")
+    report("Go to album opens it", wait_for(lambda: album_page(app, "Two"), 3) is not None)
+    send(app, "alt+Left")
+    focus_becomes(app, "Back returns to the row", "3, Two track")
+    to_item(app, "Artist menu")
+    send(app, "Return")
+    want = ["Add to queue", "Add to playlist"]
+    report("the artist menu", wait_for(lambda: find(app, roles=LIST_ROLES, name="Artist menu") is not None, 2)
+           and [a.get_name() for a in atspi.find_all(find(app, roles=LIST_ROLES, name="Artist menu"),
+                                                     roles={"list item"})] == want)
+    send(app, "Return")
+    report("adds all the artist's tracks", wait_for(lambda: find(app, prefix="Added 11 tracks to queue"), 3) is not None)
+    to_item(app, "Solo,")
+    send(app, "Menu")
+    want = ["Play", "Shuffle", "Add to queue", "Add to playlist", "Album info"]
+    report("a card's menu", wait_for(lambda: find(app, name="Album menu") is not None and items("Album menu") == want, 2))
+    send(app, "Escape")
+    focus_becomes(app, "Escape returns to the card", "Solo,")
+
+
+def check_self_titled(app):
+    """An album with its artist's name is not the artist."""
+    report("the self-titled album opens", open_album(app, CY))
+    page_action(app, "Play")
+    title_becomes(app, "Cy again")
+    wait_for(lambda: main_buttons(app, "Pause"), 3)
+    page_action(app, f"Go to artist {CY}")
+    wait_for(lambda: artist_title(app, CY), 3)
+    report("while it plays, the artist's button is Play", main_buttons(app, "Play") is not None
+           and main_buttons(app, "Pause") is None)
+
+
+def check_artist_shrinks(app, music):
+    """The list gets shorter than the playing track's number, then the artist goes."""
+    focus_region(app, "Main area")
+    pick_span(app, "All time")
+    to_top_track(app, 1)
+    send(app, "Return")
+    report("a track late in the list plays", title_becomes(app, "Cy track"), repr(playing_title(app)))
+    shutil.rmtree(music / ANA)
+    time.sleep(6)
+    report("albums deleted while it plays: the page stays", artist_title(app, CY) is not None
+           and top_titles(app) == ["Cy track"], str(top_titles(app)))
+    shutil.rmtree(music / CY)
+    report("the artist deleted: the Library shows", wait_for(lambda: card(app, "Bo album"), 10) is not None)
+
+
+def check_artist_order(app):
+    switch = lambda: find(landmark(app, "Main area"), name="Albums in order")
+    to_item(app, "Albums in order")
+    report("Albums in order is off", switch() is not None and not checked(switch()))
+    send(app, "space")
+    report("Space turns it on", wait_for(lambda: checked(switch()), 3))
+    to_item(app, "Sort by")
+    send(app, "Return")
+    keys_until(app, "Down", lambda n: n == "Oldest", 4)
+    send(app, "Return")
+    focus_becomes(app, "Sort Oldest: focus stays on the sort button", "Sort by: Oldest")
+    names = first_words(walk_albums(app, len(ANA_ALBUMS)))
+    report("and turns the albums round", names == [a for a, _ in reversed(ANA_ALBUMS)], str(names))
+    # Something else first, or Play would only go on.
+    to_item(app, "Mix,")
+    send(app, "shift+Return")
+    title_becomes(app, "Mix by Ana")
+    to_item(app, "Play")
+    send(app, "Return")
+    report("in order, Play starts with the first album shown", title_becomes(app, "One a"), repr(playing_title(app)))
+    want = ["One b", "Two track", "Three track", "Four track", "Five track"]
+    report("and goes on album by album", wait_for(lambda: [title_of(r) for r in from_rows(app)][:5] == want, 3),
+           str(from_rows(app)[:5]))
+    page_action(app, "Pause")
+    send(app, "F9")
+
+
+def pick_span(app, name):
+    to_item(app, "Top tracks from")
+    send(app, "Return")
+    keys_until(app, "Down", lambda n: n.replace(", current", "") == name, 4)
+    send(app, "Return")
+    return wait_for(lambda: focus_name(app) == f"Top tracks from: {name}", 3)
+
+
+def check_artist_changes(app, music, window):
+    focus_region(app, "Main area")
+    report("All time is chosen, focus stays", pick_span(app, "All time"), repr(focus_name(app)))
+    report("and brings the track played years ago", wait_for(lambda: top_titles(app)[-1:] == ["Mix by Ana"], 3),
+           str(top_titles(app)))
+    to_top_track(app, 2)
+    write_release(music, ANA, "Nine", 2011, [("Nine track", ANA)])
+    time.sleep(6)
+    focus_becomes(app, "after a rescan focus stays on the top track", "2, One b")
+    to_item(app, "Play")
+    report("and the new album is counted", "9 albums" in (artist_title(app, ANA) or ""), repr(artist_title(app, ANA)))
+    to_first_album(app)
+    send(app, "Right")
+    focus_becomes(app, "on the second album", "Two,")
+    if window is not None:
+        xtest.resize(window, 900, 600)
+        wait_for(lambda: extents(frame(app)).width <= 900, 5)
+        time.sleep(0.5)
+        focus_becomes(app, "a narrow window keeps focus on the card", "Two,")
+        xtest.resize(window, 1280, 800)
+        wait_for(lambda: extents(frame(app)).width >= 1280, 5)
+        time.sleep(0.5)
+        focus_becomes(app, "and a wide one again", "Two,")
+    focus_region(app, "Main area")
+    to_item(app, "Shuffle")
+    row = wait_for(lambda: find(app, roles={"list item"}, prefix="1, One a"), 3)
+    box = extents(row)
+    # The album's name is in the second of the two wide columns.
+    xtest.move_pointer(box.x + int(box.width * 0.59) + 5, box.y + box.height // 2)
+    time.sleep(0.3)
+    if not has(frame(app), Atspi.StateType.ACTIVE):
+        raise NotActive("a click on an album's name")
+    xtest.click_button(1)
+    xtest.move_pointer(0, 0)
+    report("a click on the album's name in a row opens it", wait_for(lambda: album_page(app, "One"), 3) is not None)
+    send(app, "alt+Left")
+    wait_for(lambda: artist_title(app, ANA), 3)
+
+
+def check_other_artists(app, pid):
+    for _ in range(12):
+        if card(app, "Bo album"):
+            break
+        back_to_library(app)
+    report("an artist never played", open_artist(app, "Bo album", BO), repr(artist_title(app, BO)))
+    report("has no Top tracks at all", listed(app, "Top tracks") is None
+           and find(app, prefix="Top tracks from") is None)
+    report("and shows their album", first_words(listed(app, "Albums")) == ["Bo album"], str(listed(app, "Albums")))
+    report("and what they appear on, with no section between", to_item(app, "Bo album,") and (
+        send(app, "Down") or wait_for(lambda: focus_starts(app, "Mix,"), 2)), repr(focus_name(app)))
+    read, lost = atspi.lost_items(pid)
+    report("screen readers can read every item of it", not lost and read > 10, str(lost[:3]))
+    for _ in range(4):
+        if card(app, "Cy album"):
+            break
+        back_to_library(app)
+    report("an artist played only years ago", open_artist(app, "Cy album", CY))
+    report("shows Top tracks for all time", wait_for(lambda: top_titles(app) == ["Cy track"], 3), str(top_titles(app)))
+    focus_region(app, "Main area")
+    report("This month is chosen", pick_span(app, "This month"), repr(focus_name(app)))
+    report("and says there were no plays", wait_for(lambda: find(app, name="No plays this month"), 3) is not None
+           and listed(app, "Top tracks") is None)
+
+
+def check_choices_kept(app):
+    report("the artist page opens after a restart", open_artist(app, "One", ANA))
+    report("the sort is kept", to_item(app, "Sort by: Oldest"), repr(focus_name(app)))
+    to_item(app, "Play")
+    report("the time span is kept", button(app, "Top tracks from: This month") is not None)
+    report("Albums in order is kept", checked(find(landmark(app, "Main area"), name="Albums in order")))
+
+
+def run_artist(home, env):
+    """A fifth Calando, with an artist of each kind."""
+    home = Path(home) / "artist"
+    music = home / "music"
+    (home / "calando").mkdir(parents=True)
+    make_artists(home, music)
+    (home / "calando" / "config.toml").write_text(f'music_folders = ["{music}"]\n')
+    env = dict(env, XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+    for run in ("fill", "check", "again"):
+        proc = subprocess.Popen([str(BINARY)], env=env, cwd=home, preexec_fn=cores_on)
+        try:
+            app = wait_for(lambda: own_app(proc.pid), 10)
+            if app is None or not wait_for(lambda: card(app, "One"), 10):
+                report("Calando started for the artist page checks", False)
+                return
+            wait_for(lambda: has(frame(app), Atspi.StateType.ACTIVE), 5)
+            if run == "check":
+                check_artist_page(app, music)
+                check_artist_playing(app)
+                check_artist_scroll(app)
+                check_artist_menus(app)
+                check_artist_order(app)
+                check_artist_changes(app, music, xtest.window_of(proc.pid))
+                check_other_artists(app, proc.pid)
+            elif run == "again":
+                check_choices_kept(app)
+                for _ in range(3):
+                    if not card(app, CY):
+                        back_to_library(app)
+                check_self_titled(app)
+                check_artist_shrinks(app, music)
+            check_quit(app, proc)
+        except NotActive as e:
+            report(f"Calando's window lost focus before {e}; no key sent", False)
+            return
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+            elif proc.returncode != 0:
+                report("Calando kept running until Ctrl+Q", False, exit_text(proc.returncode))
+                keep_cores(home)
+        if run == "fill":
+            seed_plays(home / "calando" / "library.db")
+
+
 def add_albums(music, home):
     for artist, album, year, colour in EXTRA:
         art = home / f"{colour}.jpg"
@@ -3887,7 +4385,7 @@ def keep_cores(home):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump", action="store_true", help="print the AT-SPI tree after the frame checks")
-    parser.add_argument("--only", choices=["queue", "playlists", "problems", "lost"], help="run only these checks (the full run is the real check)")
+    parser.add_argument("--only", choices=["queue", "playlists", "problems", "lost", "artist"], help="run only these checks (the full run is the real check)")
     args = parser.parse_args()
     if caps_lock_on():
         sys.exit("Caps Lock is on: turn it off, then run the check again.")
@@ -3934,6 +4432,8 @@ def main():
                 run_problems(home, env)
             if args.only in (None, "lost"):
                 run_lost(home, env)
+            if args.only in (None, "artist"):
+                run_artist(home, env)
 
     print("ALL PASS" if atspi.all_passed() else "SOME FAILED")
     sys.exit(0 if atspi.all_passed() else 1)

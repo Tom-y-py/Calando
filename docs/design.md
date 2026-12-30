@@ -787,7 +787,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 - **Missing file:** the row is in muted text, marked "file missing" and cannot be played, as in playlists.
 - **Screen reader, track row:** "2, Don't You (Forget About Me), Simple Minds, 4 minutes 23, playing".
 - **Disc headers** cannot take focus; screen readers read them as text.
-- **Tab order:** Play, Shuffle, Add to queue, `[...]`, then the track list as one stop.
+- **Tab order:** the artist link, Play, Shuffle, Add to queue, `[...]`, then the track list as one stop. Start item: Play.
 - **Album info and Track info:** a small dialog that blocks the page until closed; Close button and Escape, focus returns to what opened it. A "Copy path" button next to the file path, for pasting into Picard.
 - **Long album title:** wraps to two lines, then "...", full text on hover.
 
@@ -825,7 +825,7 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Play and Shuffle**
 
-- **Play** keeps the pass 1 order (top tracks, then the rest shuffled). With shuffle already on it acts as Shuffle, as "Play follows the shuffle setting" on albums. While this artist is playing it turns into Pause.
+- **Play** keeps the pass 1 order (top tracks, then the rest shuffled). It turns shuffle off and empties "Next in queue", as Play on an album does (section 6). While this artist is playing it turns into Pause.
 - **Shuffle** turns shuffle on and plays everything shuffled, as on albums.
 - **Albums in order:** Space or a click flips it (switches keep Space). Screen reader: "Albums in order, off". Tooltip: "Play goes album by album, in the order shown".
 - **In-order Play follows the chosen album sort.** Sorted Oldest, it goes oldest first. Why: "matching the album list" then holds for every sort.
@@ -839,7 +839,9 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 
 **Top tracks**
 
-- **Rows** behave like album track rows, with the album name as a link. Enter plays that track and goes on as Play would; the queue shows "Next from: Miles Davis".
+- **Rows** behave like album track rows, with the album name as a link; the row's menu has "Go to album" for the keyboard. Enter plays that track and goes on as Play would; the queue shows "Next from: Miles Davis".
+- **No plays in the time span** shows "No plays this month" and keeps the time span; an artist never played has no Top tracks part.
+- **The order does not change while the page is on screen.** Plays are counted again when it is opened, as on Home and for the same reason.
 - **Show 10** becomes "Show 5" once open; focus stays on it. Screen reader: "Show 10 top tracks".
 - **Time span:** one choice for all artist pages, separate from Home's, kept with the app state. Why: per artist it would be tedious and easy to forget.
 
