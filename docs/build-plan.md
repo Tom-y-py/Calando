@@ -469,6 +469,9 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Goal:** section 3: quick tiles, Recently played, Recently added, Most played albums and tracks with their time spans, the "Show all" pages, Alt+Home. The folder picker button for an empty library comes with the first start screen in milestone 6; until then the page says where the config file is.
 - **Decided by the owner (2026-12-30):** Recently played shows albums the owner chose: started as an album, or holding a track picked by hand, from a playlist or from search. The shuffled library that follows an album does not count there; its plays still count in Most played. The quick tiles show only albums and playlists that were started.
 - **UI check:** arrows between rows, names, empty states, nothing moving while Home is open.
+- **Core done (2026-12-30), window not started:** `home.rs` (quick tiles, Recently played, Most played albums), schema step 15 (what each play came from, and Home's two time spans), 29 scenarios in `home.feature`. The commands are `FindRecentPlays`, `PlayPlaylist` and `SetHomePage`.
+- **Choices in the core (to confirm):** after a track picked in the Tracks tab or in search, the tracks its list goes on to do not count for Recently played; picking a track in the queue does. A playlist counts as a whole. Artists and folders make no quick tile. Most played albums go by the plays of all their tracks together. Plays from before this version count as chosen and make no tiles.
+- **Caught in review of the scenarios:** one click in the Tracks tab would have filled Recently played with the whole library; two scenarios could not fail.
 
 ### Step 5.11: Measurements and hand check
 
