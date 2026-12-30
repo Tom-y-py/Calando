@@ -21,6 +21,7 @@ mod gain;
 pub mod history;
 #[cfg(not(feature = "test-internals"))]
 mod history;
+mod home;
 
 // Front-ends use only `control` (commands and events) and `config`. The scenario tests and the
 // audio check's example player reach the internals through the `test-internals` feature.

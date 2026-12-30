@@ -12,7 +12,7 @@ use crate::albums;
 use crate::art;
 use crate::config::Config;
 use crate::gain;
-use crate::history::{self, Listening, Play, Played};
+use crate::history::{self, Listening, Origin, Play, Played};
 use crate::library::{Database, Stored, now_ms};
 use crate::m3u;
 use crate::player::{FileProblem, Player, PlayerEvent};
@@ -34,7 +34,8 @@ pub use crate::artists::{
     artist_size, artist_totals, artists, artists_of_album, artists_of_track, top_tracks,
 };
 pub use crate::details::{Details, album_format, read as details};
-pub use crate::history::Span;
+pub use crate::history::{RecentPlays, Span, Started};
+pub use crate::home::{HomePage, QuickTile, most_played_albums, quick_tiles, recent_albums};
 pub use crate::playlists::{Entry, Kind, Node};
 pub use crate::search::{
     AlbumHit, ArtistHit, Index as SearchIndex, PlaylistHit, Results as SearchResults, Top, TrackHit,
@@ -61,9 +62,16 @@ pub enum Command {
         tracks: Vec<usize>,
         start: Option<usize>,
     },
-    /// Plays an album or playlist. After its last track the whole library follows, shuffled,
+    /// Plays an album. After its last track the whole library follows, shuffled,
     /// unless repeat is on.
     PlayAlbum {
+        name: String,
+        tracks: Vec<usize>,
+        start: Start,
+    },
+    /// The same for a playlist, or for what a folder holds, by id.
+    PlayPlaylist {
+        id: i64,
         name: String,
         tracks: Vec<usize>,
         start: Start,
@@ -106,6 +114,8 @@ pub enum Command {
     PlayNow(usize),
     /// Asks how often each track was played.
     CountPlays(Span),
+    /// Asks for the plays Home shows.
+    FindRecentPlays,
     SetRepeat(Repeat),
     SetShuffle(bool),
     /// Percent, 0 to 100; more counts as 100.
@@ -114,6 +124,8 @@ pub enum Command {
     SetMute(bool),
     /// The choices that hold for all artist pages.
     SetArtistPage(ArtistPage),
+    /// The time spans of Home.
+    SetHomePage(HomePage),
     /// Hides this problem for good: it is still listed, marked as ignored.
     Ignore(Problem),
     StopIgnoring(Problem),
@@ -201,6 +213,7 @@ pub enum Event {
     HistoryChanged(Arc<Vec<usize>>),
     /// Each track played in the span and how often, most played first.
     PlaysCounted(Span, Arc<Vec<(usize, usize)>>),
+    RecentPlaysFound(Arc<RecentPlays>),
     /// Sent at the start and after every change.
     VolumeChanged {
         volume: u8,
@@ -209,6 +222,8 @@ pub enum Event {
     /// Sent at the start when something other than the defaults was ever chosen, and after every
     /// change.
     ArtistPageChanged(ArtistPage),
+    /// The same for Home.
+    HomePageChanged(HomePage),
     Playing,
     Paused,
     Stopped,
@@ -469,6 +484,10 @@ struct Core {
     artist_page_changed: bool,
     /// A save of them failed and was reported; the next failures are not.
     artist_page_unsaved: bool,
+    /// The same for Home.
+    home_page: HomePage,
+    home_page_changed: bool,
+    home_page_unsaved: bool,
     hold: Option<ScanHold>,
     /// The running scan, with the flag that stops it.
     scan: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
@@ -564,6 +583,9 @@ impl Core {
             stored: true,
             read_again: HashSet::new(),
             artist_page: ArtistPage::default(),
+            home_page: HomePage::default(),
+            home_page_changed: false,
+            home_page_unsaved: false,
             artist_page_changed: false,
             artist_page_unsaved: false,
             hold,
@@ -646,6 +668,7 @@ impl Core {
                     }
                     self.store_volume();
                     self.store_artist_page();
+                    self.store_home_page();
                     self.store_recent_searches();
                     if let Some((stop, scan)) = self.scan.take() {
                         stop.store(true, Ordering::Relaxed);
@@ -678,6 +701,10 @@ impl Core {
                 if let Some(page) = stored.artist_page {
                     self.artist_page = page;
                     self.send(Event::ArtistPageChanged(page));
+                }
+                if let Some(page) = stored.home_page {
+                    self.home_page = page;
+                    self.send(Event::HomePageChanged(page));
                 }
                 self.library_problems = problems::find(&self.tracks, &stored.found);
                 self.found = stored.found;
@@ -749,6 +776,20 @@ impl Core {
         }
     }
 
+    fn store_home_page(&mut self) {
+        if !self.stored || !self.home_page_changed {
+            return;
+        }
+        match self.database.save_home_page(self.home_page) {
+            Ok(()) => (self.home_page_changed, self.home_page_unsaved) = (false, false),
+            Err(message) => {
+                if !std::mem::replace(&mut self.home_page_unsaved, true) {
+                    self.send(Event::Error(message));
+                }
+            }
+        }
+    }
+
     /// The stored queue comes back with its playing track paused where it was.
     fn restore_queue(&mut self, mut queue: Queue, position: Duration) {
         queue.keep_only(&self.tracks.iter().map(|t| t.path.as_path()).collect());
@@ -788,6 +829,7 @@ impl Core {
     fn start_listening(&mut self, path: PathBuf) {
         self.listening = Listening {
             path,
+            origin: self.queue.origin(),
             ..Listening::default()
         };
     }
@@ -823,6 +865,7 @@ impl Core {
         self.plays.push(Play {
             path,
             row: self.listening.row,
+            origin: self.listening.origin,
             track: self.listening.track.clone(),
             at_ms,
         });
@@ -925,7 +968,7 @@ impl Core {
         if in_album && !self.queue.goes_on {
             let library = self.tracks.iter().map(|t| t.path.clone()).collect();
             let first = self.number_of(&next);
-            self.queue.start(ALBUM_END.to_string(), library, first);
+            self.queue.start_after(library, first);
         }
         Some(next)
     }
@@ -983,6 +1026,7 @@ impl Core {
         }
         self.store_volume();
         self.store_artist_page();
+        self.store_home_page();
         self.store_recent_searches();
         let lists = (&self.queue.added, &self.queue.from, &self.queue.places);
         let changed = self
@@ -1051,12 +1095,18 @@ impl Core {
                 name,
                 tracks,
                 start,
-            } => self.play_whole(name, &tracks, start, false),
+            } => self.play_whole(name, &tracks, start, Origin::Album, false),
+            Command::PlayPlaylist {
+                id,
+                name,
+                tracks,
+                start,
+            } => self.play_whole(name, &tracks, start, Origin::Playlist(id), false),
             Command::PlayArtist {
                 name,
                 tracks,
                 start,
-            } => self.play_whole(name, &tracks, start, true),
+            } => self.play_whole(name, &tracks, start, Origin::Chosen, true),
             Command::Pause => {
                 self.resume_when_back = false;
                 if self.state == State::Playing {
@@ -1160,6 +1210,16 @@ impl Core {
                     Err(message) => self.send(Event::Error(message)),
                 }
             }
+            Command::FindRecentPlays => {
+                let found = match self.newer_database {
+                    true => Ok(RecentPlays::default()),
+                    false => self.database.recent_plays(&self.numbers),
+                };
+                match found {
+                    Ok(recent) => self.send(Event::RecentPlaysFound(Arc::new(recent))),
+                    Err(message) => self.send(Event::Error(message)),
+                }
+            }
             Command::SetRepeat(repeat) => {
                 self.queue.repeat = repeat;
                 self.queue_changed();
@@ -1179,6 +1239,13 @@ impl Core {
                     self.artist_page = page;
                     self.artist_page_changed = true;
                     self.send(Event::ArtistPageChanged(page));
+                }
+            }
+            Command::SetHomePage(page) => {
+                if page != self.home_page {
+                    self.home_page = page;
+                    self.home_page_changed = true;
+                    self.send(Event::HomePageChanged(page));
                 }
             }
             Command::SetMute(muted) => {
@@ -1554,7 +1621,14 @@ impl Core {
         self.scan = Some((stop, thread));
     }
 
-    fn play_whole(&mut self, name: String, tracks: &[usize], start: Start, artist: bool) {
+    fn play_whole(
+        &mut self,
+        name: String,
+        tracks: &[usize],
+        start: Start,
+        origin: Origin,
+        artist: bool,
+    ) {
         let first = match start {
             Start::At(first) => first,
             Start::Whole | Start::Shuffled => 0,
@@ -1563,6 +1637,7 @@ impl Core {
             && let Some(path) = self.queue.start_album(name, list, start)
         {
             self.queue.from_artist = artist;
+            self.queue.from_origin = origin;
             self.play(&path);
         }
     }

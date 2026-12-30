@@ -329,7 +329,11 @@ fn restart_from_version_10(world: &mut Calando) {
     world.restart_core_with(|_| {
         let db = rusqlite::Connection::open(&path).expect("open the database");
         db.execute_batch(
-            "DROP TABLE artist_page; ALTER TABLE queue_state DROP COLUMN from_artist;
+            "DROP TABLE home_page; ALTER TABLE queue_state DROP COLUMN from_origin;
+             ALTER TABLE queue_state DROP COLUMN from_playlist;
+             ALTER TABLE queue_state DROP COLUMN picked;
+             ALTER TABLE plays DROP COLUMN origin; ALTER TABLE plays DROP COLUMN playlist;
+             DROP TABLE artist_page; ALTER TABLE queue_state DROP COLUMN from_artist;
              ALTER TABLE tracks DROP COLUMN release_type;
              ALTER TABLE tracks DROP COLUMN read_again;
              DROP TABLE plays; ALTER TABLE queue_state DROP COLUMN heard_ns;
@@ -337,7 +341,7 @@ fn restart_from_version_10(world: &mut Calando) {
              ALTER TABLE tracks DROP COLUMN unscanned;
              ALTER TABLE queue_state DROP COLUMN goes_on; PRAGMA user_version = 10;",
         )
-        .expect("take schema steps 11 to 14 back");
+        .expect("take schema steps 11 to 15 back");
     });
 }
 

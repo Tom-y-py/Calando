@@ -710,7 +710,8 @@ impl Playlists {
         if self.playing_from == name {
             self.playing = Some(id);
         }
-        Some(Command::PlayAlbum {
+        Some(Command::PlayPlaylist {
+            id,
             name,
             tracks,
             start,

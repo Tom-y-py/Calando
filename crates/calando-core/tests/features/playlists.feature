@@ -351,7 +351,7 @@ Feature: Playlists and folders
       And the scan has finished
       When the core is restarted on its database as schema version 10 left it
       Then a Track list changed event lists 3 tracks
-      And the library database records schema version 14
+      And the library database records schema version 15
       And the list equals the one from before the restart, every field and the order
       When I create the playlist "Road" with "Loud"
       Then the playlist "Road" holds "Loud"

@@ -313,7 +313,7 @@ Feature: Play history
 
     Scenario: A database from before the history gets one
       When the core is restarted on its database as schema version 12 left it
-      Then the library database records schema version 14
+      Then the library database records schema version 15
       When I listen to "Loud" for 3 s
       And I listen to "Neon Rain" for 1 s
       Then the history is "Loud"

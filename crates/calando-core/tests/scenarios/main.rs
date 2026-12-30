@@ -10,6 +10,7 @@ mod config;
 mod errors;
 mod grouping;
 mod history;
+mod home;
 mod library;
 mod m3u;
 mod playback;

@@ -10,7 +10,8 @@ use rusqlite::{
 
 use crate::artists::{ArtistPage, ArtistSort};
 use crate::control::Repeat;
-use crate::history::{self, Play, Played, Span};
+use crate::history::{self, Origin, Play, Played, RecentPlays, Span};
+use crate::home::HomePage;
 use crate::playlists::{self, Node, Refused};
 use crate::problems::{Found, Group, Key};
 use crate::queue::{Playing, Queue};
@@ -173,6 +174,22 @@ pub const SCHEMA: &[&str] = &[
         sort TEXT NOT NULL
     );
 ",
+    // What a play came from; older plays do not say. `playlist` may name one deleted since.
+    // The stored queue's list gets the same: all that is known of an older one is its name.
+    "
+    ALTER TABLE plays ADD COLUMN origin TEXT;
+    ALTER TABLE plays ADD COLUMN playlist INTEGER;
+    ALTER TABLE queue_state ADD COLUMN from_origin TEXT NOT NULL DEFAULT 'chosen';
+    ALTER TABLE queue_state ADD COLUMN from_playlist INTEGER;
+    ALTER TABLE queue_state ADD COLUMN picked INTEGER NOT NULL DEFAULT 0;
+    UPDATE queue_state SET from_origin = 'automatic'
+        WHERE from_name = 'All tracks' AND NOT from_artist AND NOT goes_on;
+    CREATE TABLE home_page (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        albums_span TEXT NOT NULL,
+        tracks_span TEXT NOT NULL
+    );
+",
 ];
 
 /// What the database holds: the track list, what the scanner found that the list cannot
@@ -198,6 +215,8 @@ pub(crate) struct Stored {
     pub read_again: HashSet<PathBuf>,
     /// The choices of the artist pages, if any were made.
     pub artist_page: Option<ArtistPage>,
+    /// The choices of Home, if any were made.
+    pub home_page: Option<HomePage>,
     /// Set, with nothing else, when a newer Calando made the database: why it cannot be used.
     pub newer: Option<String>,
 }
@@ -367,6 +386,29 @@ impl Database {
         })
     }
 
+    pub(crate) fn save_home_page(&self, page: HomePage) -> Result<(), String> {
+        let saved = (|| {
+            if let Some(folder) = self.path.parent() {
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
+            let db = self
+                .open(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                .map_err(Problem::into_message)?;
+            db.execute(
+                "INSERT OR REPLACE INTO home_page (only_row, albums_span, tracks_span) VALUES (1, ?, ?)",
+                params![page.albums.name(), page.tracks.name()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })();
+        saved.map_err(|e| {
+            format!(
+                "Could not save the choices of the Home page in the library database {}: {e}",
+                self.path.display()
+            )
+        })
+    }
+
     /// Replaces the stored recent searches, newest first.
     pub(crate) fn save_recent_searches(&self, searches: &[String]) -> Result<(), String> {
         let saved = (|| {
@@ -467,6 +509,13 @@ impl Database {
 
     pub(crate) fn history(&self) -> Result<Vec<Played>, String> {
         self.read(Vec::new(), history::read)
+    }
+
+    pub(crate) fn recent_plays(
+        &self,
+        numbers: &HashMap<PathBuf, usize>,
+    ) -> Result<RecentPlays, String> {
+        self.read(RecentPlays::default(), |db| history::recent(db, numbers))
     }
 
     pub(crate) fn count_plays(
@@ -673,6 +722,7 @@ fn read_all(db: &Connection) -> rusqlite::Result<Stored> {
             .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
             .collect::<Result<_, _>>()?,
         artist_page: read_artist_page(db)?,
+        home_page: read_home_page(db)?,
         newer: None,
     })
 }
@@ -691,6 +741,20 @@ fn read_artist_page(db: &Connection) -> rusqlite::Result<Option<ArtistPage>> {
         in_order,
         span: Span::from_name(&span).unwrap_or_default(),
         sort: ArtistSort::from_name(&sort).unwrap_or_default(),
+    }))
+}
+
+fn read_home_page(db: &Connection) -> rusqlite::Result<Option<HomePage>> {
+    let row = db
+        .query_row(
+            "SELECT albums_span, tracks_span FROM home_page",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(albums, tracks)| HomePage {
+        albums: Span::from_name(&albums).unwrap_or_default(),
+        tracks: Span::from_name(&tracks).unwrap_or_default(),
     }))
 }
 
@@ -724,7 +788,8 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> 
     let state = db
         .query_row(
             "SELECT from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-                    goes_on, heard_ns, from_artist
+                    goes_on, heard_ns, from_artist, from_origin, from_playlist,
+                    picked
              FROM queue_state",
             [],
             |row| {
@@ -739,6 +804,8 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> 
                     row.get::<_, bool>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, bool>(9)?,
+                    Origin::from_stored(&row.get::<_, String>(10)?, row.get(11)?),
+                    row.get::<_, bool>(12)?,
                 ))
             },
         )
@@ -754,12 +821,16 @@ fn read_queue(db: &Connection) -> rusqlite::Result<(Queue, Duration, Duration)> 
         goes_on,
         heard_ns,
         from_artist,
+        from_origin,
+        picked,
     )) = state
     else {
         return Ok((queue, Duration::ZERO, Duration::ZERO));
     };
     queue.from_name = from_name;
     queue.from_artist = from_artist;
+    queue.from_origin = from_origin;
+    queue.picked = picked;
     queue.at = at
         .and_then(|at| usize::try_from(at).ok())
         .filter(|&at| at < queue.from.len());
@@ -808,11 +879,12 @@ fn write_queue(
         Some(Playing::Added(path)) => Some(path_bytes(path)),
         _ => None,
     };
+    let (origin, playlist) = queue.from_origin.stored();
     t.execute(
         "INSERT OR REPLACE INTO queue_state
          (only_row, from_name, at, playing_added, playing, position_ns, repeat, shuffle,
-          goes_on, heard_ns, from_artist)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          goes_on, heard_ns, from_artist, from_origin, from_playlist, picked)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             queue.from_name,
             queue.at.map(|at| at as i64),
@@ -824,6 +896,9 @@ fn write_queue(
             queue.goes_on,
             nanos(heard),
             queue.from_artist,
+            origin,
+            playlist,
+            queue.picked,
         ],
     )?;
     t.commit()

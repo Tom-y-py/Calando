@@ -83,7 +83,7 @@ fn play_from_history(world: &mut Calando, title: String) {
 }
 
 /// Commands are answered in order: once this volume is, so is everything sent before it.
-fn settle(world: &mut Calando) {
+pub(crate) fn settle(world: &mut Calando) {
     world.history.answers = world.history.answers % 90 + 1;
     let mark = world.history.answers;
     world.core().handle.send(Command::SetVolume(mark));
@@ -223,12 +223,16 @@ fn restart_from_version_12(world: &mut Calando) {
     world.restart_core_with(|_| {
         let db = rusqlite::Connection::open(&path).expect("open the database");
         db.execute_batch(
-            "DROP TABLE artist_page; ALTER TABLE queue_state DROP COLUMN from_artist;
+            "DROP TABLE home_page; ALTER TABLE queue_state DROP COLUMN from_origin;
+             ALTER TABLE queue_state DROP COLUMN from_playlist;
+             ALTER TABLE queue_state DROP COLUMN picked;
+             ALTER TABLE plays DROP COLUMN origin; ALTER TABLE plays DROP COLUMN playlist;
+             DROP TABLE artist_page; ALTER TABLE queue_state DROP COLUMN from_artist;
              ALTER TABLE tracks DROP COLUMN release_type;
              ALTER TABLE tracks DROP COLUMN read_again;
              DROP TABLE plays; ALTER TABLE queue_state DROP COLUMN heard_ns;
              PRAGMA user_version = 12;",
         )
-        .expect("take schema steps 13 and 14 back");
+        .expect("take schema steps 13 to 15 back");
     });
 }

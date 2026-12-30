@@ -114,6 +114,7 @@ pub(crate) struct Calando {
     pub(crate) playlists: crate::playlists::PlaylistTest,
     pub(crate) history: crate::history::HistoryTest,
     pub(crate) artist: crate::artist::ArtistTest,
+    pub(crate) home_page: crate::home::HomeTest,
 }
 
 impl Calando {
@@ -154,6 +155,7 @@ impl Calando {
             playlists: Default::default(),
             history: Default::default(),
             artist: Default::default(),
+            home_page: Default::default(),
         }
     }
 

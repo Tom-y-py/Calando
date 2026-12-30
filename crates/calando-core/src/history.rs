@@ -50,12 +50,66 @@ impl Span {
     }
 }
 
+/// What a play came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// Picked by hand: a track of any list, one added to the queue, or an artist.
+    #[default]
+    Chosen,
+    /// An album that was started.
+    Album,
+    /// A playlist or folder that was started, by id.
+    Playlist(i64),
+    /// Nobody picked it: the shuffled library after an album came to it, or the list of a track
+    /// that was picked, such as the Tracks tab, went on to it.
+    Automatic,
+}
+
+impl Origin {
+    /// Its name in the database, and the playlist.
+    pub(crate) fn stored(self) -> (&'static str, Option<i64>) {
+        match self {
+            Origin::Chosen => ("chosen", None),
+            Origin::Album => ("album", None),
+            Origin::Playlist(id) => ("playlist", Some(id)),
+            Origin::Automatic => ("automatic", None),
+        }
+    }
+
+    pub(crate) fn from_stored(name: &str, playlist: Option<i64>) -> Self {
+        match (name, playlist) {
+            ("album", _) => Origin::Album,
+            ("playlist", Some(id)) => Origin::Playlist(id),
+            ("automatic", _) => Origin::Automatic,
+            _ => Origin::Chosen,
+        }
+    }
+}
+
+/// An album or playlist that was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// The album that holds this track.
+    AlbumOf(usize),
+    /// A playlist or folder, by id. It may be deleted since.
+    Playlist(i64),
+}
+
+/// The plays Home shows, the last first. Tracks are numbers in the track list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentPlays {
+    /// Each track whose play was not automatic.
+    pub chosen: Vec<usize>,
+    pub started: Vec<Started>,
+}
+
 /// One playing of the queue's track, from its start until another starts.
 #[derive(Debug, Default)]
 pub(crate) struct Listening {
     pub path: PathBuf,
     /// The track's database row, once known. A file renamed while it plays keeps it.
     pub row: Option<i64>,
+    pub origin: Origin,
     /// As the track list last had it.
     pub track: Option<Track>,
     /// Heard before the player last opened the file: before a restart or a lost output.
@@ -69,6 +123,7 @@ pub(crate) struct Listening {
 pub(crate) struct Play {
     pub path: PathBuf,
     pub row: Option<i64>,
+    pub origin: Origin,
     pub track: Option<Track>,
     pub at_ms: i64,
 }
@@ -102,9 +157,10 @@ pub(crate) fn add(t: &Transaction, plays: &[Play]) -> rusqlite::Result<()> {
             (None, None) => known_row(t, &play.path)?,
         };
         if let Some(row) = row {
+            let (origin, playlist) = play.origin.stored();
             t.execute(
-                "INSERT INTO plays (track_id, played_ms) VALUES (?, ?)",
-                params![row, play.at_ms],
+                "INSERT INTO plays (track_id, played_ms, origin, playlist) VALUES (?, ?, ?, ?)",
+                params![row, play.at_ms, origin, playlist],
             )?;
         }
     }
@@ -128,6 +184,40 @@ pub(crate) fn read(db: &Connection) -> rusqlite::Result<Vec<Played>> {
         })
     })?
     .collect()
+}
+
+/// Plays without an origin are older than origins: they count as chosen.
+pub(crate) fn recent(
+    db: &Connection,
+    numbers: &HashMap<PathBuf, usize>,
+) -> rusqlite::Result<RecentPlays> {
+    let mut recent = RecentPlays::default();
+    let mut rows = db.prepare(
+        "SELECT t.path, MAX(p.id) AS last FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE p.origin IS NULL OR p.origin <> 'automatic'
+         GROUP BY p.track_id ORDER BY last DESC",
+    )?;
+    let rows = rows.query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?;
+    for path in rows {
+        recent.chosen.extend(numbers.get(&path?));
+    }
+    let mut rows = db.prepare(
+        "SELECT p.playlist, t.path, MAX(p.id) AS last FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE p.origin IN ('album', 'playlist')
+         GROUP BY p.origin, CASE p.origin WHEN 'playlist' THEN p.playlist ELSE p.track_id END
+         ORDER BY last DESC",
+    )?;
+    let rows = rows.query_map([], |row| {
+        Ok((row.get::<_, Option<i64>>(0)?, path_from_bytes(row.get(1)?)))
+    })?;
+    for row in rows {
+        let (playlist, path) = row?;
+        recent.started.extend(match playlist {
+            Some(id) => Some(Started::Playlist(id)),
+            None => numbers.get(&path).map(|&track| Started::AlbumOf(track)),
+        });
+    }
+    Ok(recent)
 }
 
 /// Each track played in the span with its number of plays, most first; with as many, the one

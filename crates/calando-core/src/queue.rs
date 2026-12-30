@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::control::{ALBUM_END, QueuePart, Repeat, Start};
+use crate::history::Origin;
 
 /// Before this much of a track has played, Previous goes back a track; after it, Previous
 /// starts the track again.
@@ -17,6 +18,10 @@ pub struct Queue {
     pub from_name: String,
     /// The name is an artist's, not that of an album or playlist.
     pub from_artist: bool,
+    /// What a play of a list track comes from.
+    pub from_origin: Origin,
+    /// The list track playing was picked by hand; the ones its list goes on to were not.
+    pub picked: bool,
     pub from: Vec<PathBuf>,
     /// The list track that plays now, or the last one that played while a hand-added track
     /// plays.
@@ -81,6 +86,12 @@ impl Queue {
         }
         self.from_name = name;
         self.from_artist = false;
+        // A picked track starts the list it is in, which nobody picked.
+        self.picked = index.is_some();
+        self.from_origin = match self.picked {
+            true => Origin::Automatic,
+            false => Origin::Chosen,
+        };
         self.from = list;
         self.goes_on = false;
         self.after = None;
@@ -99,6 +110,28 @@ impl Queue {
             self.next_round = fastrand::u64(..);
         }
         self.current().map(Path::to_path_buf)
+    }
+
+    /// Plays the library that follows an album, from track `index`.
+    pub fn start_after(
+        &mut self,
+        library: Vec<PathBuf>,
+        index: impl Into<Option<usize>>,
+    ) -> Option<PathBuf> {
+        let first = self.start(ALBUM_END.to_string(), library, index);
+        self.from_origin = Origin::Automatic;
+        self.picked = false;
+        first
+    }
+
+    /// What a play of the playing track comes from.
+    pub fn origin(&self) -> Origin {
+        match self.playing {
+            Some(Playing::FromList) if self.from_origin != Origin::Automatic || !self.picked => {
+                self.from_origin
+            }
+            _ => Origin::Chosen,
+        }
     }
 
     /// Plays an album or playlist, with the library to follow it.
@@ -192,6 +225,7 @@ impl Queue {
         if ended && self.repeat == Repeat::One && self.playing.is_some() {
             return self.current().map(Path::to_path_buf);
         }
+        self.picked = false;
         if !self.added.is_empty() {
             self.playing = Some(Playing::Added(self.added.remove(0)));
         } else if !self.upcoming().is_empty() {
@@ -209,7 +243,7 @@ impl Queue {
         {
             // The core puts the rest of the library behind it.
             self.shuffle = true;
-            return self.start(ALBUM_END.to_string(), vec![after], 0);
+            return self.start_after(vec![after], 0);
         } else {
             if ended {
                 self.playing = None;
@@ -266,6 +300,7 @@ impl Queue {
         if played >= RESTART_AFTER {
             return Some(Previous::Restart);
         }
+        let picked = std::mem::take(&mut self.picked);
         match (playing, self.at) {
             // The hand-added track goes back to the front, so Next undoes Previous.
             (Playing::Added(path), Some(_)) => {
@@ -277,7 +312,10 @@ impl Queue {
             (Playing::FromList, Some(_)) if self.repeat == Repeat::All && !self.shuffle => {
                 self.at = Some(self.from.len() - 1)
             }
-            _ => return Some(Previous::Restart),
+            _ => {
+                self.picked = picked;
+                return Some(Previous::Restart);
+            }
         }
         self.current().map(|p| Previous::Play(p.to_path_buf()))
     }
@@ -351,6 +389,7 @@ impl Queue {
                 let start = self.from.len() - self.upcoming().len();
                 self.at = Some(start + index);
                 self.playing = Some(Playing::FromList);
+                self.picked = true;
             }
             _ => return None,
         }

@@ -1198,12 +1198,12 @@ fn library_visit(app: &AppWindow) -> Visit<Page> {
 
 /// The Shuffle buttons turn shuffle on and leave it on (docs/design.md section 14).
 fn play_shuffled(core: &control::CoreHandle, play: Option<Command>) {
-    if let Some(Command::PlayAlbum { name, tracks, .. }) = play {
-        core.send(Command::PlayAlbum {
-            name,
-            tracks,
-            start: Start::Shuffled,
-        });
+    if let Some(mut command) = play {
+        if let Command::PlayAlbum { start, .. } | Command::PlayPlaylist { start, .. } = &mut command
+        {
+            *start = Start::Shuffled;
+        }
+        core.send(command);
     }
 }
 
@@ -1501,6 +1501,8 @@ fn forward_events(
                     with_grid(|g| with_artist(|a| a.counted(&app, g, span, counts)));
                     artist::want_art(&app);
                 }),
+                // Shown once the window has a Home page.
+                Event::RecentPlaysFound(_) | Event::HomePageChanged(_) => continue,
                 Event::ArtistPageChanged(choices) => Box::new(move |app| {
                     with_grid(|g| with_artist(|a| a.set_choices(&app, g, choices)));
                     artist::want_art(&app);

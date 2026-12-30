@@ -199,7 +199,7 @@ Opens in the main area. Back returns to the grid at the same scroll position.
 ```
 
 - **Quick tiles:** the 6 albums or playlists played last, as small wide tiles, the way Spotify's home starts. One click opens; a play button on hover plays.
-- **Recently played** (decided by the owner, 2026-12-30): albums that were chosen: started as an album, or holding a track picked by hand, from a playlist or from search. The shuffled library that follows an album (section 6) does not count here, or it would fill the row with random albums. Its plays do count in Most played.
+- **Recently played** (decided by the owner, 2026-12-30): albums that were chosen: started as an album, or holding a track picked by hand, from a playlist or from search. Tracks nobody picked do not count here, or they would fill the row with random albums: the shuffled library that follows an album (section 6), and the rest of the list after a track picked in the Tracks tab or in search. Picking a track in the queue does count. All these plays count in Most played.
 - **Rows:** as many cards as fit the width, plus "Show all" for the full list. No sideways scrolling: it is awkward with a mouse wheel.
 - **Most played:** two rows, albums as cards and tracks as a short list (5 tracks). Each has its own time span: this month (default), this year, all time. Counted from the local play history.
 - **Empty states:** with an empty library, one message, "Add a music folder to get started", with a button that opens the folder setting. With music but no plays yet, the played rows are hidden and only Recently added shows.
