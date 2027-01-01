@@ -33,7 +33,7 @@ Steps and order: `docs/build-plan.md`.
 - [x] Core: library from watched folders, tags, database (milestone 2, 2026-12-25)
 - [x] Playback: lossless and compressed files, gapless (milestone 3, 2026-12-26)
 - [x] Album view, search, queue, now playing (milestone 4, 2026-12-28)
-- [ ] Shuffle, playlists, history, Home, artist page, problems view (milestone 5)
+- [x] Shuffle, playlists, history, Home, artist page, problems view (milestone 5, 2027-01-01)
 - [ ] Settings, theme file, key shortcuts you can change
 - [ ] MPRIS (media keys, panel controls)
 

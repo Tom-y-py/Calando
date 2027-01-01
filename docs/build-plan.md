@@ -486,7 +486,7 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Hand check:** the owner, with the keyboard and with Orca, on real music.
 - **Done when:** the milestone's "done when" above is met.
 - **Measured (2027-01-01, `docs/measurements.md`):** 100.6 MB and 2.01% CPU playing with the window idle after every page, down from about 120 MB; the new pages add nothing measurable. Both are just over the target; the owner accepted them on 2027-01-01, and the targets stay. The full UI check passes 947/947 on the invisible screen. Hidden pages keep no rows, the search index and the problem lists go when their page is left, freed memory goes back to the system sooner, and play history no longer reads every play.
-- **Open:** the owner's hand check, which closes the milestone.
+- **Hand check passed (2027-01-01).** The owner asked for one addition: a simpler way to add songs, from the playlist's own page.
 
 ## Milestone 6: Settings, theme file, shortcuts, EQ, sleep timer
 
