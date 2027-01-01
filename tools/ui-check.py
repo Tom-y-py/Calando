@@ -1796,8 +1796,11 @@ def check_messages(app, proc, folder):
         report("focus stays where it was", focus_name(app) == before, repr(focus_name(app)))
         # The new album list replaces every card, and the selected place moves up one card:
         # focus was once lost this way in the track list, which left every key dead.
+        # That card is scrolled away, so the last one moving up a place shows it went: a key sent
+        # earlier moves in the old list.
+        place = extents(card(app, LAST)).x
         (folder / "Delta Ash - Zinc Hours" / "01 Track.flac").unlink()
-        dropped = wait_for(lambda: card(app, "Zinc Hours") is None, 5)
+        dropped = wait_for(lambda: (last := card(app, LAST)) and extents(last).x != place, 5)
         report("the folder watcher's new list drops the deleted album's card", dropped)
         report("focus stays on the same card when the grid gets shorter",
                wait_for(lambda: focus_name(app) == before, 2), repr(focus_name(app)))
