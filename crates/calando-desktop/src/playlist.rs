@@ -136,6 +136,10 @@ impl Playlists {
             .collect()
     }
 
+    pub fn paths(&self, id: i64) -> HashSet<PathBuf> {
+        self.entries(id).iter().map(|e| e.path.clone()).collect()
+    }
+
     /// The paths a playlist does not hold yet.
     pub fn not_in(&self, id: i64, paths: &[PathBuf]) -> Vec<PathBuf> {
         let entries = self.entries(id);

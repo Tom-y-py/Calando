@@ -6,6 +6,7 @@ import { AlbumPage, TrackRow } from "album.slint";
 import { ArtistPage, TopRow } from "artist.slint";
 import { HomePage, AllPage, HomeTile } from "home.slint";
 import { TrackList, ListRow } from "tracks.slint";
+import { AddSongs, Songs, SongRow } from "songs.slint";
 import { InfoDialog, ConfirmDialog, Field } from "dialog.slint";
 import { SearchPage, RecentSearches, SearchRow, TopResult, Piece } from "search.slint";
 import { PlaylistPage, PlaylistRow } from "playlist.slint";
@@ -16,7 +17,7 @@ import { Picker, PickRow } from "picker.slint";
 import { SidePanel, QueueRow } from "queue.slint";
 import { NowPlayingInfo } from "nowplaying.slint";
 
-export { Input, Region, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, HomeTile, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup }
+export { Songs, SongRow, Input, Region, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, HomeTile, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup }
 
 export component AppWindow inherits Window {
     in property <[GridRow]> grid-rows;
@@ -316,6 +317,8 @@ export component AppWindow inherits Window {
     callback playlist-renamed(int, string);
     callback playlist-play-track(int);
     callback playlist-add-track(int);
+    callback playlist-add-songs(int);
+    callback songs-closed;
     callback playlist-track-info(int);
     callback playlist-remove(int);
     callback playlist-move(int, int);
@@ -388,7 +391,7 @@ export component AppWindow inherits Window {
     property <bool> recent-dismissed;
     property <bool> recent-shown: (search.has-focus || recent.has-focus) && search.text == ""
         && root.recent-searches.length > 0 && !root.recent-dismissed && !root.modal;
-    property <bool> modal: root.dialog-open || root.confirm-open;
+    property <bool> modal: root.dialog-open || root.confirm-open || Songs.open;
     changed modal => { Input.modal = root.modal; }
     property <bool> picking: picker.is-open;
     changed picking => { Input.picking = root.picking; }
@@ -590,7 +593,11 @@ export component AppWindow inherits Window {
     function answer(choice: int) {
         root.confirm-open = false;
         Input.modal = root.modal;
-        root.enter(root.confirm-from);
+        if Songs.open {
+            Songs.refocus += 1;
+        } else {
+            root.enter(root.confirm-from);
+        }
         root.answered(choice);
     }
 
@@ -833,6 +840,18 @@ export component AppWindow inherits Window {
     // Rust made the search's album rows again, as for the Library's grid.
     public function search-grid-rows-changed(new-width: bool) {
         results.grid-rows-changed(new-width);
+    }
+
+    public function open-songs() {
+        Songs.open = true;
+        Input.modal = root.modal;
+    }
+
+    public function close-songs() {
+        Songs.open = false;
+        Input.modal = root.modal;
+        root.focus-page();
+        root.songs-closed();
     }
 
     public function close-dialog() {
@@ -1491,6 +1510,7 @@ export component AppWindow inherits Window {
                         play-pause => { root.playlist-play-pause(); }
                         shuffle => { root.playlist-shuffle(); }
                         add-to-queue => { root.add-playlist(root.playlist-id); }
+                        add-songs => { root.playlist-add-songs(root.playlist-id); }
                         rename(id, name) => { root.playlist-renamed(id, name); }
                         delete => { root.delete-playlist(root.playlist-id); }
                         move-to-folder(x, y) => { root.move-to-folder(root.playlist-id, x, y); }
@@ -1883,6 +1903,16 @@ export component AppWindow inherits Window {
             width: min(self.preferred-width, 320px);
             height: self.preferred-height;
             text: tree.has-target ? "Add to " + tree.target-name : Adding.text;
+        }
+
+        // Under the question, which can come over it.
+        if Songs.open: AddSongs {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            init => { self.focus-start(); }
+            close => { root.close-songs(); }
         }
 
         if root.confirm-open: ConfirmDialog {

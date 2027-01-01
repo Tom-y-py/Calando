@@ -135,6 +135,16 @@ impl Search {
         fresh
     }
 
+    /// The tracks found for the "Add songs" window, by number. The index is the one of this page,
+    /// which does not show meanwhile.
+    pub fn songs(&mut self, grid: &Grid, text: &str) -> Vec<usize> {
+        let index = self
+            .index
+            .get_or_insert_with(|| SearchIndex::new(grid.tracks(), grid.albums()));
+        let found = index.search(text, &[]);
+        found.tracks.iter().map(|hit| hit.track).collect()
+    }
+
     fn make(
         &mut self,
         app: &AppWindow,

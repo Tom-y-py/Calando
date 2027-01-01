@@ -239,7 +239,7 @@ fn tracks_from(source: Source, index: i32) -> (String, Vec<PathBuf>) {
 }
 
 /// Adds tracks to a playlist, asking first when it already holds some of them.
-fn add(app: &AppWindow, core: &CoreHandle, playlist: i64, paths: Vec<PathBuf>) {
+pub fn add(app: &AppWindow, core: &CoreHandle, playlist: i64, paths: Vec<PathBuf>) {
     let Some((name, fresh)) = with_playlists(|p| (p.name(playlist), p.not_in(playlist, &paths)))
     else {
         return;

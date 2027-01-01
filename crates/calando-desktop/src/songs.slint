@@ -1,0 +1,364 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Input, Region } from "theme.slint";
+import { FocusRing, SearchField, TextButton } from "widgets.slint";
+
+// One song found, in the "Add songs" window.
+export struct SongRow {
+    title: string,
+    artist: string,
+    album: string,
+    time: string,
+    // "Added" since the window opened, "In playlist" before, else empty.
+    mark: string,
+    // What a screen reader hears.
+    name: string,
+}
+
+// The "Add songs" window of a playlist (docs/design.md section 8).
+export global Songs {
+    in-out property <bool> open;
+    in property <string> playlist;
+    in property <[SongRow]> rows;
+    in-out property <int> selected;
+    // Bumped to give the window its focus back, after a question or when the songs changed.
+    in-out property <int> refocus;
+    callback search(string);
+    callback choose(int);
+}
+
+component SongItem inherits Rectangle {
+    in property <SongRow> song;
+    in property <bool> selected;
+    // The list holds the window's focus, so a selected row takes focus when selected.
+    in property <bool> in-list;
+    in property <int> request;
+    callback choose;
+    callback focused;
+    callback key(KeyEvent) -> EventResult;
+
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : root.selected && root.in-list ? Theme.selected : transparent;
+
+    changed request => {
+        if root.selected && root.in-list {
+            fs.focus();
+        }
+    }
+    changed selected => {
+        if root.selected && root.in-list {
+            fs.focus();
+        }
+    }
+    init => {
+        if root.selected && root.in-list {
+            fs.focus();
+        }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.choose();
+        }
+        pointer-event(e) => { Input.pointer(e); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.song.title;
+                color: Theme.text;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: root.song.album == "" ? root.song.artist : root.song.artist + " - " + root.song.album;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        if root.song.mark != "": HorizontalLayout {
+            spacing: Theme.s1;
+            Image {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("/usr/share/icons/Adwaita/symbolic/actions/object-select-symbolic.svg");
+                colorize: root.song.mark == "Added" ? Theme.accent : Theme.muted;
+                width: 16px;
+                height: 16px;
+                accessible-role: none;
+            }
+            Text {
+                text: root.song.mark;
+                color: root.song.mark == "Added" ? Theme.accent : Theme.muted;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        Text {
+            width: 56px;
+            text: root.song.time;
+            color: Theme.muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    fs := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.song.name;
+        accessible-action-default => { root.choose(); }
+        focus-on-click: false;
+        focus-gained => { root.focused(); }
+        key-pressed(e) => {
+            if e.text == Key.Return && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt {
+                root.choose();
+                return accept;
+            }
+            root.key(e)
+        }
+    }
+
+    if fs.has-focus && Input.keyboard: FocusRing {
+        radius: Theme.radius-small;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+// Searches the library and adds songs to the playlist behind it, one after another. It blocks
+// the window until closed, like the dialogs (dialog.slint).
+export component AddSongs inherits Rectangle {
+    callback close;
+
+    property <length> line: 52px;
+    // Room around the rows for the focus outline, which the list would cut off.
+    property <length> edge: 4px;
+    property <length> list-height: Songs.rows.length * root.line + 2 * root.edge;
+    // What has the focus: 0 the field, 1 the list, 2 Done.
+    property <int> part: 0;
+    property <int> request;
+    property <int> page-rows: max(1, floor((sv.visible-height - root.line) / root.line));
+    // Only the rows on screen are made, as on the playlist page: one letter can find the
+    // whole library.
+    property <int> slots: min(Songs.rows.length, ceil(sv.visible-height / root.line) + 1);
+    property <int> first: clamp(floor((-sv.content-y - root.edge) / root.line), 0, Songs.rows.length - root.slots);
+    property <int> base: root.slots == 0 ? 0 : root.slots * (floor(root.first / root.slots) + 1) - root.first;
+    property <int> last: min(Songs.rows.length, root.first + root.slots) - 1;
+    changed first => { root.keep-focus-on-screen(); }
+    changed last => { root.keep-focus-on-screen(); }
+
+    // Focus must not stay on a row scrolled off screen, whose slot shows another.
+    function keep-focus-on-screen() {
+        if root.part == 1 && Songs.rows.length > 0 && (Songs.selected < root.first || Songs.selected > root.last) {
+            Songs.selected = clamp(Songs.selected, root.first, root.last);
+        }
+    }
+
+    public function focus-start() {
+        root.part = 0;
+        field.focus-it();
+    }
+
+    property <int> refocus: Songs.refocus;
+    changed refocus => {
+        if root.part == 2 {
+            done.focus-it();
+        } else if root.part == 1 && Songs.rows.length > 0 {
+            root.focus-row(Songs.selected);
+        } else {
+            root.focus-start();
+        }
+    }
+
+    function focus-row(i: int) {
+        let to = clamp(i, 0, max(0, Songs.rows.length - 1));
+        let top = to * root.line;
+        let bottom = top + root.line + 2 * root.edge;
+        if top < -sv.content-y {
+            sv.content-y = -top;
+        } else if bottom > -sv.content-y + sv.visible-height {
+            sv.content-y = -(bottom - sv.visible-height);
+        }
+        root.part = 1;
+        Songs.selected = to;
+        root.request += 1;
+    }
+
+    function row-key(i: int, e: KeyEvent) -> EventResult {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.shift {
+            return reject;
+        }
+        if e.text == Key.UpArrow {
+            if i == 0 {
+                root.focus-start();
+            } else {
+                root.focus-row(i - 1);
+            }
+            return accept;
+        }
+        if e.text == Key.DownArrow {
+            root.focus-row(i + 1);
+            return accept;
+        }
+        if e.text == Key.PageDown {
+            root.focus-row(i + root.page-rows);
+            return accept;
+        }
+        if e.text == Key.PageUp {
+            root.focus-row(i - root.page-rows);
+            return accept;
+        }
+        if e.text == Key.Home {
+            root.focus-row(0);
+            return accept;
+        }
+        if e.text == Key.End {
+            root.focus-row(Songs.rows.length - 1);
+            return accept;
+        }
+        reject
+    }
+
+    background: #000000a0;
+
+    // Takes every click, side buttons included, so nothing behind the window is reached.
+    TouchArea { }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            Input.keyboard = true;
+            if e.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            // Tab stays inside the window: the field, the songs, Done.
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                let forward = e.text == Key.Tab && !e.modifiers.shift;
+                if Songs.rows.length > 0 && ((forward && root.part == 0) || (!forward && root.part == 2)) {
+                    root.focus-row(Songs.selected);
+                } else if (forward && root.part == 2) || (!forward && root.part == 1) || (!forward && root.part == 2) {
+                    root.focus-start();
+                } else {
+                    root.part = 2;
+                    done.focus-it();
+                }
+                return accept;
+            }
+            reject
+        }
+        // Keys nothing here took stop here: the window's shortcuts wait.
+        key-pressed(e) => { accept }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(640px, root.width - 2 * Theme.s4);
+            height: min(600px, root.height - 2 * Theme.s4);
+            background: Theme.popup-bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-card;
+            accessible-role: groupbox;
+            accessible-label: "Add songs to " + Songs.playlist;
+
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s2;
+                Text {
+                    text: "Add songs to " + Songs.playlist;
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 700;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                field := SearchField {
+                    label: "Search for songs to add";
+                    placeholder: "Search for songs to add...";
+                    region: Region.main;
+                    slash: false;
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.part = 0;
+                        }
+                    }
+                    edited(text) => {
+                        Songs.search(text);
+                        sv.content-y = 0;
+                    }
+                    // Enter moves to the songs, as in the search at the top; only Enter on a
+                    // song adds it.
+                    key(e) => {
+                        if (e.text == Key.DownArrow || e.text == Key.Return) && Songs.rows.length > 0 {
+                            root.focus-row(Songs.selected);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if Songs.rows.length == 0: Text {
+                        y: Theme.s2;
+                        width: parent.width;
+                        text: field.text == "" ? "Type a title, an artist or an album." : "Nothing found for '" + field.text + "'";
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                    sv := ScrollView {
+                        visible: Songs.rows.length > 0;
+                        content-width: self.visible-width;
+                        content-height: root.list-height;
+                        Rectangle {
+                            width: sv.visible-width;
+                            height: root.list-height;
+                            accessible-role: AccessibleRole.list;
+                            accessible-label: "Songs found";
+                            for k in root.slots: SongItem {
+                                property <int> i: root.first + mod(k + root.base, root.slots);
+                                x: root.edge;
+                                y: root.edge + self.i * root.line;
+                                width: parent.width - 2 * root.edge;
+                                height: root.line;
+                                song: Songs.rows[self.i];
+                                selected: k < root.slots && self.i == Songs.selected;
+                                in-list: root.part == 1;
+                                request: root.request;
+                                choose => {
+                                    Songs.selected = self.i;
+                                    Songs.choose(self.i);
+                                }
+                                focused => {
+                                    root.part = 1;
+                                    Songs.selected = self.i;
+                                }
+                                key(e) => { root.row-key(self.i, e) }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    done := TextButton {
+                        text: "Done";
+                        region: Region.main;
+                        clicked => { root.close(); }
+                        focused => { root.part = 2; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -488,6 +488,11 @@ Not in milestone 4, because what they lead to comes in milestone 5: Home, the ar
 - **Measured (2027-01-01, `docs/measurements.md`):** 100.6 MB and 2.01% CPU playing with the window idle after every page, down from about 120 MB; the new pages add nothing measurable. Both are just over the target; the owner accepted them on 2027-01-01, and the targets stay. The full UI check passes 947/947 on the invisible screen. Hidden pages keep no rows, the search index and the problem lists go when their page is left, freed memory goes back to the system sooner, and play history no longer reads every play.
 - **Hand check passed (2027-01-01).** The owner asked for one addition: a simpler way to add songs, from the playlist's own page.
 
+### Step 5.12: Add songs from the playlist's page
+
+- **Goal:** the owner's request after the hand check of 5.11: a button on a playlist's page that searches for songs and adds them, as `docs/design.md` section 8 describes.
+- **Done (2027-01-01):** `songs.slint` (the window) and `songs.rs`, on the core's search and the adding that were there; no change to the database, no new library. The playlist checks have a part for it; the full UI check passes 988/988 on the invisible screen. On 20,000 tracks a letter takes 20-80 ms of CPU time, and the search index goes when the window closes. Choices, to confirm: a second click or Enter on the same song within 0.6 s does nothing, so a double click adds it once; an empty playlist still starts on its menu button, with Add songs beside it.
+
 ## Milestone 6: Settings, theme file, shortcuts, EQ, sleep timer
 
 **Goal:** everything configurable is configurable, as `docs/design.md` sections 12, 13 and 15 and `docs/config-format.md` describe.

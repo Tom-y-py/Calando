@@ -381,7 +381,7 @@ The other tab in the right side panel.
 - **Cover:** a 2x2 grid of the first four album covers in the playlist, as in Spotify. With fewer than four albums, the first cover fills the tile.
 - **Columns:** title, artist, album, time. "Date added" is in the column menu, hidden by default.
 - **Missing files:** a moved or deleted file keeps its row, in muted text and marked "file missing", and is skipped when playing. It also shows in the Problems view. If the file comes back, the row works again. Why: deleting rows silently would empty playlists whenever a disk is not mounted.
-- **Editing:** drag or Alt+Up/Down to reorder, Delete removes, F2 renames the playlist. Tracks are added from any track menu ("Add to playlist") or by dragging onto a playlist in the sidebar.
+- **Editing:** drag or Alt+Up/Down to reorder, Delete removes, F2 renames the playlist. Tracks are added with "Add songs" on the playlist's page, from any track menu ("Add to playlist") or by dragging onto a playlist in the sidebar.
 - **Duplicates:** adding a track that is already in the playlist asks "Already in Road trip. Add anyway?"
 - **Deleting a playlist** asks first, because there is no undo for a whole playlist.
 
@@ -958,7 +958,8 @@ All of these work in Slint 1.19 with no workaround. The existing AT-SPI check st
 - **Delete removes without asking.** The status strip shows "Removed Take On Me from Road trip" with Undo for 10 seconds; only the last removal can be undone. Why Undo here and not in the queue: a playlist is kept, and a stray Delete in a long list may go unnoticed for a long time.
 - **Reordering** as in the queue: a drop line when dragging; Alt+Up/Down read the new position.
 - **Rename (F2):** the name in the header becomes editable in place. Enter saves, Escape cancels; an empty name is refused and the old name stays.
-- **New playlist (Ctrl+N):** created in the folder that has focus in the sidebar or whose page has it, or at the top level; its page opens with the name in rename mode. Empty page: "This playlist is empty. Add tracks with "Add to playlist" in any track menu, or drag them onto it in the sidebar."
+- **New playlist (Ctrl+N):** created in the folder that has focus in the sidebar or whose page has it, or at the top level; its page opens with the name in rename mode. Empty page: "This playlist is empty. Choose "Add songs" to fill it, or drag songs onto it in the sidebar."
+- **Add songs (2027-01-01):** a button beside Play and Shuffle opens a window over the page with its own search field, which has focus. Songs show while typing (title, artist, album, time); Down or Enter goes from the field to the first one, Up from it goes back. Enter or a click on a song adds it to the end and the window stays open for the next; the song is marked "Added" and the status strip says "Added Take On Me to Road trip". Songs the playlist held before say "In playlist"; choosing any song it holds asks as under Duplicates. Escape or Done closes it, focus back on the button. Why not the search page: Enter plays there, and the same key must not sometimes add. Songs only: an album goes in through its own menu.
 - **"Add to playlist" submenu:** "New playlist..." first, then the playlists, with each folder's name as a heading over its playlists. Why not sub-lists: a flat list needs fewer keys. The list opens in the menu's place. The status strip confirms "Added to Road trip".
 - **Duplicates:** one track: "Already in Road trip. Add anyway?" with Skip (focused) and Add anyway. An album with some duplicates: "3 of 12 tracks are already in Road trip" with Skip duplicates (focused) and Add all.
 

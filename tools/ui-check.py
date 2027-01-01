@@ -3407,6 +3407,116 @@ def check_m3u(app, music):
     report("Calando is the active window after the import", active())
 
 
+def check_add_songs(app, pid, music):
+    """The "Add songs" window of a playlist, on a new one named "party"."""
+    send(app, "ctrl+n")
+    wait_for(lambda: focus_starts(app, "Playlist name"), 3)
+    type_text(app, "party")
+    send(app, "Return")
+    wait_for(lambda: playlist_page(app, "party"), 3)
+    report("an empty playlist's page points to Add songs",
+           find(app, prefix="This playlist is empty. Choose \"Add songs\"") is not None)
+    keys_until(app, "shift+Tab", lambda n: n == "Add songs", 3)
+    focus_becomes(app, "Add songs is next to the playlist's menu", "Add songs")
+    window = "Add songs to party"
+    found = lambda: [a.get_name() for a in atspi.find_all(dialog(app, window), roles={"list item"})]
+    marks = lambda n: next((name.rsplit(", ", 1)[-1] for name in found()
+                            if name.startswith(f"Sweep part {n}, ")), None)
+    holds = lambda *numbers: wait_for(lambda: playlist_rows(app) == sweeps(*numbers), 3)
+    send(app, "Return")
+    report("it opens a window named for the playlist", wait_for(lambda: dialog(app, window), 3) is not None)
+    focus_becomes(app, "focus is in its search field", "Search for songs to add")
+    report("it says what to type",
+           find(app, name="Type a title, an artist or an album.") is not None)
+    send(app, "alt+Left")
+    send(app, "ctrl+n")
+    report("the window's shortcuts wait", dialog(app, window) is not None and playlist_page(app, "party") is not None)
+    type_text(app, "zzz")
+    report("nothing found says so", wait_for(lambda: find(app, name="Nothing found for 'zzz'"), 3) is not None)
+    send(app, "Tab")
+    focus_becomes(app, "Tab goes on to Done when nothing is found", "Done")
+    send(app, "Tab")
+    focus_becomes(app, "and back to the field", "Search for songs to add")
+    for _ in range(3):
+        send(app, "BackSpace")
+    type_text(app, "sweep part")
+    report("songs show while typing", wait_for(lambda: len(found()) >= 3, 3), str(found()))
+    heard = Announcements(pid)
+    try:
+        send(app, "Return")
+        focus_becomes(app, "Enter in the field goes to the first song and adds nothing", "Sweep part 1, Calando Test, Gapless Sweep (flac),")
+        send(app, "Return")
+        report("Enter on a song adds it", bool(holds(1)), str(playlist_rows(app)))
+        report("it is marked Added", wait_for(lambda: marks(1) == "Added", 3), str(marks(1)))
+        report("a screen reader hears it", heard.wait_for_text("Added Sweep part 1 to party", 3), str(heard.texts[-3:]))
+        report("the window stays open, focus on the song",
+               dialog(app, window) is not None and focus_starts(app, "Sweep part 1, "), repr(focus_name(app)))
+        keys_until(app, "Down", lambda n: n.startswith("Sweep part 3, "), 4)
+        send(app, "Return")
+        report("another one goes to the end", bool(holds(1, 3)), str(playlist_rows(app)))
+        report("and is heard too", heard.wait_for_text("Added Sweep part 3 to party", 3), str(heard.texts[-3:]))
+    finally:
+        heard.close()
+    time.sleep(0.7)
+    question = "Already in party"
+    send(app, "Return")
+    report("a song it holds is asked about", wait_for(lambda: dialog(app, question), 3) is not None)
+    focus_becomes(app, "focus starts on Skip", "Skip")
+    send(app, "Return")
+    focus_becomes(app, "Skip goes back to the song", "Sweep part 3, ")
+    report("and adds nothing", playlist_rows(app) == sweeps(1, 3) and dialog(app, window) is not None,
+           str(playlist_rows(app)))
+    time.sleep(0.7)
+    send(app, "Return")
+    wait_for(lambda: dialog(app, question), 3)
+    send(app, "Escape")
+    focus_becomes(app, "Escape closes only the question", "Sweep part 3, ")
+    report("the window is still open", dialog(app, window) is not None)
+    send(app, "Home")
+    focus_becomes(app, "Home goes to the first song", "Sweep part 1, ")
+    send(app, "Up")
+    focus_becomes(app, "Up from it goes to the field", "Search for songs to add")
+    send(app, "shift+Tab")
+    focus_becomes(app, "Shift+Tab goes round to Done", "Done")
+    send(app, "shift+Tab")
+    focus_becomes(app, "then to the songs", "Sweep part 1, ")
+
+    row = find(app, roles={"list item"}, prefix="Sweep part 2, ")
+    if report("part 2 is there for the double click", row is not None):
+        e = extents(row)
+        xtest.move_pointer(e.x + e.width // 3, e.y + e.height // 2)
+        xtest.click_button(1)
+        xtest.click_button(1)
+        report("a double click adds a song once", bool(holds(1, 3, 2)), str(playlist_rows(app)))
+        time.sleep(0.7)
+        report("and asks nothing", dialog(app, question) is None and playlist_rows(app) == sweeps(1, 3, 2),
+               str(playlist_rows(app)))
+        xtest.move_pointer(0, 0)
+    send(app, "Escape")
+    report("Escape closes the window", wait_for(lambda: dialog(app, window) is None, 3))
+    focus_becomes(app, "focus is back on Add songs", "Add songs")
+    tree_has(app, "the sidebar counts them", "party, playlist, 3 tracks")
+    send(app, "Return")
+    wait_for(lambda: dialog(app, window), 3)
+    type_text(app, "sweep part 1")
+    report("opened again, the songs it holds say In playlist",
+           wait_for(lambda: marks(1) == "In playlist", 3), str(found()))
+    send(app, "Down")
+    focus_becomes(app, "Down goes from the field to the song", "Sweep part 1, ")
+    write_flac(FOLDER / "01 Sweep part 1.flac", music / "New" / "late.flac", "A late sweep part 1", "Aaron", "Aaron's")
+    report("a file that comes meanwhile shows too",
+           wait_for(lambda: any(n.startswith("A late sweep part 1, ") for n in found()), 10), str(found()))
+    time.sleep(0.5)
+    focus_becomes(app, "focus stays on the same song", "Sweep part 1, ")
+    send(app, "Tab")
+    focus_becomes(app, "Tab from a song goes to Done", "Done")
+    send(app, "Return")
+    report("Done closes it", wait_for(lambda: dialog(app, window) is None, 3))
+    focus_becomes(app, "focus is back on Add songs again", "Add songs")
+    send(app, "Down")
+    focus_becomes(app, "Down goes to the tracks", "1, Sweep part 1,")
+
+
 def run_playlists(home, env):
     """A second Calando, with playlists in its database."""
     home = Path(home) / "playlists"
@@ -3438,6 +3548,7 @@ def run_playlists(home, env):
                 check_adding(app)
                 check_folders(app)
                 check_m3u(app, music)
+                check_add_songs(app, proc.pid, music)
             check_quit(app, proc)
         except NotActive as e:
             report(f"Calando's window lost focus before {e}; no key sent", False)

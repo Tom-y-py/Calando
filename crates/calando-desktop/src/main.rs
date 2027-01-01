@@ -16,6 +16,7 @@ mod queue;
 mod rows;
 mod search;
 mod shelf;
+mod songs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -32,7 +33,7 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { AppWindow, Input, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, HomeTile, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
+    export { AppWindow, Songs, SongRow, Input, Source, Adding, Artists, Card, GridRow, TrackRow, TopRow, HomeTile, ListRow, Field, SearchRow, TopResult, Piece, QueueRow, NowPlayingInfo, PlaylistRow, TreeRow, PickRow, ProblemRow, ProblemGroup } from "src/ui.slint";
 }
 
 use album::{AlbumKey, AlbumPage};
@@ -167,6 +168,7 @@ fn main() -> Result<(), slint::PlatformError> {
     playlist_callbacks(&app, &core);
     files::callbacks(&app, &core);
     adding::connect(&app, &core);
+    songs::connect(&app, &core);
     artist::connect(&app, &core);
     listed::connect(&app, &core);
     home::connect(&app, &core);
@@ -787,6 +789,7 @@ fn show_playlists(app: &AppWindow, nodes: Arc<Vec<Node>>) {
     if let Some(line) = with_playlists(|p| p.set_nodes(nodes, selected)) {
         app.invoke_tree_changed(line);
     }
+    songs::playlists_changed(app);
     refresh_playlist_page(app);
     with_grid(|g| with_playlists(|p| with_home(|h| h.playlists_changed(app, g, p))));
     home::want_art();
@@ -1332,6 +1335,11 @@ fn add_to_queue(app: &AppWindow, core: &control::CoreHandle, command: Command) {
     core.send(command);
 }
 
+/// A dialog, a question or the "Add songs" window blocks the window.
+fn dialog_shown(app: &AppWindow) -> bool {
+    app.get_dialog_open() || app.get_confirm_open() || app.global::<Songs>().get_open()
+}
+
 /// Reads the dialog's details on a thread of its own, as they open files, then shows it.
 /// Reading many files can take a while: a dialog whose answer comes after another request, a
 /// page change or focus leaving the main area is dropped.
@@ -1342,11 +1350,7 @@ fn show_info(app: &AppWindow, read: impl FnOnce() -> info::Info + Send + 'static
     std::thread::spawn(move || {
         let info = read();
         let _ = w.upgrade_in_event_loop(move |app| {
-            if app.get_dialog_open()
-                || app.get_confirm_open()
-                || INFO_ASKED.get() != asked
-                || !app.get_main_focused()
-            {
+            if dialog_shown(&app) || INFO_ASKED.get() != asked || !app.get_main_focused() {
                 return;
             }
             app.set_dialog_heading(info.heading.into());
@@ -1401,6 +1405,7 @@ fn refresh_search(app: &AppWindow) {
     } else {
         with_grid(|g| g.set_search(app, Vec::new()));
     }
+    songs::tracks_changed(app);
 }
 
 /// A new track list while an album page is shown: its rows again, or the Library when the
@@ -1621,14 +1626,13 @@ fn forward_events(
                 Event::PlaylistsChanged(nodes) => Box::new(move |app| show_playlists(&app, nodes)),
                 Event::PlaylistMade(id) => Box::new(move |app| {
                     // Made late, while a dialog is open: it is in the tree, and focus stays.
-                    if !app.get_dialog_open() && !app.get_confirm_open() {
+                    if !dialog_shown(&app) {
                         rename_playlist(&app, id);
                     }
                 }),
                 Event::PlaylistsImported { made, failed } => Box::new(move |app| {
                     if let Some(last) = made.last()
-                        && !app.get_dialog_open()
-                        && !app.get_confirm_open()
+                        && !dialog_shown(&app)
                     {
                         open(&app, Page::Playlist(last.id));
                     }

@@ -246,7 +246,7 @@ export component PlaylistPage inherits Rectangle {
     // Shown and holding the main area.
     in property <bool> active;
     in-out property <int> selected: 0;
-    // What had the page's focus last: -1 Play, -3 the playlist menu button, -4 Shuffle,
+    // What had the page's focus last: -1 Play, -3 the playlist menu button, -4 Shuffle, -8 Add songs,
     // -6 the column headers, -7 the name being edited, else `selected`.
     out property <int> focus-item: -1;
     out property <length> scroll: -sv.content-y;
@@ -255,6 +255,7 @@ export component PlaylistPage inherits Rectangle {
     callback play-pause;
     callback shuffle;
     callback add-to-queue;
+    callback add-songs;
     callback rename(int, string);
     callback delete;
     // At this place in the window.
@@ -335,6 +336,8 @@ export component PlaylistPage inherits Rectangle {
             more-button.focus-it();
         } else if root.focus-item == -4 && root.can-play {
             shuffle-button.focus-it();
+        } else if root.focus-item == -8 {
+            add-button.focus-it();
         } else if root.focus-item == -6 && root.rows.length > 0 {
             head.focus();
         } else if root.focus-item >= 0 && root.rows.length > 0 {
@@ -387,7 +390,7 @@ export component PlaylistPage inherits Rectangle {
             return;
         } else if root.rows-focused && root.rows.length > 0 {
             root.focus-row(root.selected);
-        } else if root.rows.length == 0 || (!root.can-play && root.focus-item != -3 && root.focus-item != -6) {
+        } else if root.rows.length == 0 || (!root.can-play && root.focus-item != -3 && root.focus-item != -6 && root.focus-item != -8) {
             // Slint drops the focus of a hidden item: the last row, or Play.
             root.focus-start();
         }
@@ -652,6 +655,17 @@ export component PlaylistPage inherits Rectangle {
                     focused => { root.focus-item = -4; }
                     key(e) => { root.header-key(e) }
                 }
+                add-button := TextButton {
+                    text: "Add songs";
+                    region: Region.main;
+                    clicked => {
+                        // A click does not move focus, which comes back here.
+                        root.focus-item = -8;
+                        root.add-songs();
+                    }
+                    focused => { root.focus-item = -8; }
+                    key(e) => { root.header-key(e) }
+                }
                 more-button := IconButton {
                     key(e) => { root.header-key(e) }
                     icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/view-more-horizontal-symbolic.svg");
@@ -670,7 +684,7 @@ export component PlaylistPage inherits Rectangle {
                 x: Theme.s4;
                 y: root.head-height - Theme.row;
                 width: sv.visible-width - 2 * Theme.s4;
-                text: "This playlist is empty. Add tracks with \"Add to playlist\" in any track menu, or drag them onto it in the sidebar.";
+                text: "This playlist is empty. Choose \"Add songs\" to fill it, or drag songs onto it in the sidebar.";
                 color: Theme.muted;
                 wrap: word-wrap;
                 accessible-role: text;

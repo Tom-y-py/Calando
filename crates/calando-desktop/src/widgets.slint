@@ -191,6 +191,11 @@ export component IconButton inherits Rectangle {
 }
 
 export component SearchField inherits Rectangle {
+    in property <string> label: "Search your library";
+    in property <string> placeholder: "Search your library...";
+    in property <Region> region: Region.top;
+    // Shows the key that moves here from anywhere.
+    in property <bool> slash: true;
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
     // The text was typed, deleted or cleared by the user, not set by Calando.
@@ -233,10 +238,10 @@ export component SearchField inherits Rectangle {
                 font-size: Theme.font-body;
                 vertical-alignment: center;
                 single-line: true;
-                accessible-label: "Search your library";
+                accessible-label: root.label;
                 changed has-focus => {
                     if self.has-focus {
-                        Input.region = Region.top;
+                        Input.region = root.region;
                     }
                 }
                 edited => { root.edited(self.text); }
@@ -253,14 +258,14 @@ export component SearchField inherits Rectangle {
             if input.text == "": Text {
                 x: 0;
                 height: parent.height;
-                text: "Search your library...";
+                text: root.placeholder;
                 color: Theme.muted;
                 font-size: Theme.font-body;
                 vertical-alignment: center;
                 accessible-role: none;
             }
         }
-        if input.text == "": Text {
+        if input.text == "" && root.slash: Text {
             width: Theme.button;
             text: "/";
             color: Theme.muted;
@@ -275,7 +280,7 @@ export component SearchField inherits Rectangle {
             height: self.width;
             icon: @image-url("/usr/share/icons/Adwaita/symbolic/actions/edit-clear-symbolic.svg");
             name: "Clear search";
-            region: Region.top;
+            region: root.region;
             clicked => {
                 // Focus first: the button goes with the text and would take focus with it.
                 input.focus();
