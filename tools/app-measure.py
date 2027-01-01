@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole app on the big library (step 4.11, docs/build-plan.md).
+"""The whole app on the big library (steps 4.11 and 5.11, docs/build-plan.md).
 
 Starts target/release/calando on test-data/big plus test-data/sounds/gapless/flac (20,004
 tracks) with empty temporary config, data and cache folders, waits for the scan and the
@@ -11,6 +11,13 @@ scrolled to its end and back, and the Now playing tab. Then it plays the gapless
 of memory) and CPU once a second for 60 s with the window idle and the side panel open on
 Now playing, presses Next ten times to time the queue panel's rebuild (CALANDO_QUEUE_STATS),
 and quits.
+
+Step 5.11: a first Calando only scans. Its database then gets a playlist of 5,000 tracks in a
+folder and 100,000 plays over three years, every file is marked to be read again and the
+thumbnails are deleted, so the measured Calando does a full scan too, as in step 4.11. Before
+the pages above it goes through Home, its "Show all" pages, the playlist, the folder, the
+Artists tab, an artist's page, the problems and the play history, and times opening Home.
+--plain leaves all that out, as step 4.11 measured.
 
 At each stage it gives PSS split into the heap, other anonymous memory and the biggest
 files mapped, to show where the memory goes.
@@ -27,6 +34,9 @@ GLIBC_TUNABLES=glibc.malloc.arena_max=1, to compare runs.
 import argparse
 import json
 import os
+import random
+import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -45,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / "target" / "release" / "calando"
 FOLDERS = [ROOT / "test-data" / "big", ROOT / "test-data" / "sounds" / "gapless" / "flac"]
 TICK = os.sysconf("SC_CLK_TCK")
+PLAYLIST, PLAYS = 5_000, 100_000
 LANDMARKS = ("Top bar", "Sidebar", "Main area", "Side panel", "Status", "Player")
 
 
@@ -168,13 +179,136 @@ def playing_title(app):
     return group.get_name() if group is not None else None
 
 
-def go_through_pages(app, stage):
+def seed(database):
+    """The playlist, the plays, and every file to be read again."""
+    pick = random.Random(511)
+    db = sqlite3.connect(database)
+    tracks = [t for t, in db.execute("SELECT id FROM tracks WHERE position IS NOT NULL ORDER BY position")]
+    now = int(time.time() * 1000)
+    folder = db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                        "VALUES ('folder', 'Measured', NULL, 0)").lastrowid
+    playlist = db.execute("INSERT INTO playlist_nodes (kind, name, parent, place) "
+                          "VALUES ('playlist', 'Five thousand', ?, 0)", (folder,)).lastrowid
+    db.executemany("INSERT INTO playlist_entries (playlist, place, track_id, added_ms) VALUES (?, ?, ?, ?)",
+                   [(playlist, n, t, now) for n, t in enumerate(pick.sample(tracks, PLAYLIST))])
+    # Some tracks are played far more than others, as in real life; all of them at times.
+    weights = [1 / (n + 10) for n in range(len(tracks))]
+    pick.shuffle(weights)
+    played = pick.choices(tracks, weights, k=PLAYS)
+    ages = sorted((pick.random() * 3 * 365 * 86_400_000 for _ in played), reverse=True)
+    origins = pick.choices(["album", "chosen", "automatic", "playlist"], [4, 2, 3, 1], k=PLAYS)
+    db.executemany("INSERT INTO plays (track_id, played_ms, origin, playlist) VALUES (?, ?, ?, ?)",
+                   [(t, now - int(age), o, playlist if o == "playlist" else None)
+                    for t, age, o in zip(played, ages, origins)])
+    db.execute("UPDATE tracks SET read_again = 1 WHERE position IS NOT NULL")
+    db.commit()
+    db.close()
+
+
+def keys_until(app, key, prefix, limit=40):
+    for _ in range(limit):
+        if (focused_name(app) or "").startswith(prefix):
+            return True
+        send(app, key)
+    raise LookupError(f"{key} never reached {prefix!r}, but {focused_name(app)!r}")
+
+
+def into_tab(app, name):
+    """Opens a tab of the Library, with focus on what it holds."""
+    from_sidebar(app, "Library")
+    tab = wait_for(lambda: find(app, roles={"page tab"}, name=name), 3)
+    atspi.do_action(tab, *atspi.OPERATE_ACTIONS)
+    time.sleep(0.5)
     focus_region(app, "Main area")
+    for _ in range(8):
+        a = focused(app)
+        if a is not None and a.get_role_name() in ("list item", "table row", "tree item"):
+            return
+        send(app, "Tab", 0.3)
+    raise LookupError(f"no item of the {name} tab took focus, but {focused_name(app)!r}")
+
+
+def from_sidebar(app, prefix):
+    focus_region(app, "Sidebar")
+    keys_until(app, "Up", "Home")
+    keys_until(app, "Down", prefix)
+    send(app, "Return", 1.0)
+    focus_region(app, "Main area")
+
+
+def go_through_new_pages(app, stage, pid):
+    from_sidebar(app, "Library")
+    opening = []
+    for _ in range(5):
+        used, start = cpu_seconds(pid), time.monotonic()
+        send(app, "alt+Home", 0)
+        wait_for(lambda: find(app, name="Home, current page"), 5)
+        shown = time.monotonic() - start
+        time.sleep(1.5)
+        opening.append({"shown_ms": round(1000 * shown), "cpu_ms": round(1000 * (cpu_seconds(pid) - used))})
+        send(app, "alt+Left", 1.0)
+    send(app, "alt+Home", 1.5)
+    until_still(app, "Down", 40)
+    stage("home", focused=focused_name(app), opening=opening)
+    for name in ("Show all recently played", "Show all recently added", "Show all most played albums",
+                 "Show all most played tracks"):
+        from_sidebar(app, "Library")
+        send(app, "alt+Home", 1.5)
+        focus_region(app, "Main area")
+        if name.endswith("albums"):
+            keys_until(app, "Tab", "Most played albums, time span")
+            send(app, "Return", 0.5)
+            keys_until(app, "Down", "All time")
+            send(app, "Return", 1.5)
+        keys_until(app, "Tab", name)
+        send(app, "Return", 1.0)
+        first = focused_name(app)
+        presses = until_still(app, "Page_Down")
+        stage(name, first=first, last=focused_name(app), presses_down=presses)
+        until_still(app, "Page_Up")
+
+    from_sidebar(app, "Five thousand")
+    keys_until(app, "Down", "1, ")
+    send(app, "End", 1.0)
+    last = focused_name(app)
+    until_still(app, "Page_Up", 200)
+    stage("playlist of 5,000", last=last)
+    from_sidebar(app, "Measured")
+    stage("folder", focused=focused_name(app))
+
+    into_tab(app, "Artists")
+    first = focused_name(app)
+    presses = until_still(app, "Page_Down")
+    stage("artists tab", first=first, last=focused_name(app), presses_down=presses)
+    until_still(app, "Page_Up")
+    send(app, "Return", 1.5)
+    until_still(app, "Down", 200)
+    stage("artist page", focused=focused_name(app))
+
+    problems = find(app, prefix="Problems, ")
+    if problems is not None:
+        from_sidebar(app, "Problems")
+        send(app, "End", 1.0)
+        stage("problems", problems=problems.get_name(), focused=focused_name(app))
+
+    send(app, "F9", 1.0)
+    history = find(app, name="Show history")
+    if history is not None:
+        atspi.do_action(history, *atspi.OPERATE_ACTIONS)
+        time.sleep(1)
+    stage("play history", found=history is not None)
+    if history is not None:
+        atspi.do_action(history, *atspi.OPERATE_ACTIONS)
+        time.sleep(0.5)
+    send(app, "F9", 0.5)
+
+
+def go_through_pages(app, stage):
+    into_tab(app, "Albums")
     stage("grid", presses_down=until_still(app, "Page_Down"))
     until_still(app, "Page_Up")
 
-    send(app, "ctrl+Page_Down", 0.5)
-    focus_region(app, "Main area")
+    into_tab(app, "Tracks")
     send(app, "End", 1.0)
     send(app, "Home", 1.0)
     stage("tracks tab", focused=focused_name(app))
@@ -191,15 +325,7 @@ def go_through_pages(app, stage):
     stage("search results", focused=focused_name(app))
 
     send(app, "Escape", 0.5)
-    focus_region(app, "Sidebar")
-    library = find(app, prefix="Library")
-    if library is not None and atspi.states(library).contains(Atspi.StateType.FOCUSED):
-        send(app, "Return", 1.0)
-    albums = wait_for(lambda: find(app, roles={"page tab"}, name="Albums"), 3)
-    if albums is not None:
-        atspi.do_action(albums, *atspi.OPERATE_ACTIONS)
-        time.sleep(0.5)
-    focus_region(app, "Main area")
+    into_tab(app, "Albums")
     send(app, "Return", 1.5)
     stage("album page", focused=focused_name(app))
     send(app, "alt+Left", 1.0)
@@ -257,6 +383,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     parser.add_argument("--idle", type=int, default=60)
+    parser.add_argument("--plain", action="store_true", help="without the playlist, the plays and their pages")
     args = parser.parse_args()
     for path in (BINARY, *FOLDERS):
         if not path.exists():
@@ -272,6 +399,21 @@ def main():
                    SLINT_BACKEND="winit-software", CALANDO_ART_STATS="1",
                    CALANDO_QUEUE_STATS="1", **extra)
         errors = Path(home) / "errors.txt"
+        art = Path(home) / "calando" / "art"
+        if not args.plain:
+            first = subprocess.Popen([str(BINARY)], env=env, stderr=subprocess.DEVNULL)
+            try:
+                app = wait_for(lambda: own_app(first.pid), 15)
+                settled(art)
+                time.sleep(3)
+                send(app, "ctrl+q")
+                first.wait(timeout=10)
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait()
+            seed(Path(home) / "calando" / "library.db")
+            shutil.rmtree(art)
         start = time.monotonic()
         proc = subprocess.Popen([str(BINARY)], env=env, stderr=errors.open("w"))
 
@@ -286,12 +428,14 @@ def main():
             if app is None:
                 sys.exit("window never registered with AT-SPI")
             result["registered_s"] = round(time.monotonic() - start, 2)
-            result["thumbnails"] = settled(Path(home) / "calando" / "art")
+            result["thumbnails"] = settled(art)
             result["settled_s"] = round(time.monotonic() - start, 1)
             time.sleep(3)
             stage("start")
             if not wait_for(lambda: active(app), 5):
                 sys.exit("Calando's window is not active")
+            if not args.plain:
+                go_through_new_pages(app, stage, proc.pid)
             go_through_pages(app, stage)
             result["idle_track"] = play_long_album(app)
             if result["idle_track"] is None:
@@ -305,6 +449,8 @@ def main():
             proc.wait(timeout=10)
         except NotActive as e:
             result["error"] = f"window not active; {e} not sent"
+        except LookupError as e:
+            result["error"] = str(e)
         finally:
             if proc.poll() is None:
                 proc.terminate()

@@ -170,12 +170,17 @@ pub(crate) fn add(t: &Transaction, plays: &[Play]) -> rusqlite::Result<()> {
 /// The newest play, then the last play before it of each track, newest first: the newest can be
 /// of the track still playing, whose earlier play is then the one shown. Only tracks the
 /// library holds, and in the order they were stored, so a clock set back does not mix them up.
+///
+/// It is read after every play, so it goes back from the newest and stops at the limit: grouping
+/// the plays by track took 80 ms with 100,000 of them (step 5.11).
 pub(crate) fn read(db: &Connection) -> rusqlite::Result<Vec<Played>> {
     db.prepare(
-        "SELECT t.path, p.played_ms, MAX(p.id) AS last FROM plays p JOIN tracks t ON t.id = p.track_id
-         WHERE t.position IS NOT NULL OR t.unscanned
-         GROUP BY p.track_id, p.id = (SELECT MAX(id) FROM plays)
-         ORDER BY last DESC LIMIT ?",
+        "SELECT t.path, p.played_ms FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE (t.position IS NOT NULL OR t.unscanned)
+         AND (p.id = (SELECT MAX(id) FROM plays) OR NOT EXISTS (
+             SELECT 1 FROM plays later WHERE later.track_id = p.track_id
+             AND later.id > p.id AND later.id < (SELECT MAX(id) FROM plays)))
+         ORDER BY p.id DESC LIMIT ?",
     )?
     .query_map([SHOWN as i64 + 1], |row| {
         Ok(Played {

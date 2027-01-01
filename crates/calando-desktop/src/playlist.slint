@@ -754,7 +754,7 @@ export component PlaylistPage inherits Rectangle {
                 height: root.rows.length * root.line;
                 accessible-role: AccessibleRole.list;
                 accessible-label: "Tracks";
-                for k in root.slots: PlaylistRowItem {
+                for k in root.active ? root.slots : 0: PlaylistRowItem {
                     property <int> i: root.first + mod(k + root.base, root.slots);
                     x: 0;
                     y: self.i * root.line;

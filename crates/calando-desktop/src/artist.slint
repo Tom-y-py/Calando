@@ -862,7 +862,7 @@ export component ArtistPage inherits Rectangle {
                     vertical-alignment: center;
                     accessible-role: text;
                 }
-                if root.tracks.length > 0: Rectangle {
+                if root.active && root.tracks.length > 0: Rectangle {
                     x: 0;
                     y: Theme.button + Theme.s1;
                     width: parent.width;
@@ -965,7 +965,7 @@ export component ArtistPage inherits Rectangle {
                 }
             }
 
-            if root.albums-rows.length > 0: CardSection {
+            if root.active && root.albums-rows.length > 0: CardSection {
                 y: root.section-top(1);
                 width: sv.visible-width;
                 name: "Albums";
@@ -986,7 +986,7 @@ export component ArtistPage inherits Rectangle {
                 menu(pos, x, y) => { root.open-card-menu(1 * root.section-step + pos, x, y); }
             }
 
-            if root.singles-rows.length > 0: CardSection {
+            if root.active && root.singles-rows.length > 0: CardSection {
                 y: root.section-top(2);
                 width: sv.visible-width;
                 name: "Singles and EPs";
@@ -1007,7 +1007,7 @@ export component ArtistPage inherits Rectangle {
                 menu(pos, x, y) => { root.open-card-menu(2 * root.section-step + pos, x, y); }
             }
 
-            if root.appears-rows.length > 0: CardSection {
+            if root.active && root.appears-rows.length > 0: CardSection {
                 y: root.section-top(3);
                 width: sv.visible-width;
                 name: "Appears on";

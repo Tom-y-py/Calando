@@ -146,10 +146,29 @@ Slint spike, software renderer, with the Symphonia engine spike built in (`SPIKE
 | 2026-12-27 | step 4.11 | Smaller search index | 70.6 MB | 82.3 MB | 97.1 MB | 101.0 MB | 92.3 MB | 1.93% / 3% | 1.1 / 5.4 ms |
 | 2026-12-27 | step 4.11 | Same, repeated | 69.8 MB | 82.7 MB | 96.7 MB | 102.4 MB | 95.4 MB | 1.91% / 3% | 1.2 / 3.9 ms |
 
-- The 68 MB start of step 4.5 is explained: glibc gives each thread that allocates its own memory pool (arena) and keeps freed memory there, and the scan threads left about 25 MB of it. The app now limits itself to two arenas at start (`limit_malloc_arenas` in `main.rs`); one arena saves another 2-4 MB in these runs with the same CPU and scan time, two were kept so threads that allocate at once wait on each other less.
+- The 68 MB start of step 4.5 is explained: glibc gives each thread that allocates its own memory pool (arena) and keeps freed memory there, and the scan threads left about 25 MB of it. The app now limits itself to two arenas at start (`set_up_malloc` in `main.rs`); one arena saves another 2-4 MB in these runs with the same CPU and scan time, two were kept so threads that allocate at once wait on each other less.
 - Long lists made a full row for every track: about 15 MB for the queue panel's 20,004 rows, and about 45 MB on the heap while typing a search, as the first letter matches nearly every track and the rows were made again for each letter. Rows are now made only when Slint asks for them (`rows.rs`), which is for the rows on screen; the queue rebuild went from 7.8 ms to 1.1 ms median (part of the work now happens in the next frame, so the two numbers are not quite the same measure).
 - The search index (built on the first search and kept) took 11.5 MB for 1.0 MB of track text, measured with a counting allocator in a throwaway program on the same 20,004 tracks: each title and artist kept eight bytes of source position per byte, and every text kept the spare room it grew with. The positions are now dropped where every byte stayed in place (most names), the spare room is given back, and the rare file-name entry is boxed: 4.4 MB. Matching is unchanged. Typing "r" still makes about 5 MB of hits (19,264 tracks) for a moment.
 - Within the 100 MB target now: 92-95 MB playing with the window idle after every page. The highest reading is 101-102 MB for a moment on the Now playing tab (its big art is decoded from the original), before the idle sample; the owner accepted this on 2026-12-28. The rest at the peak: the program file itself about 22 MB, the art cache within its 16 MB budget.
 - CPU idle while playing is 1.90-1.93%, under the 2% target, the same as step 3.3's thin window (1.88-1.91%): the window costs nothing measurable when idle, the Now playing tab open included. The first run's 2.55% came from the 3 s tracks.
 - Scale factor 2 (HiDPI) adds about 5-6 MB (the window's pixels at twice the size each way) and no CPU. The window was not looked at during the run, so whether it showed at scale 2 on screen is not checked beyond the memory.
 - The scan and thumbnails settled in 6.2 s in every run after the first (22.2 s, files partly out of the disk cache).
+
+## The whole app with milestone 5 (step 5.11)
+
+`python3 tools/app-measure.py`: as step 4.11, after also going through Home, its "Show all" pages, a playlist of 5,000 tracks, its folder, the Artists tab, an artist's page, the problems and the play history, with 100,000 stored plays. `--plain` leaves the new pages and data out. Run on the invisible screen (`tools/hidden-desktop.sh`).
+
+| Date | What | PSS at start | Highest at a page | PSS idle playing | CPU idle playing avg / max | Queue rebuild median / slowest |
+|---|---|---|---|---|---|---|
+| 2026-12-31 | Only the hidden pages' rows left out | 80.1 MB | 123.4 MB | 111.9 MB | 2.38% / 7% (PC busy) | 2.6 / 8.0 ms |
+| 2026-12-31 | All the changes below | 74.3 MB | 107.8 MB | 99.2 MB | 2.59% / 6% (PC busy) | 2.4 / 7.2 ms |
+| 2027-01-01 | Same, quiet PC | 74.6 MB | 110.1 MB | 100.6 MB | 2.01% / 5% | 1.3 / 5.1 ms |
+| 2027-01-01 | Same, `--plain`, quiet PC | 75.8 MB | 105.5 MB | 100.3 MB | 2.04% / 3% | 1.5 / 7.5 ms |
+
+- The targets, 100 MB and 2%, are missed by 0.6 MB and 0.01 points. The owner accepted these numbers on 2027-01-01; the targets stay as they are.
+- The new pages and their data cost nothing measurable once left: the run without them gives the same memory and CPU.
+- CPU was 1.90-1.93% in step 4.11, so it may have crept up a little, or it varies between runs. Measure again in milestone 6.
+- Before the changes it was about 120 MB idle. What brought it down: pages that do not show keep no rows (with a full page of problems, hidden rows also doubled the CPU while playing); blocks from 64 KB on, thumbnails among them, go straight back to the system (5 MB in a shorter run); freed memory is given back 3 s after art loads, searches, page changes and scans; the search index (4.4 MB) and the problem lists (3 MB) go when their page is left. The first letter typed after coming back to the search builds the index again: 44 ms with 20,000 tracks.
+- Play history is read after every play. It grouped all plays by track, 80 ms with 100,000 of them; it now goes back from the newest and stops at the limit, about 0.25 ms. In the worst case, the same few tracks played over and over, it is about 40 ms in a trial outside the app, no slower than before.
+- Still possible if memory grows: link-time optimisation takes 3.2 MB off the program's code (thin) or 6.7 MB (fat), for release builds of 219 s or 335 s instead of about 51 s.
+- PSS splits the program file between all processes that use it, so a second Calando open at the same time makes the reading about 12 MB too low. Close it before measuring; "calando" in the breakdown should be about 24-26 MB.

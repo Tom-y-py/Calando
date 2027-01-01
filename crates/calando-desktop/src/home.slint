@@ -1185,8 +1185,9 @@ export component HomePage inherits Rectangle {
             }
 
             // Lists are made only while they hold something: one hidden with `visible` can take
-            // items of another list with it from screen readers.
-            if root.tiles.length > 0: Rectangle {
+            // items of another list with it from screen readers. Nor are they kept while another
+            // page shows: see the group list in problems.slint.
+            if root.active && root.tiles.length > 0: Rectangle {
                 x: 0;
                 y: root.tiles-top;
                 width: parent.width;
@@ -1247,7 +1248,7 @@ export component HomePage inherits Rectangle {
                 focused => { root.focused-on(-1); }
                 key(e) => { root.button-key(1, e) }
             }
-            if root.played.length > 0: CardRow {
+            if root.active && root.played.length > 0: CardRow {
                 y: root.section-top(1) + root.heading;
                 width: parent.width;
                 name: "Recently played";
@@ -1284,7 +1285,7 @@ export component HomePage inherits Rectangle {
                 focused => { root.focused-on(-2); }
                 key(e) => { root.button-key(2, e) }
             }
-            if root.added.length > 0: CardRow {
+            if root.active && root.added.length > 0: CardRow {
                 y: root.section-top(2) + root.heading;
                 width: parent.width;
                 name: "Recently added";
@@ -1336,7 +1337,7 @@ export component HomePage inherits Rectangle {
                 y: root.section-top(3) + root.heading;
                 span: root.albums-span;
             }
-            if root.has(3) && root.most.length > 0: CardRow {
+            if root.active && root.has(3) && root.most.length > 0: CardRow {
                 y: root.section-top(3) + root.heading;
                 width: parent.width;
                 name: "Most played albums";
@@ -1377,7 +1378,7 @@ export component HomePage inherits Rectangle {
                 y: root.section-top(4) + root.heading;
                 span: root.tracks-span;
             }
-            if root.has(4) && root.tracks.length > 0: Rectangle {
+            if root.active && root.has(4) && root.tracks.length > 0: Rectangle {
                 x: Theme.s4;
                 y: root.section-top(4) + root.heading;
                 width: parent.width - 2 * Theme.s4;
@@ -1702,7 +1703,7 @@ export component AllPage inherits Rectangle {
         height: parent.height - self.y;
         content-width: self.visible-width;
         content-height: root.tracks.length * Theme.row;
-        if root.of-tracks && root.tracks.length > 0: Rectangle {
+        if root.active && root.of-tracks && root.tracks.length > 0: Rectangle {
             x: Theme.s4;
             y: 0;
             width: sv.visible-width - 2 * Theme.s4;

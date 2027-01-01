@@ -549,8 +549,9 @@ export component ProblemsPage inherits Rectangle {
             }
             // Made only when it has rows, never hidden: hiding a list makes AccessKit forget the
             // rows it had, also those whose ids other lists use by then, and screen readers
-            // lose them.
-            if group.rows.length > 0: Rectangle {
+            // lose them. Nor are they kept while another page shows: with a full page of them the
+            // window took twice the CPU while playing (step 5.11).
+            if root.active && group.rows.length > 0: Rectangle {
                 y: 44px;
                 height: group.height;
                 accessible-role: AccessibleRole.list;

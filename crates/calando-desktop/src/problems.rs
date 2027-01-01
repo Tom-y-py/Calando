@@ -208,6 +208,16 @@ impl Problems {
         self.tab
     }
 
+    /// The page was left: its lists go, as opening it makes them again (3 MB for 1,900 problems,
+    /// step 5.11).
+    pub fn close(&mut self) {
+        self.ordered = Vec::new();
+        self.shown = Vec::new();
+        for rows in &self.rows {
+            rows.reset(|rows| (rows.problems, rows.tops) = (Vec::new(), Vec::new()));
+        }
+    }
+
     /// The row of a problem that was shown before.
     pub fn row_of(&self, problem: &Problem) -> Option<usize> {
         let ids = identities(std::slice::from_ref(problem), &self.shown);

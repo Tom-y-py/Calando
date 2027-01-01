@@ -63,7 +63,7 @@ pub enum Opened {
 }
 
 pub struct Search {
-    /// None after the track list changed.
+    /// None after the track list changed, and while another page shows.
     index: Option<SearchIndex>,
     text: String,
     /// The results but their tracks, which are in `rows`.
@@ -272,8 +272,10 @@ impl Search {
         grid.set_search_art(self.top_art.iter().cloned().chain(shown).collect());
     }
 
-    /// The page is left: its art is no longer wanted.
-    pub fn hide(&self, grid: &mut Grid) {
+    /// The page is left: its art is no longer wanted. The index takes 4.4 MB for 20,000 tracks
+    /// (step 4.11), and coming back searches again anyway.
+    pub fn hide(&mut self, grid: &mut Grid) {
+        self.index = None;
         grid.set_search_art(Vec::new());
     }
 

@@ -85,7 +85,7 @@ fn tab_named(name: &str) -> Tab {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    limit_malloc_arenas();
+    set_up_malloc();
     let Some(env) = Env::from_process() else {
         eprintln!("calando: no home folder found; the config is not read");
         std::process::exit(1);
@@ -100,6 +100,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let done = |w: Weak<AppWindow>| {
         move |hash, loaded| {
             let _ = w.upgrade_in_event_loop(move |app| {
+                give_memory_back_soon();
                 let changed = with_grid(|g| g.art_loaded(&app, hash, loaded)).unwrap_or_default();
                 with_grid(|g| {
                     with_search(|s| {
@@ -391,19 +392,48 @@ fn main() -> Result<(), slint::PlatformError> {
 
 /// glibc gives each thread that allocates its own memory pool and keeps what is freed in it,
 /// which left about 25 MB behind the scan threads (step 4.11, `docs/measurements.md`). A
-/// limit given in GLIBC_TUNABLES is left alone, so other limits can be measured.
-fn limit_malloc_arenas() {
+/// malloc option given in GLIBC_TUNABLES turns these off, so others can be measured.
+fn set_up_malloc() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if !std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("arena_max")) {
+    if !std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc")) {
         // SAFETY: mallopt only sets a glibc option; it runs before other threads make pools.
         unsafe {
             libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
+            libc::mallopt(libc::M_MMAP_THRESHOLD, OWN_MAPPING);
         }
     }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: libc::c_int = 2;
+
+/// Blocks from this size on, thumbnails among them (100 KB), go back to the system the moment
+/// they are freed. In a pool they left holes: 5 MB after every page (step 5.11).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const OWN_MAPPING: libc::c_int = 64 * 1024;
+
+/// glibc keeps most of what was freed for itself: up to 35 MB after a scan, 16 MB after a search
+/// (step 5.11, `docs/measurements.md`). It is given back once the work that used it is over,
+/// off the window's thread, as it can take some milliseconds.
+fn give_memory_back_soon() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    GIVE_BACK.with(|timer| {
+        timer.start(slint::TimerMode::SingleShot, QUIET, || {
+            std::thread::spawn(|| {
+                // SAFETY: malloc_trim takes glibc's own locks and touches only free memory.
+                unsafe { libc::malloc_trim(0) }
+            });
+        });
+    });
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const QUIET: Duration = Duration::from_secs(3);
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+thread_local! {
+    static GIVE_BACK: slint::Timer = slint::Timer::default();
+}
 
 thread_local! {
     static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
@@ -1006,6 +1036,7 @@ fn run_search(app: &AppWindow, text: &str) -> bool {
         with_playlists(|p| with_listed(|l| with_search(|s| s.run(app, g, p, l, text))))
     });
     listed::want_art();
+    give_memory_back_soon();
     fresh.flatten().flatten().flatten().unwrap_or(true)
 }
 
@@ -1217,6 +1248,9 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
         }
     };
     app.invoke_show_page(name.into(), to.focus, to.scroll, fresh);
+    if !matches!(to.page, Page::Problems(..)) {
+        with_problems(Problems::close);
+    }
     INFO_ASKED.set(INFO_ASKED.get() + 1);
     NAV.with(|n| {
         let mut n = n.borrow_mut();
@@ -1225,6 +1259,7 @@ fn arrive(app: &AppWindow, to: Visit<Page>, fresh: bool) {
     });
     listed::want_art();
     home::want_art();
+    give_memory_back_soon();
 }
 
 /// The Library on the tab it shows, as it was left.
@@ -1451,6 +1486,7 @@ fn forward_events(
                     app.set_progress(-1.0);
                     with_problems(|p| p.scanned(&app));
                     with_home(|h| h.scanned(&app));
+                    give_memory_back_soon();
                 }),
                 Event::TrackListChanged(list) => {
                     // The playing track under its new number, which TrackChanged confirms: with
